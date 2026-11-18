@@ -311,3 +311,52 @@ pub fn arrowhead_parts(
         parts.extend(shapes);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{linear::linear_parts, load_str, shape::ShapeContext};
+
+    #[test]
+    fn arrowhead_sits_on_the_line_end() {
+        let scene = load_str(
+            r##"{"type":"excalidraw","elements":[{"id":"a","type":"arrow","x":0,"y":0,"width":200,"height":0,"strokeColor":"#000",
+              "strokeWidth":2,"roughness":0,"seed":3,"points":[[0,0],[200,0]],"startArrowhead":null,"endArrowhead":"arrow"}],"appState":{}}"##,
+        )
+        .unwrap();
+        let ctx = ShapeContext { background: crate::color::Rgba::WHITE, scene: &scene };
+        let parts = linear_parts(&scene.elements[0], &ctx);
+        // the line and the two wings of the arrowhead
+        assert_eq!(parts.len(), 3);
+        for wing in &parts[1..] {
+            let ops = &wing.drawable.sets[0].ops;
+            let crate::rough::Op::BCurveTo(.., ex, ey) = ops[1] else { panic!("expected a curve") };
+            // both wings end on the tip of the arrow
+            assert!((ex - 200.0).abs() < 1e-6 && ey.abs() < 1e-6, "({ex}, {ey})");
+        }
+    }
+
+    #[test]
+    fn missing_end_arrowhead_key_means_arrow_but_null_means_none() {
+        let make = |extra: &str| {
+            let json = format!(
+                r##"{{"type":"excalidraw","elements":[{{"id":"a","type":"arrow","x":0,"y":0,"width":100,"height":0,"seed":3,
+                  "points":[[0,0],[100,0]]{extra}}}],"appState":{{}}}}"##
+            );
+            let scene = load_str(&json).unwrap();
+            let ctx = ShapeContext { background: crate::color::Rgba::WHITE, scene: &scene };
+            linear_parts(&scene.elements[0], &ctx).len()
+        };
+        assert_eq!(make(""), 3);
+        assert_eq!(make(r#","endArrowhead":null"#), 1);
+        assert_eq!(make(r#","endArrowhead":"triangle""#), 2);
+    }
+
+    #[test]
+    fn elbow_corners_are_rounded() {
+        use super::{PathSeg, elbow_arrow_segments};
+        let segs = elbow_arrow_segments(&[[0.0, 0.0], [100.0, 0.0], [100.0, 60.0]], 16.0);
+        assert_eq!(segs.first(), Some(&PathSeg::M(0.0, 0.0)));
+        assert!(segs.contains(&PathSeg::Q(100.0, 0.0, 100.0, 16.0)));
+        assert_eq!(segs.last(), Some(&PathSeg::L(100.0, 60.0)));
+    }
+}

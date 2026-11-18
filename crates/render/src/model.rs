@@ -118,6 +118,9 @@ pub struct Element {
     pub file_id: Option<String>,
     #[serde(default)]
     pub frame_id: Option<String>,
+    /// Frame title (`frame` / `magicframe`); null means the default "Frame".
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default)]
     pub scale: Option<[f64; 2]>,
     #[serde(default)]

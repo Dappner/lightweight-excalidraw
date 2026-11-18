@@ -370,3 +370,48 @@ pub fn build_freedraw(el: &Element) -> Option<Built> {
         export_bounds: to_bounds([rb[0] + el.x, rb[1] + el.y, rb[2] + el.x, rb[3] + el.y]),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+
+    /// Outlines captured from the real perfect-freehand 1.2.0 (`tools/rough-reference`).
+    #[test]
+    fn outline_matches_perfect_freehand() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../tests/data/freehand_reference.json")).unwrap();
+        for case in &cases {
+            let name = case["name"].as_str().unwrap();
+            let simulate = case["simulatePressure"].as_bool().unwrap();
+            let input: Vec<Input> = case["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let pressure = if simulate { f64::NAN } else { case["pressures"][i].as_f64().unwrap() };
+                    [p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), pressure]
+                })
+                .collect();
+            let opts = StrokeOptions {
+                size: case["strokeWidth"].as_f64().unwrap() * 4.25,
+                thinning: 0.6,
+                smoothing: 0.5,
+                streamline: 0.5,
+                simulate_pressure: simulate,
+                last: case["last"].as_bool().unwrap(),
+                easing: ease_out_sine,
+            };
+            let ours = get_stroke(&input, &opts);
+            let expected = case["outline"].as_array().unwrap();
+            assert_eq!(ours.len(), expected.len(), "{name}: outline length");
+            for (i, (a, b)) in ours.iter().zip(expected).enumerate() {
+                for k in 0..2 {
+                    let e = b[k].as_f64().unwrap();
+                    assert!((a[k] - e).abs() < 1e-6, "{name}: point {i}[{k}] = {} expected {e}", a[k]);
+                }
+            }
+        }
+    }
+}

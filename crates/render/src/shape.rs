@@ -67,6 +67,7 @@ impl Built {
             paths: self.paths,
             image: self.image,
             knockout: self.knockout,
+            clip: None,
             bounds,
         })
     }
@@ -484,8 +485,121 @@ pub fn build_element(el: &Element, ctx: &ShapeContext) -> Option<Built> {
                 export_bounds: box_bounds(),
             })
         }
+        "frame" | "magicframe" => {
+            // Excalidraw's export draws a rounded grey outline; children are clipped to it.
+            let path = crate::raster::rounded_rect_path(w as f32, h as f32, 8.0)?;
+            let stroke = StrokeStyle { color: Rgba { r: 0xbb, g: 0xbb, b: 0xbb, a: 255 }, width: 2.0, dash: None };
+            Some(Built {
+                paths: vec![StyledPath { path, fill: None, stroke: Some(stroke) }],
+                knockout: None,
+                image: None,
+                origin,
+                angle: el.angle,
+                center: (w / 2.0, h / 2.0),
+                opacity: 1.0,
+                export_bounds: box_bounds(),
+            })
+        }
         "freedraw" => crate::freedraw::build_freedraw(el),
         "image" => crate::image::build_image(el, ctx),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::load_str;
+
+    use super::*;
+
+    fn scene(elements: &str) -> crate::Scene {
+        load_str(&format!(r#"{{"type":"excalidraw","elements":[{elements}],"appState":{{}}}}"#)).unwrap()
+    }
+
+    fn rect_el(extra: &str) -> Element {
+        let json = format!(
+            r##"{{"id":"r","type":"rectangle","x":0,"y":0,"width":100,"height":50,"strokeColor":"#000","seed":1{extra}}}"##
+        );
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn corner_radius_follows_excalidraw() {
+        // ADAPTIVE_RADIUS (type 3): a quarter of the size up to 128, then a fixed 32.
+        let adaptive = rect_el(r#","roundness":{"type":3}"#);
+        assert_eq!(corner_radius(100.0, &adaptive), 25.0);
+        assert_eq!(corner_radius(128.0, &adaptive), 32.0);
+        assert_eq!(corner_radius(500.0, &adaptive), 32.0);
+        // PROPORTIONAL_RADIUS (type 2) and LEGACY (type 1): always a quarter.
+        let proportional = rect_el(r#","roundness":{"type":2}"#);
+        assert_eq!(corner_radius(500.0, &proportional), 125.0);
+        assert_eq!(corner_radius(40.0, &rect_el(r#","roundness":{"type":1}"#)), 10.0);
+        assert_eq!(corner_radius(40.0, &rect_el("")), 0.0);
+    }
+
+    #[test]
+    fn small_shapes_get_less_roughness() {
+        let big: Element = serde_json::from_str(
+            r#"{"id":"a","type":"rectangle","x":0,"y":0,"width":100,"height":60,"roughness":2,"seed":1}"#,
+        )
+        .unwrap();
+        assert_eq!(adjust_roughness(&big), 2.0);
+        let small: Element = serde_json::from_str(
+            r#"{"id":"a","type":"rectangle","x":0,"y":0,"width":30,"height":8,"roughness":2,"seed":1}"#,
+        )
+        .unwrap();
+        assert_eq!(adjust_roughness(&small), 1.0);
+        let tiny: Element = serde_json::from_str(
+            r#"{"id":"a","type":"rectangle","x":0,"y":0,"width":8,"height":8,"roughness":2,"seed":1}"#,
+        )
+        .unwrap();
+        assert_eq!(adjust_roughness(&tiny), 2.0 / 3.0);
+    }
+
+    #[test]
+    fn dashes_and_widths_follow_generate_rough_options() {
+        let dashed = rect_el(r#","strokeStyle":"dashed","strokeWidth":3"#);
+        let (o, ..) = generate_rough_options(&dashed, false);
+        assert_eq!(o.stroke_line_dash, Some(vec![8.0, 11.0]));
+        assert!(o.disable_multi_stroke);
+        assert_eq!(o.stroke_width, 3.5);
+        assert_eq!(o.hachure_gap, 12.0);
+        assert_eq!(o.fill_weight, 1.5);
+        let dotted = rect_el(r#","strokeStyle":"dotted","strokeWidth":2"#);
+        assert_eq!(generate_rough_options(&dotted, false).0.stroke_line_dash, Some(vec![1.5, 8.0]));
+    }
+
+    #[test]
+    fn rotated_rectangle_bounds() {
+        let s = scene(
+            r#"{"id":"r","type":"rectangle","x":100,"y":100,"width":100,"height":50,"angle":1.5707963267948966,"seed":1}"#,
+        );
+        let b = s.bounds().unwrap();
+        // 90 degrees about the centre (150, 125): 50 wide, 100 tall.
+        assert!((b.min_x - 125.0).abs() < 1e-3 && (b.max_x - 175.0).abs() < 1e-3, "{b:?}");
+        assert!((b.min_y - 75.0).abs() < 1e-3 && (b.max_y - 175.0).abs() < 1e-3, "{b:?}");
+    }
+
+    #[test]
+    fn frame_children_do_not_grow_the_export_but_the_label_does() {
+        let s = scene(
+            r#"{"id":"f","type":"frame","x":0,"y":100,"width":200,"height":100,"name":"A","seed":1},
+               {"id":"c","type":"rectangle","x":150,"y":150,"width":500,"height":500,"frameId":"f","seed":2}"#,
+        );
+        let b = s.bounds().unwrap();
+        assert_eq!((b.min_x, b.max_x, b.max_y), (0.0, 200.0, 200.0));
+        // the 14px label sits 3px above the frame: 100 - 3 - 17.5
+        assert!((b.min_y - 79.5).abs() < 1e-3, "{b:?}");
+    }
+
+    #[test]
+    fn invisibly_small_elements_are_dropped() {
+        let s = scene(
+            r#"{"id":"a","type":"line","x":0,"y":0,"points":[[0,0]],"seed":1},
+               {"id":"b","type":"rectangle","x":5,"y":5,"width":0,"height":0,"seed":2},
+               {"id":"c","type":"rectangle","x":5,"y":5,"width":10,"height":10,"seed":3}"#,
+        );
+        assert_eq!(s.elements.len(), 1);
+        assert_eq!(s.elements[0].id, "c");
     }
 }

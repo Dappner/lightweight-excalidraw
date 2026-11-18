@@ -103,6 +103,17 @@ pub fn write_svg(
     let mut mask_id = 0;
     let mut clip_id = 0;
     for item in &list.items {
+        if let Some(clip) = item.clip {
+            clip_id += 1;
+            let _ = writeln!(
+                out,
+                "<clipPath id=\"frame-clip-{clip_id}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/></clipPath>\n<g clip-path=\"url(#frame-clip-{clip_id})\">",
+                num(clip.left()),
+                num(clip.top()),
+                num(clip.width()),
+                num(clip.height())
+            );
+        }
         let t = item.transform;
         let _ = write!(
             out,
@@ -138,6 +149,9 @@ pub fn write_svg(
                 num(hole.width()),
                 num(hole.height())
             );
+        }
+        if item.clip.is_some() {
+            out.push_str("</g>\n");
         }
     }
     out.push_str("</g>\n</svg>\n");

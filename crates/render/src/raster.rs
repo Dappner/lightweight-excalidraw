@@ -14,7 +14,7 @@ pub fn draw(list: &DisplayList, pixmap: &mut PixmapMut<'_>, view: Transform) {
             continue;
         }
         let transform = view.pre_concat(item.transform);
-        let mask = item.knockout.and_then(|hole| knockout_mask(pixmap.width(), pixmap.height(), hole, transform));
+        let mask = item_mask(pixmap.width(), pixmap.height(), item, view, transform);
         if let Some(image) = &item.image {
             draw_image(pixmap, image, transform, item.opacity, mask.as_ref());
         }
@@ -39,17 +39,36 @@ fn visible(item: &Item, view: Transform, pw: f32, ph: f32) -> bool {
     max_x >= 0.0 && max_y >= 0.0 && min_x <= pw && min_y <= ph
 }
 
-/// A mask that is opaque everywhere except `hole`.
-fn knockout_mask(width: u32, height: u32, hole: tiny_skia::Rect, transform: Transform) -> Option<Mask> {
-    let mut mask = Mask::new(width, height)?;
-    let mut pb = tiny_skia::PathBuilder::new();
-    pb.push_rect(tiny_skia::Rect::from_ltrb(-1.0e6, -1.0e6, 1.0e6, 1.0e6)?);
-    pb.push_rect(hole);
-    let path = pb.finish()?;
-    // The outer rectangle is in pixel space of the element; the hole too, so both go through
-    // the same transform.
-    mask.fill_path(&path, tiny_skia::FillRule::EvenOdd, true, transform);
-    Some(mask)
+/// The mask for an item: its frame clip (scene space) combined with the knock-out hole (item space).
+fn item_mask(width: u32, height: u32, item: &Item, view: Transform, transform: Transform) -> Option<Mask> {
+    let mut mask: Option<Mask> = None;
+    if let Some(clip) = item.clip {
+        let mut m = Mask::new(width, height)?;
+        m.fill_path(&tiny_skia::PathBuilder::from_rect(clip), tiny_skia::FillRule::Winding, true, view);
+        mask = Some(m);
+    }
+    if let Some(hole) = item.knockout {
+        let mut m = match mask {
+            Some(m) => m,
+            None => {
+                let mut m = Mask::new(width, height)?;
+                let full = tiny_skia::Rect::from_xywh(0.0, 0.0, width as f32, height as f32)?;
+                m.fill_path(
+                    &tiny_skia::PathBuilder::from_rect(full),
+                    tiny_skia::FillRule::Winding,
+                    false,
+                    Transform::identity(),
+                );
+                m
+            }
+        };
+        let mut pb = tiny_skia::PathBuilder::new();
+        pb.push_rect(tiny_skia::Rect::from_ltrb(-1.0e5, -1.0e5, 1.0e5, 1.0e5)?);
+        pb.push_rect(hole);
+        m.intersect_path(&pb.finish()?, tiny_skia::FillRule::EvenOdd, true, transform);
+        mask = Some(m);
+    }
+    mask
 }
 
 fn paint_for(color: Rgba, opacity: f32) -> Paint<'static> {

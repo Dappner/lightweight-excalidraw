@@ -2,7 +2,7 @@
 """Generates tests/fixtures/synthetic/*.excalidraw: small drawings that exercise every renderer feature.
 
 Usage: python3 crates/render/tools/synthetic/gen_synth.py tests/fixtures/synthetic
-Then: scripts/reference.sh synthetic/shapes synthetic/lines-arrows synthetic/text synthetic/freedraw synthetic/images
+Then: scripts/reference.sh synthetic/shapes synthetic/lines-arrows synthetic/text synthetic/freedraw synthetic/images synthetic/frames
 (the fixtures use fixed random seeds, so regenerating produces identical files).
 """
 import json, math, os, random, sys
@@ -254,6 +254,24 @@ def images():
     ]
     return els, files
 
+# ---------------------------------------------------------------- frames
+def frames():
+    random.seed(1006)
+    els = []
+    for i, (fx, name) in enumerate(((20, "Frame A"), (360, "Frame B"))):
+        fid = nid("frame")
+        f = base("frame", fx, 40, 300, 200, id=fid, strokeColor="#bbbbbb", roughness=0)
+        f["name"] = name
+        els.append(f)
+        # children that stick out of the frame get clipped
+        els.append(rect(fx + 20, 60, 150, 90, frameId=fid, backgroundColor="#a5d8ff", fillStyle="hachure", strokeColor="#1971c2"))
+        els.append(ellipse(fx + 200, 150, 160, 110, frameId=fid, backgroundColor="#ffc9c9", strokeColor="#e03131"))
+        els.append(text(fx + 30, 180, "Clipped by the frame border", size=22, frameId=fid))
+        els.append(linear("arrow", fx + 40, 120, [[0, 0], [380, 60]], frameId=fid, endArrowhead="arrow", strokeColor="#2f9e44"))
+    # an element outside any frame, overlapping the first frame
+    els.append(rect(260, 190, 120, 80, backgroundColor="#ffec99", strokeColor="#f08c00"))
+    return els
+
 os.makedirs(OUT, exist_ok=True)
 save("shapes", shapes())
 save("lines-arrows", lines())
@@ -263,4 +281,5 @@ els, files = images()
 sc = scene(els); sc["files"] = files
 with open(os.path.join(OUT, "images.excalidraw"), "w") as f:
     json.dump(sc, f, indent=1)
+save("frames", frames())
 print("wrote synthetic fixtures to", OUT)

@@ -6,7 +6,8 @@
   "description": "Captures real Rough.js 4.6.4 operation sequences for the Rust port's unit tests",
   "scripts": {
     "generate": "node generate.mjs ../../tests/data/rough_reference.json",
-    "generate:obsidian": "node generate-obsidian.mjs"
+    "generate:obsidian": "node generate-obsidian.mjs",
+    "generate:freehand": "node generate-freehand.mjs"
   },
   "dependencies": {
     "lz-string": "1.5.0",

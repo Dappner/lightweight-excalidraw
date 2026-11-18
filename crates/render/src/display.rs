@@ -58,6 +58,8 @@ pub struct Item {
     pub image: Option<ImagePaint>,
     /// A rectangle (element-local) that is erased from the item, used for labelled arrows.
     pub knockout: Option<Rect>,
+    /// Scene-space rectangle the item is clipped to: the frame an element belongs to.
+    pub clip: Option<Rect>,
     /// Conservative scene-space bounds, for culling.
     pub bounds: Bounds,
 }
@@ -87,24 +89,37 @@ impl DisplayList {
 
         let mut items = Vec::new();
         let mut export_bounds: Option<Bounds> = None;
-        let mut push = |built: shape::Built, knockout: Option<tiny_skia::Rect>| {
-            let b = built.export_bounds;
-            export_bounds = Some(match export_bounds {
-                None => b,
-                Some(a) => Bounds {
-                    min_x: a.min_x.min(b.min_x),
-                    min_y: a.min_y.min(b.min_y),
-                    max_x: a.max_x.max(b.max_x),
-                    max_y: a.max_y.max(b.max_y),
-                },
-            });
-            if let Some(mut item) = built.into_item() {
-                item.knockout = knockout;
-                items.push(item);
-            }
-        };
+        let mut push =
+            |built: shape::Built, knockout: Option<tiny_skia::Rect>, clip: Option<tiny_skia::Rect>, root: bool| {
+                let b = built.export_bounds;
+                // Excalidraw sizes the export from root elements only: children of frames do not count.
+                if root {
+                    export_bounds = Some(match export_bounds {
+                        None => b,
+                        Some(a) => Bounds {
+                            min_x: a.min_x.min(b.min_x),
+                            min_y: a.min_y.min(b.min_y),
+                            max_x: a.max_x.max(b.max_x),
+                            max_y: a.max_y.max(b.max_y),
+                        },
+                    });
+                }
+                if let Some(mut item) = built.into_item() {
+                    item.knockout = knockout;
+                    item.clip = clip;
+                    items.push(item);
+                }
+            };
 
         for el in scene.elements.iter().filter(|e| !e.is_deleted && !is_bound_text(e)) {
+            let clip = frame_clip(el, &by_id);
+            let root = el.frame_id.is_none();
+            // Excalidraw's export adds each frame's name as a text element just before the frame.
+            if matches!(el.kind.as_str(), "frame" | "magicframe")
+                && let Some(built) = build_guarded(&frame_label(el), &ctx)
+            {
+                push(built, None, None, true);
+            }
             let container = build_guarded(el, &ctx);
             let element_labels = labels.get(el.id.as_str()).map(Vec::as_slice).unwrap_or_default();
             let on_linear = shape::is_linear(&el.kind);
@@ -131,18 +146,18 @@ impl DisplayList {
                 }
             }
             if let Some(built) = container {
-                push(built, knockout);
+                push(built, knockout, clip, root);
             }
             if placed.is_empty() {
                 for label in element_labels {
                     if let Some(built) = build_guarded(label, &ctx) {
-                        push(built, None);
+                        push(built, None, clip, root);
                     }
                 }
             } else {
                 for label in &placed {
                     if let Some(built) = build_guarded(label, &ctx) {
-                        push(built, None);
+                        push(built, None, clip, root);
                     }
                 }
             }
@@ -150,6 +165,53 @@ impl DisplayList {
 
         DisplayList { items, export_bounds }
     }
+}
+
+/// The frame name as a text element (`addFrameLabelsAsTextElements`): 14px Helvetica in grey,
+/// sitting 3px above the frame, truncated with "..." to the frame's width.
+fn frame_label(frame: &Element) -> Element {
+    const FONT_SIZE: f64 = 14.0;
+    const LINE_HEIGHT: f64 = 1.25;
+    const OFFSET_Y: f64 = 3.0;
+    let mut title = frame
+        .name
+        .clone()
+        .unwrap_or_else(|| if frame.kind == "magicframe" { "AI Frame".to_string() } else { "Frame".to_string() });
+    if crate::text::text_width(&title, crate::text::HELVETICA, FONT_SIZE) > frame.width {
+        let chars: Vec<char> = title.chars().collect();
+        for i in (1..=chars.len()).rev() {
+            let candidate = format!("{}...", chars[..i].iter().collect::<String>());
+            if crate::text::text_width(&candidate, crate::text::HELVETICA, FONT_SIZE) <= frame.width {
+                title = candidate;
+                break;
+            }
+        }
+    }
+    let height = FONT_SIZE * LINE_HEIGHT;
+    let json = serde_json::json!({
+        "id": format!("{}-label", frame.id),
+        "type": "text",
+        "x": frame.x,
+        "y": frame.y - OFFSET_Y - height,
+        "width": frame.width,
+        "height": height,
+        "strokeColor": "#999999",
+        "text": title,
+        "fontSize": FONT_SIZE,
+        "fontFamily": crate::text::HELVETICA,
+        "lineHeight": LINE_HEIGHT,
+        "textAlign": "left",
+    });
+    serde_json::from_value(json).expect("frame label element")
+}
+
+/// The frame rectangle an element is clipped to, if it belongs to a frame.
+fn frame_clip(el: &Element, by_id: &HashMap<&str, &Element>) -> Option<Rect> {
+    let frame = by_id.get(el.frame_id.as_deref()?)?;
+    if !matches!(frame.kind.as_str(), "frame" | "magicframe") {
+        return None;
+    }
+    Rect::from_xywh(frame.x as f32, frame.y as f32, frame.width as f32, frame.height as f32)
 }
 
 /// Build one element, treating a panic caused by degenerate input (NaN sizes, absurd values) as
