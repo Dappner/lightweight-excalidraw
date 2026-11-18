@@ -29,6 +29,12 @@ static LILITA_TTF: &[u8] = include_bytes!("../../../assets/fonts/LilitaOne-Regul
 static COMIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/ComicShanns-Regular.ttf");
 static CASCADIA_TTF: &[u8] = include_bytes!("../../../assets/fonts/CascadiaCode-Regular.ttf");
 static LIBERATION_TTF: &[u8] = include_bytes!("../../../assets/fonts/LiberationSans-Regular.ttf");
+static SYMBOLS_TTF: &[u8] = include_bytes!("../../../assets/fonts/NotoSansSymbols2-Subset.ttf");
+static MATH_TTF: &[u8] = include_bytes!("../../../assets/fonts/NotoSansMath-Subset.ttf");
+
+/// Internal ids of the symbol fallback fonts (not Excalidraw font families).
+const SYMBOLS: i64 = 1001;
+const MATH: i64 = 1002;
 
 /// `FONT_METADATA[family].metrics`.
 #[derive(Debug, Clone, Copy)]
@@ -79,6 +85,8 @@ fn fonts() -> &'static Fonts {
                 load(COMIC_SHANNS, COMIC_TTF),
                 load(CASCADIA, CASCADIA_TTF),
                 load(LIBERATION_SANS, LIBERATION_TTF),
+                load(SYMBOLS, SYMBOLS_TTF),
+                load(MATH, MATH_TTF),
             ],
         }
     })
@@ -96,9 +104,10 @@ fn face(id: i64) -> &'static Face<'static> {
         .unwrap()
 }
 
-/// The faces tried in order for each character: the element's font, then a generic sans-serif.
-fn font_stack(family: i64) -> [&'static Face<'static>; 2] {
-    [face(family), face(LIBERATION_SANS)]
+/// The faces tried in order for each character: the element's font, a generic sans-serif, then
+/// monochrome symbol fonts (the browser would pick a system font for those).
+fn font_stack(family: i64) -> [&'static Face<'static>; 4] {
+    [face(family), face(LIBERATION_SANS), face(SYMBOLS), face(MATH)]
 }
 
 fn has_glyph(face: &Face<'_>, c: char) -> bool {
