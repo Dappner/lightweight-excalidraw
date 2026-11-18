@@ -119,8 +119,15 @@ pub fn show(ctx: &Context, m: &Mapper, doc: &Document, session: &mut TextSession
                 if wrap.is_none() {
                     job.wrap.max_width = f32::INFINITY;
                 }
-                job.halign = halign;
-                ui.fonts_mut(|f| f.layout_job(job))
+                // epaint centres (or right-aligns) rows around x = 0 and `TextEdit` doesn't undo that,
+                // so move the rows into the wrap width by hand.
+                // Auto-sized standalone text is as wide as its widest line: alignment only matters in a container.
+                job.halign = if wrap.is_some() { halign } else { Align::LEFT };
+                let mut galley = ui.fonts_mut(|f| f.layout_job(job));
+                if halign != Align::LEFT && wrap.is_some() {
+                    shift_rows_into_width(&mut galley, wrap_width.max(1.0), halign);
+                }
+                galley
             };
             let width = rect.width().max(font.size);
             let edit = TextEdit::multiline(&mut session.text)
@@ -132,7 +139,6 @@ pub fn show(ctx: &Context, m: &Mapper, doc: &Document, session: &mut TextSession
                 .desired_width(width)
                 .desired_rows(1)
                 .lock_focus(true)
-                .horizontal_align(halign)
                 .layouter(&mut layouter);
             let output = edit.show(ui);
             text_rect = output.response.rect;
@@ -155,9 +161,44 @@ pub fn show(ctx: &Context, m: &Mapper, doc: &Document, session: &mut TextSession
     Some(Output { rect: text_rect.union(rect), finish })
 }
 
-/// Where the text box goes on screen: the document's layout box, scaled and moved by the view.
+/// epaint centres (or right-aligns) the rows of a laid out text around x = 0, which `TextEdit` doesn't
+/// expect: it paints the galley from its left edge and finds the caret from the glyph positions inside
+/// each row. This moves the glyphs themselves so the rows sit in `[0, width]`, caret and selection included.
+fn shift_rows_into_width(galley: &mut Arc<egui::Galley>, width: f32, halign: Align) {
+    let g = Arc::make_mut(galley);
+    for placed in &mut g.rows {
+        // Centred rows start at -w/2, right-aligned ones at -w.
+        let dx = placed.pos.x + if halign == Align::Center { width / 2.0 } else { width };
+        placed.pos.x = 0.0;
+        let row = Arc::make_mut(&mut placed.row);
+        for glyph in &mut row.glyphs {
+            glyph.pos.x += dx;
+        }
+        for vertex in &mut row.visuals.mesh.vertices {
+            vertex.pos.x += dx;
+        }
+        row.visuals.mesh_bounds = row.visuals.mesh_bounds.translate(egui::vec2(dx, 0.0));
+        row.size.x += dx;
+    }
+    g.mesh_bounds = Rect::from_min_max(egui::pos2(0.0, g.mesh_bounds.min.y), egui::pos2(width, g.mesh_bounds.max.y));
+    g.rect = Rect::from_min_max(egui::pos2(0.0, g.rect.min.y), egui::pos2(width, g.rect.max.y));
+}
+
+/// Where the text box goes on screen: the document's layout box, scaled and moved by the view. Text in
+/// a container wraps at the container's text width, so the box is that wide (placed by the text's
+/// alignment, centred by default) rather than as wide as the text so far.
 fn editor_rect(m: &Mapper, l: &TextEditorLayout) -> Rect {
-    let min = m.pt(excalidraw_edit::Point::new(l.x, l.y));
-    let size = egui::vec2(l.width as f32, l.height as f32) * m.view.zoom;
-    Rect::from_min_size(min, size)
+    let (x, width) = match l.max_width {
+        Some(wrap) if wrap > l.width => {
+            let x = match l.text_align.as_str() {
+                "left" => l.x,
+                "right" => l.x + l.width - wrap,
+                _ => l.x + l.width / 2.0 - wrap / 2.0,
+            };
+            (x, wrap)
+        }
+        _ => (l.x, l.width),
+    };
+    let min = m.pt(excalidraw_edit::Point::new(x, l.y));
+    Rect::from_min_size(min, egui::vec2(width as f32, l.height as f32) * m.view.zoom)
 }
