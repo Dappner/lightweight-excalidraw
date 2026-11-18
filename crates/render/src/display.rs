@@ -62,6 +62,13 @@ pub struct Item {
     pub clip: Option<Rect>,
     /// Conservative scene-space bounds, for culling.
     pub bounds: Bounds,
+    /// Id of the element this item draws (a frame's name label has `<frame id>-label`).
+    pub id: Arc<str>,
+    /// Hash of everything that decides how the item looks (the element's id, `version`,
+    /// `versionNonce`, geometry, and the frame clip and label knock-out it is drawn with). Two
+    /// frames drawing an item with the same id and key look the same, so an incremental
+    /// renderer only redraws what changed.
+    pub key: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -76,11 +83,13 @@ pub struct DisplayList {
 #[derive(Debug)]
 pub(crate) struct CachedBuild {
     pub item: Option<Item>,
+    pub id: Arc<str>,
+    pub key_hash: u64,
     pub export_bounds: Bounds,
     pub center: (f64, f64),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Hash)]
 struct CacheKey {
     version: u64,
     nonce: u64,
@@ -144,7 +153,20 @@ impl DisplayList {
             }
             let built = build_guarded(el, &ctx)?;
             let (export_bounds, center) = (built.export_bounds, built.center);
-            let entry = Arc::new(CachedBuild { item: built.into_item(), export_bounds, center });
+            let key_hash = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                id.hash(&mut h);
+                key.hash(&mut h);
+                h.finish()
+            };
+            let entry = Arc::new(CachedBuild {
+                item: built.into_item(),
+                id: id.as_str().into(),
+                key_hash,
+                export_bounds,
+                center,
+            });
             cache.entries.insert(id, (key, entry.clone()));
             Some(entry)
         };
@@ -183,6 +205,17 @@ impl DisplayList {
                 if let Some(mut item) = built.item.clone() {
                     item.knockout = knockout;
                     item.clip = clip;
+                    item.id = built.id.clone();
+                    item.key = {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        built.key_hash.hash(&mut h);
+                        let bits =
+                            |r: Option<Rect>| r.map(|r| [r.left(), r.top(), r.right(), r.bottom()].map(f32::to_bits));
+                        bits(knockout).hash(&mut h);
+                        bits(clip).hash(&mut h);
+                        h.finish()
+                    };
                     items.push(item);
                 }
             };

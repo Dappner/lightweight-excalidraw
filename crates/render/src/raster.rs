@@ -8,8 +8,13 @@ use crate::{
 };
 
 pub fn draw(list: &DisplayList, pixmap: &mut PixmapMut<'_>, view: Transform) {
+    draw_items(list.items.iter(), pixmap, view);
+}
+
+/// Draw `items` in order, skipping those outside the pixmap.
+pub fn draw_items<'a>(items: impl Iterator<Item = &'a Item>, pixmap: &mut PixmapMut<'_>, view: Transform) {
     let (pw, ph) = (pixmap.width() as f32, pixmap.height() as f32);
-    for item in &list.items {
+    for item in items {
         if !visible(item, view, pw, ph) {
             continue;
         }
@@ -22,6 +27,22 @@ pub fn draw(list: &DisplayList, pixmap: &mut PixmapMut<'_>, view: Transform) {
             draw_path(pixmap, path, transform, item.opacity, mask.as_ref());
         }
     }
+}
+
+/// The pixmap-space bounds of an item: `[min_x, min_y, max_x, max_y]`.
+pub fn pixel_bounds(item: &Item, view: Transform) -> [f32; 4] {
+    let b = item.bounds;
+    let corners = [(b.min_x, b.min_y), (b.max_x, b.min_y), (b.max_x, b.max_y), (b.min_x, b.max_y)];
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for (x, y) in corners {
+        let tx = view.sx * x + view.kx * y + view.tx;
+        let ty = view.ky * x + view.sy * y + view.ty;
+        min_x = min_x.min(tx);
+        min_y = min_y.min(ty);
+        max_x = max_x.max(tx);
+        max_y = max_y.max(ty);
+    }
+    [min_x, min_y, max_x, max_y]
 }
 
 fn visible(item: &Item, view: Transform, pw: f32, ph: f32) -> bool {
@@ -39,13 +60,23 @@ fn visible(item: &Item, view: Transform, pw: f32, ph: f32) -> bool {
     max_x >= 0.0 && max_y >= 0.0 && min_x <= pw && min_y <= ph
 }
 
-/// The mask for an item: its frame clip (scene space) combined with the knock-out hole (item space).
+/// The mask an item needs: its frame clip (scene space) combined with the knock-out hole (item
+/// space). `None` if it needs neither.
 fn item_mask(width: u32, height: u32, item: &Item, view: Transform, transform: Transform) -> Option<Mask> {
+    if item.clip.is_none() && item.knockout.is_none() {
+        return None;
+    }
     let mut mask: Option<Mask> = None;
     if let Some(clip) = item.clip {
-        let mut m = Mask::new(width, height)?;
-        m.fill_path(&tiny_skia::PathBuilder::from_rect(clip), tiny_skia::FillRule::Winding, true, view);
-        mask = Some(m);
+        let path = tiny_skia::PathBuilder::from_rect(clip);
+        match &mut mask {
+            Some(m) => m.intersect_path(&path, tiny_skia::FillRule::Winding, true, view),
+            None => {
+                let mut m = Mask::new(width, height)?;
+                m.fill_path(&path, tiny_skia::FillRule::Winding, true, view);
+                mask = Some(m);
+            }
+        }
     }
     if let Some(hole) = item.knockout {
         let mut m = match mask {
