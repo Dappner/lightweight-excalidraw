@@ -64,7 +64,7 @@ impl Built {
         Some(Item {
             transform,
             opacity: self.opacity,
-            paths: self.paths,
+            paths: std::sync::Arc::new(self.paths),
             image: self.image,
             knockout: self.knockout,
             clip: None,

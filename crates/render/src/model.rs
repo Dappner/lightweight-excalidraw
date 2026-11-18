@@ -1,29 +1,67 @@
 //! Serde model of the `.excalidraw` file format. Unknown fields are ignored; fields the
 //! renderer does not need are not modelled.
 
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Bounds, color::Rgba, display::DisplayList};
+use crate::{
+    Bounds,
+    color::Rgba,
+    display::{DisplayList, ElementCache},
+};
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scene {
     #[serde(default)]
     pub elements: Vec<Element>,
     #[serde(default)]
     pub app_state: AppState,
-    /// Embedded binary files (images), keyed by `fileId`.
-    #[serde(default)]
-    pub files: HashMap<String, BinaryFile>,
+    /// Embedded binary files (images), keyed by `fileId`. Shared between clones of the scene.
+    #[serde(default, deserialize_with = "arc_map")]
+    pub files: Arc<HashMap<String, BinaryFile>>,
     /// Geometry built from the elements, computed on first use. Not part of the file.
     #[serde(skip)]
     pub(crate) display: OnceLock<DisplayList>,
+    /// Geometry per element keyed by id and version, shared by all clones of this scene so an
+    /// edit only rebuilds the elements that changed.
+    #[serde(skip)]
+    pub(crate) cache: Arc<Mutex<ElementCache>>,
     /// Elements that are not drawn right now (a text element while its editor is open). Not part
     /// of the file.
     #[serde(skip)]
     pub hidden: std::collections::HashSet<String>,
+}
+
+impl Clone for Scene {
+    /// Clones the data; the per-element geometry cache is shared, the assembled display list is
+    /// not (it is cheap to assemble from the cache).
+    fn clone(&self) -> Self {
+        Self {
+            elements: self.elements.clone(),
+            app_state: self.app_state.clone(),
+            files: self.files.clone(),
+            display: OnceLock::new(),
+            cache: self.cache.clone(),
+            hidden: self.hidden.clone(),
+        }
+    }
+}
+
+impl Scene {
+    /// Forget the assembled display list after the elements were changed. The per-element
+    /// geometry cache stays: unchanged elements (same id and `version`) are not rebuilt.
+    pub fn invalidate(&mut self) {
+        self.display = OnceLock::new();
+    }
+}
+
+fn arc_map<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<HashMap<String, BinaryFile>>, D::Error> {
+    Ok(Arc::new(HashMap::deserialize(d)?))
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

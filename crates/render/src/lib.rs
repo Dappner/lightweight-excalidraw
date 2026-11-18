@@ -20,7 +20,9 @@ mod shape;
 mod svg;
 pub mod text;
 
+pub use linear::{LinearGeometry, linear_geometry};
 pub use model::{Element, Scene};
+pub use shape::linear_label_position;
 pub use tiny_skia;
 
 use std::path::Path;

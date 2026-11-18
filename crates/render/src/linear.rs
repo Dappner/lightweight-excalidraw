@@ -37,6 +37,55 @@ pub fn linear_parts(el: &Element, ctx: &ShapeContext) -> Vec<Part> {
     parts
 }
 
+/// The hand-drawn centre line of a line or arrow, for hit testing and bounds.
+#[derive(Debug, Clone, Default)]
+pub struct LinearGeometry {
+    /// Cubic bezier segments `[p0, p1, p2, p3]` of the rough curve in element-local coordinates
+    /// (`getCurveShape`'s polycurve; straight segments are degenerate curves).
+    pub curves: Vec<[[f64; 2]; 4]>,
+    /// `[min_x, min_y, max_x, max_y]` of the rough curve in element-local coordinates
+    /// (`getMinMaxXYFromCurvePathOps`), `None` if the element has fewer than two points.
+    pub bounds: Option<[f64; 4]>,
+}
+
+/// The rough curve of a line or arrow (without arrowheads), exactly as the renderer draws it.
+pub fn linear_geometry(el: &Element) -> LinearGeometry {
+    use crate::rough::{Op, SetKind};
+    if el.points.len() < 2 {
+        return LinearGeometry::default();
+    }
+    let generator = Generator::new();
+    let (options, _, fill) = generate_rough_options(el, false);
+    let points: Vec<Point> = el.points.clone();
+    let drawable = if el.kind == "arrow" && el.elbowed {
+        let (opts, _, _) = generate_rough_options(el, true);
+        generator.path(&crate::arrow::elbow_arrow_segments(&points, 16.0), &opts)
+    } else if el.roundness.is_none() {
+        if fill.is_some() { generator.polygon(&points, &options) } else { generator.linear_path(&points, &options) }
+    } else {
+        generator.curve(&points, &options)
+    };
+    let bounds = curve_ops_bounds(&drawable, |x, y| (x, y)).filter(|b| b.iter().all(|v| v.is_finite()));
+    let mut curves = Vec::new();
+    if let Some(set) = drawable.sets.iter().find(|s| s.kind == SetKind::Path).or_else(|| drawable.sets.first()) {
+        let mut current = [0.0, 0.0];
+        for op in &set.ops {
+            match *op {
+                Op::Move(x, y) => current = [x, y],
+                Op::LineTo(x, y) => {
+                    curves.push([current, current, [x, y], [x, y]]);
+                    current = [x, y];
+                }
+                Op::BCurveTo(a, b, c, d, e, f) => {
+                    curves.push([current, [a, b], [c, d], [e, f]]);
+                    current = [e, f];
+                }
+            }
+        }
+    }
+    LinearGeometry { curves, bounds }
+}
+
 pub fn build_linear(el: &Element, ctx: &ShapeContext) -> Option<Built> {
     let parts = linear_parts(el, ctx);
     let first = &parts[0].drawable;

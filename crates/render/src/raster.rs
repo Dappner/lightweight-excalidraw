@@ -18,7 +18,7 @@ pub fn draw(list: &DisplayList, pixmap: &mut PixmapMut<'_>, view: Transform) {
         if let Some(image) = &item.image {
             draw_image(pixmap, image, transform, item.opacity, mask.as_ref());
         }
-        for path in &item.paths {
+        for path in item.paths.iter() {
             draw_path(pixmap, path, transform, item.opacity, mask.as_ref());
         }
     }

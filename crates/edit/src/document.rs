@@ -1,16 +1,23 @@
 //! The lossless editable document: load, save, element access and selection.
 //!
 //! Every element is kept twice: as the raw JSON object it was read from (so unknown fields,
-//! key order and formatting survive) and as the typed [`Element`] the renderer and the editing
+//! key order and values survive) and as the typed [`Element`] the renderer and the editing
 //! code work on. Edits change the typed element; the changed fields are then written back into
-//! the raw object (like Excalidraw's `mutateElement`, which also bumps `version`, regenerates
-//! `versionNonce` and sets `updated`).
+//! the raw object, and like Excalidraw's `mutateElement` the element's `version` is bumped, its
+//! `versionNonce` regenerated and `updated` set.
 
 use std::{collections::HashMap, path::Path, sync::Arc};
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::{Element, Error, Scene, history::History};
+use crate::{
+    Element, Error, Rect, Scene,
+    findex::generate_key_between,
+    history::{ElementState, History},
+    markdown::{self, Markdown},
+    random::{now_ms, random_integer},
+};
 
 /// The on-disk container of a drawing. Saving keeps the container it was loaded from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,17 +30,63 @@ pub enum Format {
     ObsidianPlain,
 }
 
+/// How the JSON text of the file was laid out, so saving keeps it.
+#[derive(Debug, Clone)]
+struct Layout {
+    bom: bool,
+    /// `None`: compact (what `JSON.stringify(x)` writes). Otherwise the indent string.
+    indent: Option<String>,
+    trailing_newline: bool,
+}
+
+impl Layout {
+    fn detect(text: &str) -> Layout {
+        let bom = text.starts_with('\u{feff}');
+        let t = text.trim_start_matches('\u{feff}');
+        let indent = match t.find('\n') {
+            Some(nl) if t[..nl].trim_end() == "{" => {
+                let ws: String = t[nl + 1..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+                Some(if ws.is_empty() { "  ".to_string() } else { ws })
+            }
+            _ => None,
+        };
+        Layout { bom, indent, trailing_newline: t.ends_with('\n') }
+    }
+
+    fn write(&self, value: &Value) -> Result<String, Error> {
+        let mut out = Vec::new();
+        match &self.indent {
+            Some(indent) => {
+                let fmt = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+                let mut ser = serde_json::Serializer::with_formatter(&mut out, fmt);
+                serde::Serialize::serialize(value, &mut ser)?;
+            }
+            None => serde_json::to_writer(&mut out, value)?,
+        }
+        let mut text = String::from_utf8(out).map_err(|_| Error::Format("invalid UTF-8 in JSON output".into()))?;
+        if self.trailing_newline {
+            text.push('\n');
+        }
+        Ok(text)
+    }
+}
+
 /// An editable drawing. See the crate docs for the overall flow.
 #[derive(Debug)]
 pub struct Document {
     pub(crate) format: Format,
-    /// Everything of the file around the elements: top-level keys (`type`, `version`, `source`,
-    /// `appState`, `files`, unknown keys) as parsed. `elements` is replaced on save.
-    pub(crate) root: Map<String, Value>,
-    /// Obsidian markdown around the drawing block (`None` for plain JSON).
-    pub(crate) markdown: Option<crate::document::MarkdownParts>,
+    layout: Layout,
+    /// Top-level keys of the file as parsed (`type`, `version`, `source`, `appState`, `files`,
+    /// unknown keys). `elements` is a placeholder holding its position; it is replaced on save.
+    root: Map<String, Value>,
+    /// The Obsidian markdown around the drawing block (`None` for plain JSON).
+    markdown: Option<Markdown>,
+    /// The file as read, until the first change: saving an untouched document writes it back
+    /// byte for byte.
+    original: Option<String>,
     /// Typed elements in z-order, including deleted ones. This is what the renderer draws.
-    pub(crate) scene: Scene,
+    /// Copy-on-write: a snapshot held by the render worker is not disturbed by edits.
+    pub(crate) scene: Arc<Scene>,
     /// The raw JSON of each element, parallel to `scene.elements`.
     pub(crate) raw: Vec<Map<String, Value>>,
     /// `id` to position in `scene.elements`.
@@ -41,21 +94,26 @@ pub struct Document {
     pub(crate) selection: Vec<String>,
     pub(crate) history: History,
     pub(crate) revision: u64,
-    pub(crate) saved_revision: u64,
-    pub(crate) snapshot: Option<Arc<Scene>>,
-}
-
-/// The parts of an Obsidian markdown file around the drawing JSON.
-#[derive(Debug, Clone, Default)]
-pub struct MarkdownParts {
-    pub before: String,
-    pub after: String,
+    saved_revision: u64,
+    pub(crate) geometry: crate::bounds::GeometryCache,
 }
 
 impl Document {
     /// An empty drawing in plain `.excalidraw` JSON.
     pub fn new() -> Document {
-        todo!("implemented in the next commits")
+        let text = r##"{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "https://excalidraw.com",
+  "elements": [],
+  "appState": {
+    "gridSize": null,
+    "viewBackgroundColor": "#ffffff"
+  },
+  "files": {}
+}
+"##;
+        Self::load_str(text).expect("the empty document parses")
     }
 
     /// Load a `.excalidraw` or `.excalidraw.md` file.
@@ -66,7 +124,53 @@ impl Document {
 
     /// Parse the text of a `.excalidraw` or `.excalidraw.md` file.
     pub fn load_str(text: &str) -> Result<Document, Error> {
-        todo!("implemented in the next commits")
+        let trimmed = text.trim_start_matches('\u{feff}');
+        let (format, markdown, json_text, layout) = if trimmed.trim_start().starts_with('{') {
+            (Format::Excalidraw, None, trimmed.to_string(), Layout::detect(text))
+        } else {
+            let (md, json) = markdown::parse(trimmed)?;
+            let format = if md.compressed { Format::ObsidianCompressed } else { Format::ObsidianPlain };
+            let layout = Layout { bom: text.starts_with('\u{feff}'), ..Layout::detect(&json) };
+            (format, Some(md), json, layout)
+        };
+        let Value::Object(mut root) = serde_json::from_str::<Value>(&json_text)? else {
+            return Err(Error::Format("the drawing is not a JSON object".into()));
+        };
+        let raw_elements = match root.get_mut("elements") {
+            Some(Value::Array(a)) => std::mem::take(a),
+            Some(_) => return Err(Error::Format("`elements` is not an array".into())),
+            None => Vec::new(),
+        };
+        let mut raw = Vec::with_capacity(raw_elements.len());
+        let mut elements = Vec::with_capacity(raw_elements.len());
+        for v in raw_elements {
+            let el = Element::deserialize(&v)?;
+            let Value::Object(map) = v else { unreachable!("deserialising an Element needs an object") };
+            elements.push(el);
+            raw.push(map);
+        }
+        let app_state = root.get("appState").and_then(|v| Deserialize::deserialize(v).ok()).unwrap_or_default();
+        let files = root.get("files").and_then(|v| Deserialize::deserialize(v).ok()).unwrap_or_default();
+        let mut scene = Scene::default();
+        scene.elements = elements;
+        scene.app_state = app_state;
+        scene.files = Arc::new(files);
+        let index = scene.elements.iter().enumerate().map(|(i, e)| (e.id.clone(), i)).collect();
+        Ok(Document {
+            format,
+            layout,
+            root,
+            markdown,
+            original: Some(text.to_string()),
+            scene: Arc::new(scene),
+            raw,
+            index,
+            selection: Vec::new(),
+            history: History::default(),
+            revision: 0,
+            saved_revision: 0,
+            geometry: Default::default(),
+        })
     }
 
     pub fn format(&self) -> Format {
@@ -74,16 +178,52 @@ impl Document {
     }
 
     /// Serialise the whole file (JSON, or markdown with the re-encoded drawing block).
-    /// Elements that were never touched are written exactly as they were read.
+    /// Elements that were never touched are written as they were read, and an untouched
+    /// document is written back byte for byte.
     pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
-        todo!("implemented in the next commits")
+        if let Some(original) = &self.original {
+            return Ok(original.clone().into_bytes());
+        }
+        self.serialize().map(String::into_bytes)
+    }
+
+    /// Always re-serialise, even if nothing changed (used by tests of the lossless round trip).
+    pub fn serialize(&self) -> Result<String, Error> {
+        let mut root = self.root.clone();
+        root.insert("elements".into(), Value::Array(self.raw.iter().cloned().map(Value::Object).collect()));
+        let json = self.layout.write(&Value::Object(root))?;
+        let mut text = match &self.markdown {
+            None => json,
+            Some(md) => {
+                let mut md = md.clone();
+                md.sync_text_elements(&self.text_entries());
+                md.assemble(&json)
+            }
+        };
+        if self.layout.bom {
+            text.insert(0, '\u{feff}');
+        }
+        Ok(text)
+    }
+
+    /// `(id, text)` of every live text element, for the `## Text Elements` section.
+    fn text_entries(&self) -> Vec<(String, String)> {
+        self.scene
+            .elements
+            .iter()
+            .filter(|e| e.kind == "text" && !e.is_deleted)
+            .map(|e| (e.id.clone(), e.original_text.clone().unwrap_or_else(|| e.text.clone())))
+            .collect()
     }
 
     /// Write the file atomically (temporary file in the same directory, then rename) and return
     /// the bytes written, so the app can recognise its own write in the file watcher. Marks the
     /// document as saved ([`Document::is_dirty`] becomes `false`).
     pub fn save(&mut self, path: &Path) -> Result<Vec<u8>, Error> {
-        todo!("implemented in the next commits")
+        let bytes = self.to_bytes()?;
+        write_atomic(path, &bytes)?;
+        self.saved_revision = self.revision;
+        Ok(bytes)
     }
 
     /// Whether the document changed since it was loaded or last saved.
@@ -101,10 +241,11 @@ impl Document {
         &self.scene
     }
 
-    /// A cheap-to-clone handle on the current scene for the render worker. Cloned lazily and
-    /// cached until the next change; geometry caches are shared between snapshots.
+    /// A cheap handle on the current scene for the render worker. Editing afterwards copies the
+    /// scene (copy-on-write), so a snapshot never changes under the worker. Geometry caches are
+    /// shared between all snapshots.
     pub fn snapshot(&self) -> Arc<Scene> {
-        todo!("implemented in the next commits")
+        self.scene.clone()
     }
 
     /// All elements in z-order (back to front), including deleted ones.
@@ -122,9 +263,11 @@ impl Document {
         self.index.get(id).map(|&i| &self.raw[i])
     }
 
-    /// The text element bound to a container (shape or arrow), if it has one.
+    /// The live text element bound to a container (shape or arrow), if it has one.
     pub fn bound_text(&self, container_id: &str) -> Option<&Element> {
-        todo!("implemented in the next commits")
+        let container = self.element(container_id)?;
+        let id = container.bound_elements.as_ref()?.iter().find(|b| b.kind == "text")?.id.as_str();
+        self.element(id).filter(|t| !t.is_deleted)
     }
 
     /// Selected element ids, in the order they were selected. Only live elements are selected.
@@ -132,28 +275,173 @@ impl Document {
         &self.selection
     }
 
+    fn selectable(&self, id: &str) -> bool {
+        self.element(id).is_some_and(|e| !e.is_deleted)
+    }
+
     /// Replace the selection (ids that do not exist or are deleted are ignored).
     pub fn set_selection(&mut self, ids: &[String]) {
-        todo!("implemented in the next commits")
+        let mut next: Vec<String> = Vec::with_capacity(ids.len());
+        for id in ids {
+            if self.selectable(id) && !next.contains(id) {
+                next.push(id.clone());
+            }
+        }
+        self.selection = next;
     }
 
     /// Add the element if it is not selected, remove it otherwise (Shift-click).
     pub fn toggle_selected(&mut self, id: &str) {
-        todo!("implemented in the next commits")
+        if let Some(pos) = self.selection.iter().position(|s| s == id) {
+            self.selection.remove(pos);
+        } else if self.selectable(id) {
+            self.selection.push(id.to_string());
+        }
     }
 
     pub fn clear_selection(&mut self) {
         self.selection.clear();
     }
 
-    /// Select every live element that is not bound text (Cmd+A).
+    /// Select every live, unlocked element that is not bound text (Cmd+A).
     pub fn select_all(&mut self) {
-        todo!("implemented in the next commits")
+        self.selection = self
+            .scene
+            .elements
+            .iter()
+            .filter(|e| !e.is_deleted && !e.locked && e.container_id.is_none() && !e.is_invisibly_small())
+            .map(|e| e.id.clone())
+            .collect();
     }
 
     /// Common bounds of the elements (rotation aware), `None` if none exist.
-    pub fn common_bounds(&self, ids: &[String]) -> Option<crate::Rect> {
-        todo!("implemented in the next commits")
+    pub fn common_bounds(&self, ids: &[String]) -> Option<Rect> {
+        let els: Vec<&Element> = ids.iter().filter_map(|id| self.element(id)).collect();
+        crate::bounds::common_bounds(self, &els)
+    }
+
+    // ---------------------------------------------------------------- mutation core
+
+    /// A mutable scene, cloning it first if a snapshot is still held elsewhere. Invalidates the
+    /// assembled display list; the per-element geometry cache survives.
+    fn scene_mut(&mut self) -> &mut Scene {
+        let scene = Arc::make_mut(&mut self.scene);
+        scene.invalidate();
+        scene
+    }
+
+    fn state_at(&self, idx: usize) -> ElementState {
+        ElementState { raw: self.raw[idx].clone(), typed: self.scene.elements[idx].clone() }
+    }
+
+    /// Record the element's pre-image for the undo entry of the current gesture.
+    fn record_before(&mut self, id: &str, state: Option<ElementState>) {
+        let selection = self.selection.clone();
+        self.history.record_before(id, state, &selection);
+    }
+
+    /// Note that something changed: invalidates cached output and the pristine original.
+    fn touch(&mut self) {
+        self.revision += 1;
+        self.original = None;
+    }
+
+    /// Change an element like Excalidraw's `mutateElement`: apply `f` to the typed element and,
+    /// if anything changed, write the changed fields into the raw JSON and bump `version`,
+    /// `versionNonce` and `updated`. Returns whether anything changed.
+    pub(crate) fn update(&mut self, id: &str, f: impl FnOnce(&mut Element)) -> bool {
+        let Some(&idx) = self.index.get(id) else { return false };
+        let mut after = self.scene.elements[idx].clone();
+        f(&mut after);
+        if after == self.scene.elements[idx] {
+            return false;
+        }
+        self.record_before(id, Some(self.state_at(idx)));
+        after.version += 1.0;
+        after.version_nonce = random_integer();
+        after.updated = now_ms();
+        let before = self.scene.elements[idx].clone();
+        sync_raw(&mut self.raw[idx], &before, &after);
+        self.scene_mut().elements[idx] = after;
+        self.touch();
+        true
+    }
+
+    /// Append a new element on top of the z-order. `raw` is its JSON; the typed element is derived
+    /// from it. Assigns the fractional `index` if the file uses them.
+    pub(crate) fn insert(&mut self, raw: Map<String, Value>) -> Result<String, Error> {
+        self.insert_at(self.raw.len(), raw)
+    }
+
+    /// Insert a new element at `position` in the z-order (0 = bottom).
+    pub(crate) fn insert_at(&mut self, position: usize, mut raw: Map<String, Value>) -> Result<String, Error> {
+        let position = position.min(self.raw.len());
+        // Fractional index between the neighbours, when both use valid ones.
+        let below = position.checked_sub(1).and_then(|i| self.scene.elements[i].index.clone());
+        let above = self.scene.elements.get(position).and_then(|e| e.index.clone());
+        let uses_indices = self.scene.elements.iter().any(|e| e.index.is_some()) || self.scene.elements.is_empty();
+        if uses_indices
+            && raw.get("index").is_none_or(Value::is_null)
+            && let Some(key) = generate_key_between(below.as_deref(), above.as_deref())
+        {
+            raw.insert("index".into(), Value::String(key));
+        }
+        let v = Value::Object(raw);
+        let typed = Element::deserialize(&v)?;
+        let Value::Object(raw) = v else { unreachable!() };
+        let id = typed.id.clone();
+        self.record_before(&id, None);
+        self.scene_mut().elements.insert(position, typed);
+        self.raw.insert(position, raw);
+        self.reindex();
+        self.touch();
+        Ok(id)
+    }
+
+    /// Remove an element from the document altogether. Only for elements created in the current
+    /// gesture (a cancelled shape); everything else is marked deleted and kept.
+    pub(crate) fn remove_entirely(&mut self, id: &str) {
+        let Some(&idx) = self.index.get(id) else { return };
+        self.scene_mut().elements.remove(idx);
+        self.raw.remove(idx);
+        self.reindex();
+        self.selection.retain(|s| s != id);
+        self.touch();
+    }
+
+    /// Put an element back into a recorded state (undo, redo, cancel), with a fresh version so
+    /// caches and collaborators see the change. Inserts the element if it is gone.
+    pub(crate) fn restore_state(&mut self, id: &str, mut state: ElementState) {
+        let current_version = self.element(id).map_or(0.0, |e| e.version);
+        state.typed.version = current_version.max(state.typed.version) + 1.0;
+        state.typed.version_nonce = random_integer();
+        state.typed.updated = now_ms();
+        let v = &mut state.raw;
+        v.insert("version".into(), number(state.typed.version));
+        v.insert("versionNonce".into(), number(state.typed.version_nonce));
+        v.insert("updated".into(), number(state.typed.updated));
+        match self.index.get(id).copied() {
+            Some(idx) => {
+                self.raw[idx] = state.raw;
+                self.scene_mut().elements[idx] = state.typed;
+            }
+            None => {
+                self.raw.push(state.raw);
+                self.scene_mut().elements.push(state.typed);
+                self.reindex();
+            }
+        }
+        self.touch();
+    }
+
+    fn reindex(&mut self) {
+        self.index = self.scene.elements.iter().enumerate().map(|(i, e)| (e.id.clone(), i)).collect();
+    }
+
+    /// Drop selected ids that no longer exist or are deleted.
+    pub(crate) fn prune_selection(&mut self) {
+        let live: Vec<String> = self.selection.iter().filter(|id| self.selectable(id)).cloned().collect();
+        self.selection = live;
     }
 }
 
@@ -161,4 +449,61 @@ impl Default for Document {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// A JSON number the way JavaScript would print it: integral values without a fraction.
+pub(crate) fn number(n: f64) -> Value {
+    if n.fract() == 0.0 && n.abs() < 9.0e15 {
+        Value::from(n as i64)
+    } else {
+        serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number)
+    }
+}
+
+/// Replace every float in `v` that is integral with an integer, recursively.
+fn normalize(v: Value) -> Value {
+    match v {
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if n.is_f64() => number(f),
+            _ => Value::Number(n),
+        },
+        Value::Array(a) => Value::Array(a.into_iter().map(normalize).collect()),
+        Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (k, normalize(v))).collect()),
+        other => other,
+    }
+}
+
+/// Write the fields that differ between `before` and `after` into `raw`.
+fn sync_raw(raw: &mut Map<String, Value>, before: &Element, after: &Element) {
+    let (Ok(Value::Object(b)), Ok(Value::Object(a))) = (serde_json::to_value(before), serde_json::to_value(after))
+    else {
+        return;
+    };
+    for (key, value) in a {
+        if b.get(&key) != Some(&value) {
+            raw.insert(key, normalize(value));
+        }
+    }
+}
+
+/// Write `bytes` to `path` atomically: a temporary file in the same directory, then a rename.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        // Keep the permissions of the file we replace.
+        if let Ok(meta) = std::fs::metadata(path) {
+            let _ = std::fs::set_permissions(&tmp, meta.permissions());
+        }
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(Error::from)
 }
