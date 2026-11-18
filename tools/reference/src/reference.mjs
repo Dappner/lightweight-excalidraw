@@ -9,7 +9,7 @@ import { chromium } from "playwright-core";
 import { TOOL_DIR, REFERENCE_DIR, resolveFixtures, heartbeat } from "./common.mjs";
 
 const SCALE = 2;
-const BUILD_DIR = path.join(TOOL_DIR, "build");
+export const BUILD_DIR = path.join(TOOL_DIR, "build");
 const EXCALIDRAW_PKG = path.join(TOOL_DIR, "node_modules/@excalidraw/excalidraw");
 const ASSETS_DIR = path.join(EXCALIDRAW_PKG, "dist/prod");
 const SYSTEM_CHROMIUM = "/usr/bin/chromium";
@@ -28,7 +28,7 @@ const HTML = `<!doctype html>
 <script>window.EXCALIDRAW_ASSET_PATH = "/assets/";</script>
 </head><body style="margin:0"><script type="module" src="/page.js"></script></body></html>`;
 
-async function bundlePage() {
+export async function bundlePage() {
   fs.mkdirSync(BUILD_DIR, { recursive: true });
   await build({
     entryPoints: [path.join(TOOL_DIR, "src/page.js")],
@@ -45,7 +45,7 @@ async function bundlePage() {
   });
 }
 
-function serve() {
+export function serve() {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
     let file;
@@ -69,7 +69,7 @@ function serve() {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
 }
 
-async function launch() {
+export async function launch() {
   try {
     return await chromium.launch({ headless: true });
   } catch (e) {

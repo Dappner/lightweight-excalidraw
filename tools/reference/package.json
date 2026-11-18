@@ -6,7 +6,8 @@
   "description": "Renders fixtures with the real @excalidraw/excalidraw and compares them with exrender output",
   "scripts": {
     "reference": "node src/reference.mjs",
-    "compare": "node src/compare.mjs"
+    "compare": "node src/compare.mjs",
+    "restore-check": "node src/restore-check.mjs"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "0.18.1",

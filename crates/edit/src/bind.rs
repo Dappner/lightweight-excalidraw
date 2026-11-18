@@ -11,6 +11,10 @@
 use crate::{
     Binding, BoundElement, Document, Element, Point,
     bounds::is_linear,
+    curves::{
+        curve_intersect_line_segment, curve_point_distance, deconstruct_diamond, deconstruct_rectanguloid,
+        segment_intersection,
+    },
     math::{Ellipse, distance, distance_to_ellipse, distance_to_segment, rotate},
 };
 
@@ -61,25 +65,6 @@ fn normalize(a: Point) -> Point {
     if m == 0.0 { Point::default() } else { Point::new(a.x / m, a.y / m) }
 }
 
-/// `lineSegmentIntersectionPoints`: where the segments cross, with Excalidraw's tolerance.
-fn segment_intersection(l: (Point, Point), s: (Point, Point)) -> Option<Point> {
-    const PRECISION: f64 = 10e-5;
-    let (a1, a2) = (l.1.y - l.0.y, l.0.x - l.1.x);
-    let (b1, b2) = (s.1.y - s.0.y, s.0.x - s.1.x);
-    let d = a1 * b2 - b1 * a2;
-    if d == 0.0 {
-        return None;
-    }
-    let c1 = a1 * l.0.x + a2 * l.0.y;
-    let c2 = b1 * s.0.x + b2 * s.0.y;
-    let p = Point::new((c1 * b2 - c2 * a2) / d, (a1 * c2 - b1 * c1) / d);
-    let on = |seg: (Point, Point)| {
-        let dist = distance_to_segment(p, seg.0, seg.1);
-        dist == 0.0 || dist < PRECISION
-    };
-    (on(s) && on(l)).then_some(p)
-}
-
 impl Document {
     fn center_of(el: &Element) -> Point {
         Point::new(el.x + el.width / 2.0, el.y + el.height / 2.0)
@@ -122,39 +107,48 @@ impl Document {
             .map(|e| e.id.clone())
     }
 
-    /// `distanceToBindableElement`: distance from `p` to the element's outline.
+    /// `distanceToBindableElement`: distance from `p` to the element's outline (rounded corners
+    /// included).
     fn distance_to_bindable(&self, el: &Element, p: Point) -> f64 {
         let c = Self::center_of(el);
         let q = rotate(p, c, -el.angle);
-        match el.kind.as_str() {
-            "ellipse" => distance_to_ellipse(
+        if el.kind == "ellipse" {
+            return distance_to_ellipse(
                 q,
                 &Ellipse { center: c, angle: 0.0, half_width: el.width / 2.0, half_height: el.height / 2.0 },
-            ),
-            "diamond" => {
-                let pts = diamond_corners(el);
-                polygon_distance(q, &pts)
-            }
-            _ => {
-                let pts = rect_corners(el, 0.0);
-                polygon_distance(q, &pts)
-            }
+            );
         }
+        let (sides, curves) =
+            if el.kind == "diamond" { deconstruct_diamond(el, 0.0) } else { deconstruct_rectanguloid(el, 0.0) };
+        sides
+            .iter()
+            .map(|s| distance_to_segment(q, s.0, s.1))
+            .chain(curves.iter().map(|c| curve_point_distance(c, q)))
+            .fold(f64::INFINITY, f64::min)
     }
 
     /// `intersectElementWithLineSegment` with an outward `offset`.
     fn intersect_with_segment(&self, el: &Element, a: Point, b: Point, offset: f64) -> Vec<Point> {
         let c = Self::center_of(el);
         let (ra, rb) = (rotate(a, c, -el.angle), rotate(b, c, -el.angle));
-        let mut out: Vec<Point> = match el.kind.as_str() {
-            "ellipse" => ellipse_line_intersections(c, el.width / 2.0 + offset, el.height / 2.0 + offset, ra, rb),
-            "diamond" => polygon_segment_intersections(&offset_polygon(&diamond_corners(el), offset), ra, rb),
-            _ => polygon_segment_intersections(&rect_corners(el, offset), ra, rb),
+        let mut out: Vec<Point> = if el.kind == "ellipse" {
+            ellipse_line_intersections(c, el.width / 2.0 + offset, el.height / 2.0 + offset, ra, rb)
+        } else {
+            let (sides, curves) = if el.kind == "diamond" {
+                deconstruct_diamond(el, offset)
+            } else {
+                deconstruct_rectanguloid(el, offset)
+            };
+            let mut hits: Vec<Point> = sides.iter().filter_map(|s| segment_intersection((ra, rb), *s)).collect();
+            for curve in &curves {
+                hits.extend(curve_intersect_line_segment(curve, (ra, rb)));
+            }
+            hits
         };
         out = out.into_iter().map(|p| rotate(p, c, el.angle)).collect();
         let mut dedup: Vec<Point> = Vec::new();
         for p in out {
-            if !dedup.iter().any(|q| distance(p, *q) < 1e-6) {
+            if !dedup.iter().any(|q| (p.x - q.x).abs() < 10e-5 && (p.y - q.y).abs() < 10e-5) {
                 dedup.push(p);
             }
         }
@@ -514,72 +508,6 @@ impl SignumJs for f64 {
 
 fn dist_sq(a: Point, b: Point) -> f64 {
     (a.x - b.x).powi(2) + (a.y - b.y).powi(2)
-}
-
-/// Corners of the unrotated box grown by `offset` (rectangle-like elements).
-fn rect_corners(el: &Element, offset: f64) -> Vec<Point> {
-    let (x1, y1, x2, y2) = (el.x - offset, el.y - offset, el.x + el.width + offset, el.y + el.height + offset);
-    vec![Point::new(x1, y1), Point::new(x2, y1), Point::new(x2, y2), Point::new(x1, y2)]
-}
-
-/// Tips of the unrotated diamond.
-fn diamond_corners(el: &Element) -> Vec<Point> {
-    let (x, y, w, h) = (el.x, el.y, el.width, el.height);
-    vec![
-        Point::new(x + w / 2.0, y),
-        Point::new(x + w, y + h / 2.0),
-        Point::new(x + w / 2.0, y + h),
-        Point::new(x, y + h / 2.0),
-    ]
-}
-
-fn polygon_distance(p: Point, poly: &[Point]) -> f64 {
-    let n = poly.len();
-    (0..n).map(|i| distance_to_segment(p, poly[i], poly[(i + 1) % n])).fold(f64::INFINITY, f64::min)
-}
-
-/// A convex polygon grown outward by `offset` (each edge moved along its normal, corners mitred).
-fn offset_polygon(poly: &[Point], offset: f64) -> Vec<Point> {
-    if offset == 0.0 {
-        return poly.to_vec();
-    }
-    let n = poly.len();
-    // Orientation: positive area means the winding matches the screen's clockwise order.
-    let area: f64 = (0..n).map(|i| cross(poly[i], poly[(i + 1) % n])).sum();
-    let outward = if area > 0.0 { 1.0 } else { -1.0 };
-    let lines: Vec<(Point, Point)> = (0..n)
-        .map(|i| {
-            let (a, b) = (poly[i], poly[(i + 1) % n]);
-            let d = normalize(sub(b, a));
-            let normal = Point::new(d.y * outward, -d.x * outward);
-            let shift = scale(normal, offset);
-            (add(a, shift), add(b, shift))
-        })
-        .collect();
-    (0..n)
-        .map(|i| {
-            let prev = lines[(i + n - 1) % n];
-            let next = lines[i];
-            infinite_line_intersection(prev, next).unwrap_or(next.0)
-        })
-        .collect()
-}
-
-fn infinite_line_intersection(a: (Point, Point), b: (Point, Point)) -> Option<Point> {
-    let (a1, a2) = (a.1.y - a.0.y, a.0.x - a.1.x);
-    let (b1, b2) = (b.1.y - b.0.y, b.0.x - b.1.x);
-    let d = a1 * b2 - b1 * a2;
-    if d == 0.0 {
-        return None;
-    }
-    let c1 = a1 * a.0.x + a2 * a.0.y;
-    let c2 = b1 * b.0.x + b2 * b.0.y;
-    Some(Point::new((c1 * b2 - c2 * a2) / d, (a1 * c2 - b1 * c1) / d))
-}
-
-fn polygon_segment_intersections(poly: &[Point], a: Point, b: Point) -> Vec<Point> {
-    let n = poly.len();
-    (0..n).filter_map(|i| segment_intersection((a, b), (poly[i], poly[(i + 1) % n]))).collect()
 }
 
 /// `ellipseLineIntersectionPoints`: both crossings of the infinite line `a`-`b` with the ellipse.

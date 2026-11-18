@@ -126,17 +126,21 @@ fn tokens(line: &str) -> Vec<String> {
 /// Excalidraw's `wrapText`: break `text` into lines no wider than `max_width`, at word
 /// boundaries, breaking long words by character.
 pub fn wrap_text(text: &str, font_family: i64, font_size: f64, max_width: f64) -> String {
+    wrap_text_with(text, max_width, &|s: &str| text_width(s, font_family, font_size))
+}
+
+/// [`wrap_text`] with an arbitrary width model (tests compare it with Excalidraw's own `wrapText`).
+pub(crate) fn wrap_text_with(text: &str, max_width: f64, width: &dyn Fn(&str) -> f64) -> String {
     if !max_width.is_finite() || max_width < 0.0 {
         return text.to_string();
     }
-    let width = |s: &str| text_width(s, font_family, font_size);
     let mut lines: Vec<String> = Vec::new();
     for original in text.split('\n') {
         if width(original) <= max_width {
             lines.push(original.to_string());
             continue;
         }
-        lines.extend(wrap_line(original, max_width, &width));
+        lines.extend(wrap_line(original, max_width, width));
     }
     lines.join("\n")
 }

@@ -51,6 +51,7 @@
 mod bind;
 mod bounds;
 pub mod create;
+mod curves;
 pub mod document;
 mod elements;
 mod findex;
