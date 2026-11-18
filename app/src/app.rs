@@ -170,6 +170,8 @@ struct Notice {
     text: String,
     error: bool,
     expires: Option<Instant>,
+    /// The banner about an outside change under unsaved edits: stays until the edits are saved.
+    conflict: bool,
 }
 
 pub struct App {
@@ -251,7 +253,7 @@ impl App {
 
     fn notify(&mut self, text: String, error: bool) {
         let expires = (!error).then(|| Instant::now() + NOTICE_LIFETIME);
-        self.notice = Some(Notice { text, error, expires });
+        self.notice = Some(Notice { text, error, expires, conflict: false });
     }
 
     fn handle_events(&mut self) {
@@ -365,6 +367,9 @@ impl App {
             Command::ActualSize => self.canvas.actual_size(),
             Command::Fit => self.canvas.fit(),
             Command::Close | Command::Quit => {
+                if let Some(doc) = &mut self.doc {
+                    self.editor.finish_text(&mut doc.document);
+                }
                 self.save_now();
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
@@ -452,10 +457,9 @@ impl App {
         if doc.document.is_dirty() || doc.save_at.is_some() || self.editor.is_busy(&doc.document) {
             if !doc.told_about_conflict {
                 doc.told_about_conflict = true;
-                self.notify(
-                    format!("{} changed on disk. Keeping your edits; saving will overwrite it.", file_name(&path)),
-                    false,
-                );
+                let text =
+                    format!("{} changed on disk. Keeping your edits; saving will overwrite it.", file_name(&path));
+                self.notice = Some(Notice { text, error: false, expires: None, conflict: true });
             }
             return;
         }
@@ -495,6 +499,9 @@ impl App {
                     doc.own_writes.pop_front();
                 }
                 doc.told_about_conflict = false;
+                if self.notice.as_ref().is_some_and(|n| n.conflict) {
+                    self.notice = None;
+                }
             }
             Err(e) => {
                 let name = file_name(&doc.path);
@@ -678,6 +685,10 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        if let Some(doc) = &mut self.doc {
+            // Text still being typed counts.
+            self.editor.finish_text(&mut doc.document);
+        }
         self.save_now();
         self.config.save();
     }

@@ -69,13 +69,6 @@ pub fn paint(painter: &Painter, m: &Mapper, doc: &Document, editor: &Editor, bac
         binding_highlight(painter, m, element);
     }
 
-    if let Some(id) = editor.hovered_element()
-        && !doc.selection().iter().any(|s| s == id)
-        && let Some(outline) = doc.element_outline(id, zoom)
-    {
-        painter.add(closed(corners(m, &outline), Stroke::new(1.0_f32, selection.gamma_multiply(0.6))));
-    }
-
     if !editor.is_editing_text() && editor.tool == Tool::Selection {
         selection_overlay(painter, m, &doc.selection_overlay(zoom), doc.selection().len(), selection);
     }

@@ -199,14 +199,6 @@ impl Editor {
         }
     }
 
-    /// The element to outline because the pointer is over it.
-    pub fn hovered_element(&self) -> Option<&str> {
-        match (&self.hover, &self.gesture) {
-            (HoverTarget::Element(id), Gesture::None) if self.tool == Tool::Selection => Some(id),
-            _ => None,
-        }
-    }
-
     /// The tool picked from the toolbar or a key. Drawing tools deselect, like Excalidraw.
     pub fn set_tool(&mut self, doc: &mut Document, tool: Tool) {
         if self.text.is_some() {
@@ -349,7 +341,13 @@ impl Editor {
                 *highlight = doc.update_create(g, p, pressure, zoom, m);
             }
             Gesture::Erase { last, hits } => {
-                add_unique(hits, doc.elements_hit_by_segment(*last, p, zoom));
+                let touched = doc.elements_hit_by_segment(*last, p, zoom);
+                if m.alt {
+                    // Alt takes elements back out of the marked set ("hold Alt to revert").
+                    hits.retain(|id| !touched.contains(id));
+                } else {
+                    add_unique(hits, touched);
+                }
                 *last = p;
             }
         }
@@ -1074,6 +1072,54 @@ mod tests {
         assert_eq!(r.live()[0].id, "c");
         r.ed.command(&mut r.doc, Command::Undo);
         assert_eq!(r.live().len(), 3, "one undo for the whole stroke");
+    }
+
+    #[test]
+    fn alt_while_erasing_unmarks_elements() {
+        let mut r = Rig::new(&[0.0, 200.0, 400.0]);
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Eraser));
+        r.down(at(50.0, 50.0), NONE);
+        r.ed.pointer_drag(&mut r.doc, at(450.0, 50.0), NONE, None);
+        assert_eq!(r.ed.erasing().len(), 3);
+        // Going back with Alt held takes what it passes over (the last and the middle one) out again.
+        r.ed.pointer_drag(&mut r.doc, at(250.0, 50.0), ALT, None);
+        assert_eq!(r.ed.erasing(), ["a"]);
+        r.up(at(250.0, 50.0), ALT);
+        let ids: Vec<_> = r.live().iter().map(|e| e.id.clone()).collect();
+        assert_eq!(ids, ["b", "c"]);
+    }
+
+    #[test]
+    fn dragging_an_arrow_end_point_moves_only_that_end() {
+        let mut r = Rig::new(&[]);
+        drag_with(&mut r, Tool::Arrow, at(0.0, 0.0), at(200.0, 0.0));
+        let id = r.selected()[0].clone();
+        let end = r.doc.selection_overlay(1.0).linear_handles.last().expect("end handle").point;
+        assert!((end.x - 200.0).abs() < 1.0);
+        r.drag(end, at(200.0, 120.0), NONE);
+        let arrow = r.doc.element(&id).unwrap();
+        let last = arrow.points.last().unwrap();
+        assert!((arrow.x + last[0] - 200.0).abs() < 1.0 && (arrow.y + last[1] - 120.0).abs() < 1.0, "{last:?}");
+        r.ed.command(&mut r.doc, Command::Undo);
+        let arrow = r.doc.element(&id).unwrap();
+        assert!((arrow.points.last().unwrap()[1]).abs() < 1.0, "undone");
+    }
+
+    #[test]
+    fn dropping_an_arrow_end_on_a_shape_binds_it_and_the_arrow_follows() {
+        let mut r = Rig::new(&[300.0]);
+        drag_with(&mut r, Tool::Arrow, at(0.0, 50.0), at(200.0, 50.0));
+        let id = r.selected()[0].clone();
+        let end = r.doc.selection_overlay(1.0).linear_handles.last().unwrap().point;
+        r.drag(end, at(290.0, 50.0), NONE);
+        let bound = r.doc.element(&id).unwrap().end_binding.clone();
+        assert_eq!(bound.map(|b| b.element_id), Some("a".to_string()));
+        // Move the rectangle: the arrow end follows.
+        r.click(at(350.0, 50.0), NONE);
+        r.drag(at(350.0, 50.0), at(350.0, 250.0), NONE);
+        let arrow = r.doc.element(&id).unwrap();
+        let last = arrow.points.last().unwrap();
+        assert!(arrow.y + last[1] > 150.0, "the arrow's end moved down with the shape: {last:?}");
     }
 
     #[test]
