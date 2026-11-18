@@ -243,7 +243,10 @@ impl Picker {
             if hovered {
                 painter.rect_filled(remove_rect, CornerRadius::same(5), palette.hover);
             }
-            painter.text(remove_rect.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(11.0), text);
+            // Drawn, since the default fonts have no ✕.
+            let (c, r, ink) = (remove_rect.center(), 4.0, Stroke::new(1.5_f32, text));
+            painter.line_segment([c + vec2(-r, -r), c + vec2(r, r)], ink);
+            painter.line_segment([c + vec2(-r, r), c + vec2(r, -r)], ink);
         }
     }
 
@@ -352,6 +355,62 @@ mod tests {
         let files = ["/music/layout.excalidraw", "/work/layout.excalidraw", "/music/chords.excalidraw"];
         assert_eq!(find(&files, "music lay"), ["/music/layout.excalidraw"]);
         assert!(find(&files, "zzz").is_empty());
+    }
+
+    /// Runs the start screen for one frame of synthetic input, returning what it asked for.
+    fn frame(ctx: &Context, picker: &mut Picker, events: Vec<eframe::egui::Event>) -> Option<Action> {
+        let raw = eframe::egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+            events,
+            ..Default::default()
+        };
+        let mut action = None;
+        let _ = ctx.run(raw, |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                action = picker.start_screen(ui, &crate::theme::palette(true), 1_000, "Ctrl+O");
+            });
+        });
+        action
+    }
+
+    fn click(at: eframe::egui::Pos2) -> Vec<eframe::egui::Event> {
+        let button = eframe::egui::PointerButton::Primary;
+        let modifiers = Modifiers::NONE;
+        vec![
+            eframe::egui::Event::PointerMoved(at),
+            eframe::egui::Event::PointerButton { pos: at, button, pressed: true, modifiers },
+            eframe::egui::Event::PointerButton { pos: at, button, pressed: false, modifiers },
+        ]
+    }
+
+    #[test]
+    fn clicking_a_row_opens_it_and_clicking_the_x_on_a_missing_file_removes_it() {
+        use crate::config::tests::TempDir;
+        let dir = TempDir::new("picker");
+        let present = dir.0.join("present.excalidraw");
+        std::fs::write(&present, "{}").unwrap();
+        let missing = dir.0.join("gone.excalidraw");
+        let mut recents = Recents::default();
+        recents.visit(&present, 10);
+        recents.visit(&missing, 20); // newest first, so the missing file is the first row
+
+        let ctx = Context::default();
+        let mut picker = Picker::new(&recents);
+        assert!(picker.items[0].missing && !picker.items[1].missing);
+        frame(&ctx, &mut picker, vec![]);
+        frame(&ctx, &mut picker, vec![]);
+
+        let x = ctx.read_response(Id::new(("remove", 0))).expect("missing files show a remove button").rect;
+        let action = frame(&ctx, &mut picker, click(x.center()));
+        let action = action.or_else(|| frame(&ctx, &mut picker, vec![]));
+        assert!(matches!(&action, Some(Action::Remove(p)) if *p == missing), "got a different action");
+
+        // A click on the left of the second row opens it.
+        let row = ctx.read_response(Id::new(("remove", 0))).unwrap().rect;
+        let second = pos2(row.left() - 300.0, row.center().y + ROW_HEIGHT);
+        let mut opened = frame(&ctx, &mut picker, click(second));
+        opened = opened.or_else(|| frame(&ctx, &mut picker, vec![]));
+        assert!(matches!(&opened, Some(Action::Open(p)) if *p == present), "got a different action");
     }
 
     #[test]

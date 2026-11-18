@@ -404,18 +404,11 @@ impl App {
     /// Remembers the window's size and position once they settle.
     fn track_window(&mut self, ctx: &Context) {
         let info = ctx.input(|i| i.viewport().clone());
-        let settled = info.minimized != Some(true) && info.fullscreen != Some(true) && info.maximized != Some(true);
-        if settled {
-            // Wayland doesn't say where windows are, but the size is always known.
-            let size = info.inner_rect.map_or_else(|| ctx.content_rect().size(), |r| r.size());
-            let frame = WindowFrame {
-                size: [size.x.round(), size.y.round()],
-                position: info.outer_rect.map(|r| [r.min.x.round(), r.min.y.round()]),
-            };
-            if self.config.window != Some(frame) {
-                self.config.window = Some(frame);
-                self.window_dirty_since = Some(Instant::now());
-            }
+        if let Some(frame) = settled_frame(&info, ctx.content_rect().size())
+            && self.config.window != Some(frame)
+        {
+            self.config.window = Some(frame);
+            self.window_dirty_since = Some(Instant::now());
         }
         if let Some(since) = self.window_dirty_since {
             if since.elapsed() >= SAVE_WINDOW_AFTER {
@@ -468,6 +461,25 @@ impl App {
             egui::StrokeKind::Inside,
         );
     }
+}
+
+/// The window's frame, if it's in a state worth coming back to. Only a focused, normal window
+/// counts: before the window manager has configured a new window it reports a placeholder
+/// size, and zoomed, minimized or full-screen windows aren't the size to restore. `content` is
+/// the size egui lays out in, used where the platform (Wayland) doesn't give the window rect.
+fn settled_frame(info: &egui::ViewportInfo, content: egui::Vec2) -> Option<WindowFrame> {
+    let normal = info.focused == Some(true)
+        && info.minimized != Some(true)
+        && info.fullscreen != Some(true)
+        && info.maximized != Some(true);
+    if !normal {
+        return None;
+    }
+    let size = info.inner_rect.map_or(content, |r| r.size());
+    Some(WindowFrame {
+        size: [size.x.round(), size.y.round()],
+        position: info.outer_rect.map(|r| [r.min.x.round(), r.min.y.round()]),
+    })
 }
 
 fn export_file(scene: &Scene, target: &Path) -> Result<(), String> {
@@ -570,6 +582,64 @@ mod tests {
     }
 
     #[test]
+    fn only_a_focused_normal_window_is_remembered() {
+        let content = vec2(900.4, 700.0);
+        let mut info = egui::ViewportInfo::default();
+        assert_eq!(settled_frame(&info, content), None, "not focused yet: a placeholder size");
+
+        info.focused = Some(true);
+        // Wayland: no window rect, so the laid-out size stands in and the position is unknown.
+        assert_eq!(settled_frame(&info, content), Some(WindowFrame { size: [900.0, 700.0], position: None }));
+
+        info.inner_rect = Some(egui::Rect::from_min_size(egui::pos2(60.0, 80.0), vec2(1000.0, 640.0)));
+        info.outer_rect = Some(egui::Rect::from_min_size(egui::pos2(60.0, 52.0), vec2(1000.0, 668.0)));
+        assert_eq!(
+            settled_frame(&info, content),
+            Some(WindowFrame { size: [1000.0, 640.0], position: Some([60.0, 52.0]) }),
+            "the content size and the window's top-left corner"
+        );
+
+        for set in [
+            (|i: &mut egui::ViewportInfo| i.maximized = Some(true)) as fn(&mut egui::ViewportInfo),
+            |i| i.fullscreen = Some(true),
+            |i| i.minimized = Some(true),
+        ] {
+            let mut odd = info.clone();
+            set(&mut odd);
+            assert_eq!(settled_frame(&odd, content), None);
+        }
+    }
+
+    fn drop_files(app: &mut App, paths: Vec<PathBuf>) {
+        let ctx = Context::default();
+        let dropped_files =
+            paths.into_iter().map(|p| egui::DroppedFile { path: Some(p), ..Default::default() }).collect();
+        let raw = egui::RawInput { dropped_files, ..Default::default() };
+        let _ = ctx.run(raw, |ctx| app.handle_drops(ctx));
+    }
+
+    #[test]
+    fn dropping_a_drawing_opens_it_and_other_files_are_refused() {
+        let dir = TempDir::new("drop");
+        let drawing = dir.0.join("dropped.excalidraw");
+        std::fs::write(&drawing, DRAWING).unwrap();
+        let photo = dir.0.join("photo.png");
+        std::fs::write(&photo, "png").unwrap();
+        let mut app = app_with(vec![]);
+
+        drop_files(&mut app, vec![photo.clone()]);
+        let notice = app.notice.as_ref().expect("told why");
+        assert!(notice.error && notice.text == "photo.png isn't an Excalidraw file", "{}", notice.text);
+        assert!(app.loading.is_none());
+
+        // The drawing is found among other files dropped with it.
+        drop_files(&mut app, vec![photo, drawing]);
+        pump(&mut app, |a| a.doc.is_some());
+        assert_eq!(app.doc.as_ref().map(|d| file_name(&d.path)).as_deref(), Some("dropped.excalidraw"));
+        assert!(app.notice.is_none());
+    }
+
+    #[test]
     fn supported_files_are_excalidraw_json_and_obsidian_markdown() {
         assert!(is_supported(Path::new("/a/b/Plan.excalidraw")));
         assert!(is_supported(Path::new("/a/b/Plan.EXCALIDRAW")));
@@ -667,6 +737,21 @@ mod tests {
         let settled = scene_id(&app);
         pump_for(&mut app, Duration::from_millis(700), |_| false);
         assert_eq!(scene_id(&app), settled);
+    }
+
+    #[test]
+    fn choosing_an_export_target_writes_the_file_and_says_so() {
+        let dir = TempDir::new("export-event");
+        let path = dir.0.join("drawing.excalidraw");
+        std::fs::write(&path, DRAWING).unwrap();
+        let mut app = app_with(vec![path]);
+        pump(&mut app, |a| a.doc.is_some());
+
+        // No extension: PNG is the default.
+        app.events_tx.send(Event::ExportTo(dir.0.join("shot"))).unwrap();
+        pump(&mut app, |a| a.notice.is_some());
+        assert_eq!(app.notice.as_ref().map(|n| (n.error, n.text.as_str())), Some((false, "Exported shot.png")));
+        assert!(tiny_skia::Pixmap::load_png(dir.0.join("shot.png")).is_ok());
     }
 
     #[test]
