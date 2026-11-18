@@ -46,4 +46,4 @@ Out of scope: any editing.
 - No backwards compatibility shims; there are no deployed versions.
 - Long-running scripts print progress about every 10 s.
 - Never kill processes by name pattern; only PIDs you spawned.
-- Commit on your branch with clear messages. Local git only, no remote.
+- Commit on your branch with clear messages. Remote: github.com/Dappner/lightweight-excalidraw (private); push only when asked.
