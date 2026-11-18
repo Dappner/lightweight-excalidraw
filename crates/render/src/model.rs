@@ -32,6 +32,7 @@ pub struct AppState {
 #[serde(rename_all = "camelCase")]
 pub struct BinaryFile {
     pub mime_type: Option<String>,
+    #[serde(rename = "dataURL")]
     pub data_url: Option<String>,
 }
 
@@ -86,6 +87,9 @@ pub struct Element {
     pub pressures: Vec<f64>,
     #[serde(default)]
     pub simulate_pressure: bool,
+    /// Present on freedraw strokes once the pointer was released.
+    #[serde(default)]
+    pub last_committed_point: Option<[f64; 2]>,
     #[serde(default)]
     pub start_arrowhead: Option<String>,
     /// `None` means the key is missing (Excalidraw then draws a plain `"arrow"` head); `Some(None)`
@@ -199,6 +203,14 @@ impl Element {
             min_y: self.y as f32,
             max_x: (self.x + self.width) as f32,
             max_y: (self.y + self.height) as f32,
+        }
+    }
+
+    /// `isInvisiblySmallElement`: lines and strokes need two points, everything else a size.
+    pub fn is_invisibly_small(&self) -> bool {
+        match self.kind.as_str() {
+            "line" | "arrow" | "freedraw" => self.points.len() < 2,
+            _ => self.width == 0.0 && self.height == 0.0,
         }
     }
 

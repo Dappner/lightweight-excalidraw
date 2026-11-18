@@ -13,3 +13,5 @@ serde_json.workspace = true
 tiny-skia.workspace = true
 rustybuzz.workspace = true
 lz-str.workspace = true
+base64.workspace = true
+jpeg-decoder.workspace = true

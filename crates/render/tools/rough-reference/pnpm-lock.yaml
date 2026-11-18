@@ -11,6 +11,9 @@ importers:
       lz-string:
         specifier: 1.5.0
         version: 1.5.0
+      perfect-freehand:
+        specifier: 1.2.0
+        version: 1.2.0
       roughjs:
         specifier: 4.6.4
         version: 4.6.4
@@ -26,6 +29,9 @@ packages:
 
   path-data-parser@0.1.0:
     resolution: {integrity: sha512-NOnmBpt5Y2RWbuv0LMzsayp3lVylAHLPUTut412ZA3l+C4uw4ZVkQbjShYCQ8TCpUMdPapr4YjUqLYD6v68j+w==}
+
+  perfect-freehand@1.2.0:
+    resolution: {integrity: sha512-h/0ikF1M3phW7CwpZ5MMvKnfpHficWoOEyr//KVNTxV4F6deRK1eYMtHyBKEAKFK0aXIEUK9oBvlF6PNXMDsAw==}
 
   points-on-curve@0.2.0:
     resolution: {integrity: sha512-0mYKnYYe9ZcqMCWhUjItv/oHjvgEsfKvnUTg8sAtnHr3GVy7rGkXCb6d5cSyqrWqL4k81b9CPg3urd+T7aop3A==}
@@ -43,6 +49,8 @@ snapshots:
   lz-string@1.5.0: {}
 
   path-data-parser@0.1.0: {}
+
+  perfect-freehand@1.2.0: {}
 
   points-on-curve@0.2.0: {}
 

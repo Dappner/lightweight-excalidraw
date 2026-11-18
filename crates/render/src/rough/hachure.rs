@@ -137,19 +137,17 @@ fn straight_hachure_lines(polygons: &[Vec<Point>], gap: f64, step_offset: f64) -
             }
         });
 
-        if step_offset != 1.0 || (iteration as f64 % gap) == 0.0 {
-            if active.len() > 1 {
-                let mut i = 0;
-                while i < active.len() {
-                    let nexti = i + 1;
-                    if nexti >= active.len() {
-                        break;
-                    }
-                    let ce = active[i].1;
-                    let ne = active[nexti].1;
-                    lines.push([[js_round(ce.x), y], [js_round(ne.x), y]]);
-                    i += 2;
+        if (step_offset != 1.0 || (iteration as f64 % gap) == 0.0) && active.len() > 1 {
+            let mut i = 0;
+            while i < active.len() {
+                let nexti = i + 1;
+                if nexti >= active.len() {
+                    break;
                 }
+                let ce = active[i].1;
+                let ne = active[nexti].1;
+                lines.push([[js_round(ce.x), y], [js_round(ne.x), y]]);
+                i += 2;
             }
         }
         y += step_offset;

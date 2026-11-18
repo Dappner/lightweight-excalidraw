@@ -83,7 +83,7 @@ impl Generator {
                 shape.kind = SetKind::FillPath;
                 paths.push(shape);
             } else {
-                paths.push(renderer::pattern_fill_polygons(&[response.estimated_points.clone()], &mut o));
+                paths.push(renderer::pattern_fill_polygons(std::slice::from_ref(&response.estimated_points), &mut o));
             }
         }
         if o.has_stroke {

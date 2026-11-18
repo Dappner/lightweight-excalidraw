@@ -6,7 +6,8 @@ use tiny_skia::{FillRule, Path, PathSegment};
 
 use crate::{
     color::Rgba,
-    display::{DisplayList, StyledPath},
+    display::{DisplayList, ImagePaint, StyledPath},
+    raster::{image_transform, rounded_rect_path},
 };
 
 fn num(v: f32) -> String {
@@ -100,6 +101,7 @@ pub fn write_svg(
         num(offset.1)
     );
     let mut mask_id = 0;
+    let mut clip_id = 0;
     for item in &list.items {
         let t = item.transform;
         let _ = write!(
@@ -117,6 +119,9 @@ pub fn write_svg(
             let _ = write!(out, " mask=\"url(#knockout-{mask_id})\"");
         }
         out.push_str(">\n");
+        if let Some(image) = &item.image {
+            write_image(&mut out, image, item.opacity, &mut clip_id);
+        }
         for path in &item.paths {
             write_path(&mut out, path, item.opacity);
         }
@@ -137,4 +142,43 @@ pub fn write_svg(
     }
     out.push_str("</g>\n</svg>\n");
     out
+}
+
+fn write_image(out: &mut String, image: &ImagePaint, opacity: f32, clip_id: &mut u32) {
+    let (w, h) = (image.width, image.height);
+    let clip = if image.radius > 0.0 || image.crop.is_some() {
+        *clip_id += 1;
+        let id = *clip_id;
+        let rect = rounded_rect_path(w, h, image.radius).map(|p| path_data(&p)).unwrap_or_default();
+        let _ = writeln!(out, "<clipPath id=\"image-clip-{id}\"><path d=\"{rect}\"/></clipPath>");
+        Some(id)
+    } else {
+        None
+    };
+    let op = if opacity < 0.999 { format!(" opacity=\"{opacity:.3}\"") } else { String::new() };
+    match (&image.pixmap, &image.data_url, image.natural) {
+        (Some(pm), Some(url), Some(_)) => {
+            let t = image_transform(image, (pm.width(), pm.height()));
+            let _ = write!(out, "<g");
+            if let Some(id) = clip {
+                let _ = write!(out, " clip-path=\"url(#image-clip-{id})\"");
+            }
+            let _ = writeln!(
+                out,
+                "><image href=\"{url}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" transform=\"matrix({} {} {} {} {} {})\"{op}/></g>",
+                pm.width(),
+                pm.height(),
+                num(t.sx),
+                num(t.ky),
+                num(t.kx),
+                num(t.sy),
+                num(t.tx),
+                num(t.ty)
+            );
+        }
+        _ => {
+            let rect = rounded_rect_path(w, h, image.radius).map(|p| path_data(&p)).unwrap_or_default();
+            let _ = writeln!(out, "<path d=\"{rect}\" fill=\"#e7e7e7\"{op}/>");
+        }
+    }
 }

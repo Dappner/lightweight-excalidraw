@@ -92,7 +92,8 @@ pub fn load_str(text: &str) -> Result<Scene, Error> {
         &owned
     };
     let mut scene: Scene = serde_json::from_str(json)?;
-    scene.elements.retain(|e| !e.is_deleted);
+    // Like Excalidraw's `restoreElements`: drop deleted, legacy `selection` and invisibly small elements.
+    scene.elements.retain(|e| !e.is_deleted && e.kind != "selection" && !e.is_invisibly_small());
     Ok(scene)
 }
 

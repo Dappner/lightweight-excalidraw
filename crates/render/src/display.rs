@@ -1,6 +1,8 @@
 //! The backend-independent description of a scene: styled paths in element-local coordinates with
 //! a placement transform. Both the raster (`tiny-skia`) and the SVG writers consume it.
 
+use std::{collections::HashMap, sync::Arc};
+
 use tiny_skia::{FillRule, Path, Rect, Transform};
 
 use crate::{
@@ -25,6 +27,26 @@ pub struct StyledPath {
     pub stroke: Option<StrokeStyle>,
 }
 
+/// An embedded raster image in element-local coordinates: it fills `(0, 0, width, height)`.
+#[derive(Debug, Clone)]
+pub struct ImagePaint {
+    /// Decoded pixels, `None` when the data is missing or in an unsupported format (the element is
+    /// then drawn as a grey placeholder, like Excalidraw's canvas does).
+    pub pixmap: Option<Arc<tiny_skia::Pixmap>>,
+    /// The original `data:` URL, embedded as is in SVG output.
+    pub data_url: Option<Arc<str>>,
+    pub width: f32,
+    pub height: f32,
+    pub natural: Option<(u32, u32)>,
+    /// Visible part of the image in image pixels (`x, y, width, height`) when cropped.
+    pub crop: Option<[f32; 4]>,
+    pub crop_natural: Option<(f32, f32)>,
+    /// Corner radius of the clip, 0 for none.
+    pub radius: f32,
+    /// Mirrored horizontally / vertically.
+    pub flip: (bool, bool),
+}
+
 #[derive(Debug, Clone)]
 pub struct Item {
     /// Element-local to scene space (`translate(x, y) * rotate(angle, cx, cy)`).
@@ -32,6 +54,8 @@ pub struct Item {
     /// 0 to 1, applied to every fill and stroke separately like Excalidraw's SVG export.
     pub opacity: f32,
     pub paths: Vec<StyledPath>,
+    /// An embedded image, drawn below `paths`.
+    pub image: Option<ImagePaint>,
     /// A rectangle (element-local) that is erased from the item, used for labelled arrows.
     pub knockout: Option<Rect>,
     /// Conservative scene-space bounds, for culling.
@@ -51,12 +75,20 @@ impl DisplayList {
             Rgba::parse(scene.app_state.view_background_color.as_deref().unwrap_or("#ffffff")).unwrap_or(Rgba::WHITE);
         let ctx = shape::ShapeContext { background, scene };
 
-        let by_id: std::collections::HashMap<&str, &Element> =
-            scene.elements.iter().map(|e| (e.id.as_str(), e)).collect();
+        let by_id: HashMap<&str, &Element> = scene.elements.iter().map(|e| (e.id.as_str(), e)).collect();
+        let is_bound_text =
+            |el: &Element| el.kind == "text" && el.container_id.as_deref().is_some_and(|c| by_id.contains_key(c));
+
+        // Excalidraw draws a bound label right after its container, not at its own z-index.
+        let mut labels: HashMap<&str, Vec<&Element>> = HashMap::new();
+        for el in scene.elements.iter().filter(|e| !e.is_deleted && is_bound_text(e)) {
+            labels.entry(el.container_id.as_deref().unwrap()).or_default().push(el);
+        }
 
         let mut items = Vec::new();
         let mut export_bounds: Option<Bounds> = None;
-        let mut merge = |b: Bounds| {
+        let mut push = |built: shape::Built, knockout: Option<tiny_skia::Rect>| {
+            let b = built.export_bounds;
             export_bounds = Some(match export_bounds {
                 None => b,
                 Some(a) => Bounds {
@@ -66,44 +98,51 @@ impl DisplayList {
                     max_y: a.max_y.max(b.max_y),
                 },
             });
+            if let Some(mut item) = built.into_item() {
+                item.knockout = knockout;
+                items.push(item);
+            }
         };
 
-        // Excalidraw draws a bound label right after its container, not at its own z-index.
-        let mut bound_text: std::collections::HashMap<&str, Vec<&Element>> = std::collections::HashMap::new();
-        for el in &scene.elements {
-            if el.kind == "text"
-                && let Some(container) = el.container_id.as_deref()
-                && by_id.contains_key(container)
-            {
-                bound_text.entry(container).or_default().push(el);
-            }
-        }
+        for el in scene.elements.iter().filter(|e| !e.is_deleted && !is_bound_text(e)) {
+            let container = shape::build_element(el, &ctx);
+            let element_labels = labels.get(el.id.as_str()).map(Vec::as_slice).unwrap_or_default();
+            let on_linear = shape::is_linear(&el.kind);
 
-        let push = |el: &Element, items: &mut Vec<Item>, merge: &mut dyn FnMut(Bounds)| {
-            if let Some(built) = shape::build_element(el, &ctx) {
-                merge(built.export_bounds);
-                if let Some(item) = built.into_item() {
-                    items.push(item);
+            // Labels on arrows and lines sit at the middle of the line, and the line is cut away
+            // behind the label.
+            let mut placed: Vec<Element> = Vec::new();
+            let mut knockout = None;
+            if on_linear && let Some(built) = &container {
+                for label in element_labels {
+                    let (x, y) = shape::linear_label_position(el, built.center, label);
+                    if knockout.is_none() {
+                        knockout = tiny_skia::Rect::from_xywh(
+                            (x - el.x) as f32,
+                            (y - el.y) as f32,
+                            label.width as f32,
+                            label.height as f32,
+                        );
+                    }
+                    let mut moved = (*label).clone();
+                    moved.x = x;
+                    moved.y = y;
+                    placed.push(moved);
                 }
             }
-        };
-
-        for el in &scene.elements {
-            if el.is_deleted {
-                continue;
+            if let Some(built) = container {
+                push(built, knockout);
             }
-            if el.kind == "text"
-                && let Some(container) = el.container_id.as_deref()
-                && by_id.contains_key(container)
-            {
-                // drawn with its container
-                continue;
-            }
-            push(el, &mut items, &mut merge);
-            if let Some(labels) = bound_text.get(el.id.as_str()) {
-                for label in labels {
-                    if !label.is_deleted {
-                        push(label, &mut items, &mut merge);
+            if placed.is_empty() {
+                for label in element_labels {
+                    if let Some(built) = shape::build_element(label, &ctx) {
+                        push(built, None);
+                    }
+                }
+            } else {
+                for label in &placed {
+                    if let Some(built) = shape::build_element(label, &ctx) {
+                        push(built, None);
                     }
                 }
             }

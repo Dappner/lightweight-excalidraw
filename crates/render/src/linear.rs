@@ -65,6 +65,7 @@ pub fn build_linear(el: &Element, ctx: &ShapeContext) -> Option<Built> {
     Some(Built {
         paths,
         knockout: None,
+        image: None,
         origin: (el.x, el.y),
         angle: el.angle,
         center,

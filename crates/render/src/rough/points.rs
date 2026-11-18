@@ -20,7 +20,7 @@ fn distance_to_segment_sq(p: Point, v: Point, w: Point) -> f64 {
         return distance_sq(p, v);
     }
     let mut t = ((p[0] - v[0]) * (w[0] - v[0]) + (p[1] - v[1]) * (w[1] - v[1])) / l2;
-    t = t.min(1.0).max(0.0);
+    t = t.clamp(0.0, 1.0);
     distance_sq(p, lerp(v, w, t))
 }
 
@@ -86,8 +86,8 @@ fn simplify_points(points: &[Point], start: usize, end: usize, epsilon: f64, out
     let e = points[end - 1];
     let mut max_dist_sq = 0.0;
     let mut max_ndx = 1;
-    for i in start + 1..end.saturating_sub(1) {
-        let d = distance_to_segment_sq(points[i], s, e);
+    for (i, p) in points.iter().enumerate().take(end.saturating_sub(1)).skip(start + 1) {
+        let d = distance_to_segment_sq(*p, s, e);
         if d > max_dist_sq {
             max_dist_sq = d;
             max_ndx = i;
@@ -130,10 +130,10 @@ pub fn curve_to_bezier(points_in: &[Point]) -> Vec<Point> {
         out.extend([points_in[0], points_in[1], points_in[2], points_in[2]]);
     } else {
         let mut points: Vec<Point> = vec![points_in[0], points_in[0]];
-        for i in 1..len {
-            points.push(points_in[i]);
+        for (i, p) in points_in.iter().enumerate().skip(1) {
+            points.push(*p);
             if i == len - 1 {
-                points.push(points_in[i]);
+                points.push(*p);
             }
         }
         let s = 1.0;

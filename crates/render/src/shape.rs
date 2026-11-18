@@ -7,7 +7,7 @@ use tiny_skia::{FillRule, PathBuilder, Rect, Transform};
 use crate::{
     Bounds,
     color::Rgba,
-    display::{Item, StrokeStyle, StyledPath, transformed_bounds},
+    display::{ImagePaint, Item, StrokeStyle, StyledPath, transformed_bounds},
     model::{Element, Scene},
     rough::{Drawable, FillStyle, Generator, Op, Options, PathSeg, SetKind},
     text,
@@ -22,6 +22,7 @@ pub struct ShapeContext<'a> {
 pub struct Built {
     pub paths: Vec<StyledPath>,
     pub knockout: Option<Rect>,
+    pub image: Option<ImagePaint>,
     /// Element origin in scene space.
     pub origin: (f64, f64),
     pub angle: f64,
@@ -34,14 +35,14 @@ pub struct Built {
 
 impl Built {
     pub fn into_item(self) -> Option<Item> {
-        if self.paths.is_empty() {
+        if self.paths.is_empty() && self.image.is_none() {
             return None;
         }
         // translate(x, y) * rotate(angle, cx, cy)
         let (cx, cy) = (self.center.0 as f32, self.center.1 as f32);
         let transform = Transform::from_translate(self.origin.0 as f32, self.origin.1 as f32)
             .pre_concat(Transform::from_rotate_at(self.angle.to_degrees() as f32, cx, cy));
-        let mut union: Option<Rect> = None;
+        let mut union: Option<Rect> = self.image.as_ref().and_then(|i| Rect::from_xywh(0.0, 0.0, i.width, i.height));
         let mut margin = 0.0f32;
         for p in &self.paths {
             let b = p.path.bounds();
@@ -60,7 +61,14 @@ impl Built {
             }
         }
         let bounds = transformed_bounds(union?, transform, margin + 2.0);
-        Some(Item { transform, opacity: self.opacity, paths: self.paths, knockout: self.knockout, bounds })
+        Some(Item {
+            transform,
+            opacity: self.opacity,
+            paths: self.paths,
+            image: self.image,
+            knockout: self.knockout,
+            bounds,
+        })
     }
 }
 
@@ -163,12 +171,10 @@ pub fn generate_rough_options(el: &Element, continuous_path: bool) -> (Options, 
                 o.curve_fitting = 1.0;
             }
         }
-        "line" | "freedraw" => {
-            if is_path_a_loop(&el.points) {
-                o.fill_style = fill_style_of(el);
-                if el.background_color != "transparent" {
-                    fill = Rgba::parse(&el.background_color);
-                }
+        "line" | "freedraw" if is_path_a_loop(&el.points) => {
+            o.fill_style = fill_style_of(el);
+            if el.background_color != "transparent" {
+                fill = Rgba::parse(&el.background_color);
             }
         }
         _ => {}
@@ -259,6 +265,15 @@ fn rounded_diamond_segments(el: &Element) -> Vec<PathSeg> {
         PathSeg::L(top_x - vr, top_y + hr),
         PathSeg::C(top_x, top_y, top_x, top_y, top_x + vr, top_y + hr),
     ]
+}
+
+/// The box-like default bounds (`getElementBounds` for rectangles, text, images): the rotated corners.
+pub fn box_bounds(el: &Element) -> Bounds {
+    let (w, h) = (el.width, el.height);
+    let c = (el.x + w / 2.0, el.y + h / 2.0);
+    let pts =
+        [(el.x, el.y), (el.x, el.y + h), (el.x + w, el.y + h), (el.x + w, el.y)].map(|p| rotate_point(p, c, el.angle));
+    to_bounds(bounds_of(&pts))
 }
 
 /// `getMinMaxXYFromCurvePathOps` for the first stroked set of `d`, transforming points first.
@@ -356,6 +371,25 @@ pub(crate) fn to_bounds(b: [f64; 4]) -> Bounds {
     Bounds { min_x: b[0] as f32, min_y: b[1] as f32, max_x: b[2] as f32, max_y: b[3] as f32 }
 }
 
+/// `LinearElementEditor.getBoundTextElementPosition`: where a label sits on a line or arrow
+/// (top-left of the label, scene coordinates). `center` is the line's rotation centre in its local
+/// coordinates. For curved lines the straight-chord midpoint is used rather than the curve's.
+pub fn linear_label_position(el: &Element, center: (f64, f64), label: &Element) -> (f64, f64) {
+    let c = (el.x + center.0, el.y + center.1);
+    let global = |p: [f64; 2]| rotate_point((el.x + p[0], el.y + p[1]), c, el.angle);
+    let n = el.points.len();
+    let mid = if n == 0 {
+        (el.x, el.y)
+    } else if n % 2 == 1 {
+        global(el.points[n / 2])
+    } else {
+        let i = n / 2 - 1;
+        let (a, b) = (global(el.points[i]), global(el.points[i + 1]));
+        ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+    };
+    (mid.0 - label.width / 2.0, mid.1 - label.height / 2.0)
+}
+
 /// Build the geometry for one element, or `None` if it draws nothing.
 pub fn build_element(el: &Element, ctx: &ShapeContext) -> Option<Built> {
     let opacity = el.opacity_fraction();
@@ -385,6 +419,7 @@ pub fn build_element(el: &Element, ctx: &ShapeContext) -> Option<Built> {
             Some(Built {
                 paths: drawable_paths(&drawable, stroke, fill),
                 knockout: None,
+                image: None,
                 origin,
                 angle: el.angle,
                 center: (w / 2.0, h / 2.0),
@@ -408,6 +443,7 @@ pub fn build_element(el: &Element, ctx: &ShapeContext) -> Option<Built> {
             Some(Built {
                 paths: drawable_paths(&drawable, stroke, fill),
                 knockout: None,
+                image: None,
                 origin,
                 angle: el.angle,
                 center: (w / 2.0, h / 2.0),
@@ -426,6 +462,7 @@ pub fn build_element(el: &Element, ctx: &ShapeContext) -> Option<Built> {
             Some(Built {
                 paths: drawable_paths(&drawable, stroke, fill),
                 knockout: None,
+                image: None,
                 origin,
                 angle: el.angle,
                 center: (w / 2.0, h / 2.0),
@@ -439,6 +476,7 @@ pub fn build_element(el: &Element, ctx: &ShapeContext) -> Option<Built> {
             Some(Built {
                 paths,
                 knockout: None,
+                image: None,
                 origin,
                 angle: el.angle,
                 center: (w / 2.0, h / 2.0),
