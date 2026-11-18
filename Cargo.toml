@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/render", "crates/exrender", "app"]
+members = ["crates/render", "crates/edit", "crates/exrender", "app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,8 +11,10 @@ publish = false
 
 [workspace.dependencies]
 excalidraw-render = { path = "crates/render" }
+excalidraw-edit = { path = "crates/edit" }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+# preserve_order keeps the key order of files we load and save.
+serde_json = { version = "1.0.151", features = ["preserve_order"] }
 tiny-skia = "0.11.4"
 rustybuzz = "0.20.1"
 lz-str = "0.2.1"

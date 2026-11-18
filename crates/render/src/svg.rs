@@ -133,7 +133,7 @@ pub fn write_svg(
         if let Some(image) = &item.image {
             write_image(&mut out, image, item.opacity, &mut clip_id);
         }
-        for path in &item.paths {
+        for path in item.paths.iter() {
             write_path(&mut out, path, item.opacity);
         }
         out.push_str("</g>\n");

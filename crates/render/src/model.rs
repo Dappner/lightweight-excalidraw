@@ -1,25 +1,72 @@
 //! Serde model of the `.excalidraw` file format. Unknown fields are ignored; fields the
 //! renderer does not need are not modelled.
 
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+};
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Bounds, color::Rgba, display::DisplayList};
+use crate::{
+    Bounds,
+    color::Rgba,
+    display::{DisplayList, ElementCache},
+};
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scene {
     #[serde(default)]
     pub elements: Vec<Element>,
     #[serde(default)]
     pub app_state: AppState,
-    /// Embedded binary files (images), keyed by `fileId`.
-    #[serde(default)]
-    pub files: HashMap<String, BinaryFile>,
+    /// Embedded binary files (images), keyed by `fileId`. Shared between clones of the scene.
+    #[serde(default, deserialize_with = "arc_map")]
+    pub files: Arc<HashMap<String, BinaryFile>>,
     /// Geometry built from the elements, computed on first use. Not part of the file.
     #[serde(skip)]
     pub(crate) display: OnceLock<DisplayList>,
+    /// Geometry per element keyed by id and version, shared by all clones of this scene so an
+    /// edit only rebuilds the elements that changed.
+    #[serde(skip)]
+    pub(crate) cache: Arc<Mutex<ElementCache>>,
+    /// Elements that are not drawn right now (a text element while its editor is open). Not part
+    /// of the file.
+    #[serde(skip)]
+    pub hidden: Arc<std::collections::HashSet<String>>,
+    /// Elements drawn faded because they are about to be erased (Excalidraw's eraser tool). Not
+    /// part of the file.
+    #[serde(skip)]
+    pub faded: Arc<std::collections::HashSet<String>>,
+}
+
+impl Clone for Scene {
+    /// Clones the data; the per-element geometry cache is shared, the assembled display list is
+    /// not (it is cheap to assemble from the cache).
+    fn clone(&self) -> Self {
+        Self {
+            elements: self.elements.clone(),
+            app_state: self.app_state.clone(),
+            files: self.files.clone(),
+            display: OnceLock::new(),
+            cache: self.cache.clone(),
+            hidden: self.hidden.clone(),
+            faded: self.faded.clone(),
+        }
+    }
+}
+
+impl Scene {
+    /// Forget the assembled display list after the elements were changed. The per-element
+    /// geometry cache stays: unchanged elements (same id and `version`) are not rebuilt.
+    pub fn invalidate(&mut self) {
+        self.display = OnceLock::new();
+    }
+}
+
+fn arc_map<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<HashMap<String, BinaryFile>>, D::Error> {
+    Ok(Arc::new(HashMap::deserialize(d)?))
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -36,14 +83,36 @@ pub struct BinaryFile {
     pub data_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 pub struct Roundness {
     #[serde(rename = "type")]
     pub kind: i32,
     pub value: Option<f64>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// An entry of `boundElements`: an arrow or text bound to this element.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct BoundElement {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+/// `startBinding` / `endBinding` of an arrow.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Binding {
+    pub element_id: String,
+    #[serde(default)]
+    pub focus: f64,
+    #[serde(default)]
+    pub gap: f64,
+    /// Elbow arrows only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_point: Option<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Element {
     pub id: String,
@@ -125,9 +194,38 @@ pub struct Element {
     pub scale: Option<[f64; 2]>,
     #[serde(default)]
     pub crop: Option<Crop>,
+    // Fields the renderer ignores but the editor reads and writes.
+    #[serde(default)]
+    pub version: f64,
+    #[serde(default)]
+    pub version_nonce: f64,
+    /// Milliseconds since the epoch of the last change.
+    #[serde(default)]
+    pub updated: f64,
+    /// Fractional index (z-order key) written by Excalidraw 0.18.
+    #[serde(default)]
+    pub index: Option<String>,
+    #[serde(default)]
+    pub group_ids: Vec<String>,
+    #[serde(default)]
+    pub bound_elements: Option<Vec<BoundElement>>,
+    #[serde(default)]
+    pub start_binding: Option<Binding>,
+    #[serde(default)]
+    pub end_binding: Option<Binding>,
+    #[serde(default)]
+    pub link: Option<String>,
+    #[serde(default)]
+    pub locked: bool,
+    /// The text before wrapping (`text` is the wrapped text for bound and fixed-width text).
+    #[serde(default)]
+    pub original_text: Option<String>,
+    /// Text only: whether the width follows the content.
+    #[serde(default = "default_true")]
+    pub auto_resize: bool,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Crop {
     pub x: f64,
@@ -138,6 +236,9 @@ pub struct Crop {
     pub natural_height: f64,
 }
 
+fn default_true() -> bool {
+    true
+}
 fn default_stroke() -> String {
     "#1e1e1e".into()
 }
