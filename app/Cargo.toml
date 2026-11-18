@@ -12,3 +12,25 @@ excalidraw-render.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tiny-skia.workspace = true
+# Zero-copy pixel buffers: the renderer draws straight into the `Color32`s egui uploads.
+bytemuck = { version = "1.25.2", features = ["derive", "extern_crate_alloc"] }
+eframe = { version = "0.33.3", default-features = false, features = ["wgpu", "default_fonts"] }
+egui-wgpu = { version = "0.33.3", default-features = false }
+# Live reload.
+notify = "8.2.0"
+rfd = "0.17.2"
+
+# The native menu bar, Finder open events and the process footprint.
+# Elsewhere the crate still builds, so the portable core can be tested and run.
+[target.'cfg(target_os = "macos")'.dependencies]
+# Select Metal explicitly.
+wgpu = { version = "27.0.1", default-features = false, features = ["metal"] }
+block2 = { version = "0.6.2", default-features = false, features = ["std"] }
+objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSEvent"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL"] }
+
+# winit needs a windowing backend to build elsewhere.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+eframe = { version = "0.33.3", default-features = false, features = ["x11", "wayland"] }
+wgpu = { version = "27.0.1", default-features = false, features = ["vulkan"] }
