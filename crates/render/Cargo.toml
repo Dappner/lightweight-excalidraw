@@ -1,0 +1,13 @@
+[package]
+name = "excalidraw-render"
+description = "Parse .excalidraw files and render them to pixels or SVG, matching excalidraw.com's hand-drawn look"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tiny-skia.workspace = true
