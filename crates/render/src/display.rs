@@ -105,7 +105,7 @@ impl DisplayList {
         };
 
         for el in scene.elements.iter().filter(|e| !e.is_deleted && !is_bound_text(e)) {
-            let container = shape::build_element(el, &ctx);
+            let container = build_guarded(el, &ctx);
             let element_labels = labels.get(el.id.as_str()).map(Vec::as_slice).unwrap_or_default();
             let on_linear = shape::is_linear(&el.kind);
 
@@ -135,13 +135,13 @@ impl DisplayList {
             }
             if placed.is_empty() {
                 for label in element_labels {
-                    if let Some(built) = shape::build_element(label, &ctx) {
+                    if let Some(built) = build_guarded(label, &ctx) {
                         push(built, None);
                     }
                 }
             } else {
                 for label in &placed {
-                    if let Some(built) = shape::build_element(label, &ctx) {
+                    if let Some(built) = build_guarded(label, &ctx) {
                         push(built, None);
                     }
                 }
@@ -150,6 +150,12 @@ impl DisplayList {
 
         DisplayList { items, export_bounds }
     }
+}
+
+/// Build one element, treating a panic caused by degenerate input (NaN sizes, absurd values) as
+/// "draws nothing" so one bad element cannot take the viewer down.
+fn build_guarded(el: &Element, ctx: &shape::ShapeContext) -> Option<shape::Built> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shape::build_element(el, ctx))).unwrap_or(None)
 }
 
 /// Bounds of `rect` after `transform`, grown by `margin`.

@@ -78,3 +78,64 @@ fn same_seed_gives_identical_pixels() {
     .unwrap();
     assert_eq!(a.data(), b.data());
 }
+
+#[test]
+fn degenerate_elements_do_not_panic() {
+    let base = r##"{"id":"ID","type":"TYPE","x":10,"y":10,"width":W,"height":H,"angle":0,"strokeColor":"#000","backgroundColor":"#f00",
+        "fillStyle":"FILL","strokeWidth":SW,"strokeStyle":"solid","roughness":R,"opacity":100,"seed":7,"roundness":{"type":3},
+        "points":PTS,"text":"TEXT","fontSize":FS,"fontFamily":FF,"textAlign":"center","containerId":null}"##;
+    let make = |id: &str,
+                kind: &str,
+                w: &str,
+                h: &str,
+                fill: &str,
+                sw: &str,
+                r: &str,
+                pts: &str,
+                text: &str,
+                fs: &str,
+                ff: &str| {
+        base.replace("ID", id)
+            .replace("TYPE", kind)
+            .replace("\"width\":W", &format!("\"width\":{w}"))
+            .replace("\"height\":H", &format!("\"height\":{h}"))
+            .replace("FILL", fill)
+            .replace("SW", sw)
+            .replace("\"roughness\":R", &format!("\"roughness\":{r}"))
+            .replace("PTS", pts)
+            .replace("TEXT", text)
+            .replace("FS", fs)
+            .replace("FF", ff)
+    };
+    let elements = [
+        make("a", "rectangle", "0", "100", "solid", "2", "1", "[]", "", "20", "5"),
+        make("b", "rectangle", "0.001", "0.001", "hachure", "0", "100", "[]", "", "20", "5"),
+        make("c", "ellipse", "1", "1", "cross-hatch", "2", "1", "[]", "", "20", "5"),
+        make("d", "diamond", "1", "1", "zigzag", "2", "1", "[]", "", "20", "5"),
+        make("e", "arrow", "0", "0", "solid", "2", "1", "[[0,0],[0,0]]", "", "20", "5"),
+        make("f", "line", "5", "5", "hachure", "2", "1", "[[0,0],[5,0],[5,5],[0,5],[0,0]]", "", "20", "5"),
+        make("g", "freedraw", "0", "0", "solid", "2", "1", "[[0,0],[0,0],[0,0]]", "", "20", "5"),
+        make("h", "text", "10", "10", "solid", "2", "1", "[]", "", "20", "5"),
+        make("i", "text", "10", "10", "solid", "2", "1", "[]", "zero size", "0", "5"),
+        make(
+            "j",
+            "text",
+            "10",
+            "10",
+            "solid",
+            "2",
+            "1",
+            "[]",
+            "unknown font \\ud83d\\ude00 \\u4e2d\\u6587",
+            "20",
+            "99",
+        ),
+        make("k", "mystery", "10", "10", "solid", "2", "1", "[]", "", "20", "5"),
+        make("l", "rectangle", "100", "100", "hachure", "2", "1", "[]", "", "20", "5"),
+    ];
+    let json = format!(r#"{{"type":"excalidraw","elements":[{}],"appState":{{}}}}"#, elements.join(","));
+    let scene = excalidraw_render::load_str(&json).unwrap();
+    let pixmap = render_to_pixmap(&scene, &ExportOptions::default()).expect("something to draw");
+    assert!(pixmap.width() > 0);
+    let _ = render_to_svg(&scene, &ExportOptions::default());
+}
