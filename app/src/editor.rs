@@ -1,0 +1,1212 @@
+//! The editing state machine: which tool is active, what the pointer is doing, and what the
+//! keyboard commands do. It calls the editing core ([`excalidraw_edit::Document`]) for everything
+//! about the document and draws nothing itself; the canvas turns egui input into the calls here and
+//! [`crate::overlay`] draws what this state describes.
+//!
+//! The behaviour follows Excalidraw's `App.tsx` pointer handlers (`handleCanvasPointerDown`,
+//! `onPointerMoveFromPointerDownHandler`, `onPointerUpFromPointerDownHandler`,
+//! `handleCanvasDoubleClick`, `handleTextOnPointerDown`) for the 0.18 line.
+
+use std::collections::HashSet;
+
+use eframe::egui::CursorIcon;
+use excalidraw_edit::{
+    CreateGesture, Document, HandleKind, HoverTarget, Modifiers, MoveGesture, Point, PointDragGesture, Rect,
+    ResizeGesture, RotateGesture, ShapeTool, TextEdit, TextTarget,
+};
+
+use crate::cursors::{self, Handle};
+use crate::tool::{HintContext, Tool};
+
+/// Arrows and lines only start once the pointer moved this far (`DRAGGING_THRESHOLD`, scene units),
+/// so a click that wobbles doesn't leave a tiny arrow.
+const LINE_START_THRESHOLD: f64 = 10.0;
+/// Two clicks this close in time (seconds) and space (screen points) make a double click.
+const DOUBLE_CLICK_TIME: f64 = 0.45;
+const DOUBLE_CLICK_DISTANCE: f64 = 8.0;
+
+/// What the pointer is doing between a press and the release.
+#[derive(Debug)]
+enum Gesture {
+    None,
+    /// Pressed on something selectable (or the selection box): becomes a move once the pointer
+    /// moves, otherwise it's a click that may change the selection on release.
+    Press {
+        down: Point,
+        hit: Option<String>,
+        was_selected: bool,
+        shift: bool,
+        alt: bool,
+        /// Cmd/Ctrl was held at the press: select without dragging (`withCmdOrCtrl`).
+        no_drag: bool,
+        moved: Option<MoveGesture>,
+    },
+    BoxSelect {
+        start: Point,
+        current: Point,
+        base: Vec<String>,
+        additive: bool,
+    },
+    Resize {
+        g: ResizeGesture,
+        handle: HandleKind,
+    },
+    Rotate(RotateGesture),
+    PointDrag {
+        g: PointDragGesture,
+        highlight: Option<String>,
+    },
+    Create {
+        g: CreateGesture,
+        tool: Tool,
+        down: Point,
+        started: bool,
+        highlight: Option<String>,
+    },
+    /// Eraser: elements the pointer has passed over, deleted on release.
+    Erase {
+        last: Point,
+        hits: Vec<String>,
+    },
+}
+
+/// An open text editor.
+#[derive(Debug)]
+pub struct TextSession {
+    pub edit: TextEdit,
+    /// The editor's current content.
+    pub text: String,
+    /// What was last handed to the document.
+    applied: String,
+    /// Just opened: the overlay still has to take the keyboard focus.
+    pub fresh: bool,
+}
+
+/// Keyboard commands the editor understands. The canvas decides when a key press is one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Command {
+    Delete,
+    Duplicate,
+    SelectAll,
+    Undo,
+    Redo,
+    Nudge {
+        dx: f64,
+        dy: f64,
+    },
+    /// Escape: cancels what's going on, else leaves the tool, else deselects.
+    Escape,
+    /// Enter: edit the text of the selected shape.
+    Enter,
+    SetTool(Tool),
+    ToggleLock,
+}
+
+/// What the mouse cursor should look like.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Cursor {
+    Icon(CursorIcon),
+    /// The eraser: no system cursor, a small circle is drawn instead.
+    Eraser,
+}
+
+pub struct Editor {
+    pub tool: Tool,
+    pub tool_lock: bool,
+    gesture: Gesture,
+    /// What's under the pointer, for the cursor (updated on every move without a button).
+    hover: HoverTarget,
+    pub text: Option<TextSession>,
+    /// The canvas zoom, set before each batch of events; thresholds scale with it.
+    pub zoom: f64,
+    last_click: Option<(f64, Point)>,
+    /// The press in progress is the second of a double click: it acts when released as a click.
+    pending_double: bool,
+    /// The last pointer position in scene units.
+    pub pointer: Option<Point>,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            tool: Tool::Selection,
+            tool_lock: false,
+            gesture: Gesture::None,
+            hover: HoverTarget::Nothing,
+            text: None,
+            zoom: 1.0,
+            last_click: None,
+            pending_double: false,
+            pointer: None,
+        }
+    }
+}
+
+fn distance(a: Point, b: Point) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+fn shape_tool(tool: Tool) -> Option<ShapeTool> {
+    Some(match tool {
+        Tool::Rectangle => ShapeTool::Rectangle,
+        Tool::Diamond => ShapeTool::Diamond,
+        Tool::Ellipse => ShapeTool::Ellipse,
+        Tool::Arrow => ShapeTool::Arrow,
+        Tool::Line => ShapeTool::Line,
+        Tool::Freedraw => ShapeTool::Freedraw,
+        _ => return None,
+    })
+}
+
+fn is_container_kind(kind: &str) -> bool {
+    matches!(kind, "rectangle" | "diamond" | "ellipse" | "arrow")
+}
+
+impl Editor {
+    /// Whether a pointer gesture (press to release) is in progress.
+    pub fn is_dragging(&self) -> bool {
+        !matches!(self.gesture, Gesture::None)
+    }
+
+    /// Whether the document has changes that aren't committed yet (a drag in progress): don't save.
+    pub fn is_busy(&self, doc: &Document) -> bool {
+        self.is_dragging() || self.text.is_some() || doc.has_pending_changes()
+    }
+
+    pub fn is_editing_text(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// The selection rectangle being dragged, in scene units.
+    pub fn box_select(&self) -> Option<Rect> {
+        match &self.gesture {
+            Gesture::BoxSelect { start, current, .. } => Some(Rect::from_corners(*start, *current)),
+            _ => None,
+        }
+    }
+
+    /// The element an arrow end would bind to if released now (draws the binding highlight).
+    pub fn binding_highlight(&self) -> Option<&str> {
+        match &self.gesture {
+            Gesture::PointDrag { highlight, .. } | Gesture::Create { highlight, .. } => highlight.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Elements the eraser has marked for deletion.
+    #[cfg(test)]
+    pub fn erasing(&self) -> &[String] {
+        match &self.gesture {
+            Gesture::Erase { hits, .. } => hits,
+            _ => &[],
+        }
+    }
+
+    /// The tool picked from the toolbar or a key. Drawing tools deselect, like Excalidraw.
+    pub fn set_tool(&mut self, doc: &mut Document, tool: Tool) {
+        if self.text.is_some() {
+            self.finish_text(doc);
+        }
+        self.cancel(doc);
+        if tool != Tool::Selection && tool != self.tool {
+            doc.clear_selection();
+        }
+        self.tool = tool;
+        self.hover = HoverTarget::Nothing;
+    }
+
+    /// Forgets any gesture and text session after the document was replaced by a reload.
+    pub fn reset_after_reload(&mut self) {
+        self.gesture = Gesture::None;
+        self.text = None;
+        self.hover = HoverTarget::Nothing;
+    }
+
+    /// Abandons the gesture in progress, rolling back its changes.
+    pub fn cancel(&mut self, doc: &mut Document) {
+        if matches!(self.gesture, Gesture::Erase { .. }) {
+            doc.set_erase_preview(&[]);
+        }
+        if !matches!(self.gesture, Gesture::None) {
+            doc.cancel_gesture();
+        }
+        self.gesture = Gesture::None;
+    }
+
+    // ---- pointer ----
+
+    /// A primary button press at `p`. `time` is in seconds.
+    pub fn pointer_down(&mut self, doc: &mut Document, p: Point, m: Modifiers, time: f64) {
+        self.pointer = Some(p);
+        if self.text.is_some() {
+            self.finish_text(doc);
+        }
+        let double = self.last_click.take().is_some_and(|(t, at)| {
+            time - t <= DOUBLE_CLICK_TIME && distance(at, p) * self.zoom <= DOUBLE_CLICK_DISTANCE
+        });
+        match self.tool {
+            Tool::Hand => {}
+            Tool::Selection => {
+                // Like the browser's `dblclick`, it fires on release, so press-and-drag after a click
+                // still drags.
+                self.pending_double = double;
+                self.select_down(doc, p, m);
+            }
+            Tool::Text => self.text_tool_down(doc, p),
+            Tool::Eraser => {
+                let mut hits = Vec::new();
+                add_unique(&mut hits, doc.elements_hit_by_segment(p, p, self.zoom));
+                doc.set_erase_preview(&hits);
+                self.gesture = Gesture::Erase { last: p, hits };
+            }
+            tool => {
+                if let Some(shape) = shape_tool(tool) {
+                    doc.clear_selection();
+                    let g = doc.begin_create(shape, p, self.zoom, m);
+                    self.gesture = Gesture::Create { g, tool, down: p, started: false, highlight: None };
+                }
+            }
+        }
+    }
+
+    fn select_down(&mut self, doc: &mut Document, p: Point, m: Modifiers) {
+        match doc.hover_target(p, self.zoom) {
+            HoverTarget::Handle(HandleKind::Rotation) => {
+                if let Some(g) = doc.begin_rotate(p) {
+                    self.gesture = Gesture::Rotate(g);
+                }
+            }
+            HoverTarget::Handle(handle) => {
+                if let Some(g) = doc.begin_resize(handle, p) {
+                    self.gesture = Gesture::Resize { g, handle };
+                }
+            }
+            HoverTarget::LinearPoint { element, index } => {
+                if let Some(g) = doc.begin_point_drag(&element, index, p) {
+                    self.gesture = Gesture::PointDrag { g, highlight: None };
+                }
+            }
+            HoverTarget::Element(id) => {
+                let was_selected = doc.selection().contains(&id);
+                if !was_selected {
+                    if m.shift {
+                        doc.toggle_selected(&id);
+                    } else {
+                        doc.set_selection(std::slice::from_ref(&id));
+                    }
+                }
+                self.gesture = Gesture::Press {
+                    down: p,
+                    hit: Some(id),
+                    was_selected,
+                    shift: m.shift,
+                    alt: m.alt,
+                    no_drag: m.ctrl,
+                    moved: None,
+                };
+            }
+            HoverTarget::SelectionBox => {
+                self.gesture = Gesture::Press {
+                    down: p,
+                    hit: None,
+                    was_selected: true,
+                    shift: m.shift,
+                    alt: m.alt,
+                    no_drag: m.ctrl,
+                    moved: None,
+                };
+            }
+            HoverTarget::Nothing => {
+                if !m.shift {
+                    doc.clear_selection();
+                }
+                self.gesture =
+                    Gesture::BoxSelect { start: p, current: p, base: doc.selection().to_vec(), additive: m.shift };
+            }
+        }
+    }
+
+    /// The pointer moved with the primary button down. `pressure` is 0 to 1 when the device reports it.
+    pub fn pointer_drag(&mut self, doc: &mut Document, p: Point, m: Modifiers, pressure: Option<f64>) {
+        self.pointer = Some(p);
+        let zoom = self.zoom;
+        match &mut self.gesture {
+            Gesture::None => {}
+            Gesture::Press { no_drag: true, .. } => {}
+            Gesture::Press { down, alt, moved, .. } => {
+                if moved.is_none() {
+                    if *alt {
+                        let ids = doc.selection().to_vec();
+                        doc.duplicate(&ids, Point::new(0.0, 0.0));
+                    }
+                    *moved = doc.begin_move(*down, zoom);
+                }
+                if let Some(g) = moved {
+                    doc.move_selection(g, p, m);
+                }
+            }
+            Gesture::BoxSelect { start, current, base, additive } => {
+                *current = p;
+                let mut ids = if *additive { base.clone() } else { Vec::new() };
+                add_unique(&mut ids, doc.elements_in_box(Rect::from_corners(*start, p)));
+                doc.set_selection(&ids);
+            }
+            Gesture::Resize { g, .. } => doc.resize(g, p, m),
+            Gesture::Rotate(g) => doc.rotate(g, p, m),
+            Gesture::PointDrag { g, highlight } => *highlight = doc.drag_point(g, p, zoom, m),
+            Gesture::Create { g, tool, down, started, highlight } => {
+                // Arrows and lines wait for a real drag.
+                if !*started && matches!(tool, Tool::Arrow | Tool::Line) && distance(*down, p) < LINE_START_THRESHOLD {
+                    return;
+                }
+                *started = true;
+                *highlight = doc.update_create(g, p, pressure, zoom, m);
+            }
+            Gesture::Erase { last, hits } => {
+                let touched = doc.elements_hit_by_segment(*last, p, zoom);
+                if m.alt {
+                    // Alt takes elements back out of the marked set ("hold Alt to revert").
+                    hits.retain(|id| !touched.contains(id));
+                } else {
+                    add_unique(hits, touched);
+                }
+                doc.set_erase_preview(hits);
+                *last = p;
+            }
+        }
+    }
+
+    /// The primary button was released at `p`. `time` is in seconds.
+    pub fn pointer_up(&mut self, doc: &mut Document, p: Point, m: Modifiers, time: f64) {
+        self.pointer = Some(p);
+        let zoom = self.zoom;
+        match std::mem::replace(&mut self.gesture, Gesture::None) {
+            Gesture::None => {}
+            Gesture::BoxSelect { start, current, .. } => {
+                if start == current {
+                    self.clicked(doc, p, time);
+                }
+            }
+            Gesture::Press { hit, was_selected, shift, moved, .. } => match moved {
+                Some(g) => {
+                    doc.finish_move(g);
+                }
+                None => {
+                    // A click, not a drag: it may change the selection after all.
+                    if let Some(id) = hit {
+                        if shift && was_selected {
+                            doc.toggle_selected(&id);
+                        } else if !shift && was_selected && doc.selection().len() > 1 {
+                            doc.set_selection(&[id]);
+                        }
+                    }
+                    self.clicked(doc, p, time);
+                }
+            },
+            Gesture::Resize { g, .. } => {
+                doc.finish_resize(g, zoom);
+            }
+            Gesture::Rotate(g) => {
+                doc.finish_rotate(g, zoom);
+            }
+            Gesture::PointDrag { g, .. } => {
+                doc.finish_point_drag(g, zoom, m);
+            }
+            Gesture::Create { g, tool, .. } => {
+                let kept = doc.finish_create(g, zoom, m);
+                if kept.is_some() && !self.tool_lock && tool != Tool::Freedraw {
+                    self.tool = Tool::Selection;
+                }
+            }
+            Gesture::Erase { hits, .. } => {
+                doc.set_erase_preview(&[]);
+                if !hits.is_empty() {
+                    doc.delete(&hits);
+                }
+            }
+        }
+    }
+
+    /// A press and release without dragging: the second of two quick ones is a double click.
+    fn clicked(&mut self, doc: &mut Document, p: Point, time: f64) {
+        if std::mem::take(&mut self.pending_double) {
+            self.double_click(doc, p);
+        } else {
+            self.last_click = Some((time, p));
+        }
+    }
+
+    /// The pointer moved with no button down.
+    pub fn pointer_hover(&mut self, doc: &Document, p: Point) {
+        self.pointer = Some(p);
+        self.hover = match self.tool {
+            Tool::Selection | Tool::Text => doc.hover_target(p, self.zoom),
+            _ => HoverTarget::Nothing,
+        };
+    }
+
+    /// The pointer left the canvas.
+    pub fn pointer_left(&mut self) {
+        self.pointer = None;
+        self.hover = HoverTarget::Nothing;
+    }
+
+    // ---- double click, text ----
+
+    fn double_click(&mut self, doc: &mut Document, p: Point) {
+        self.edit_text_at(doc, p);
+    }
+
+    /// Opens the text editor for what is at `p`, the way Excalidraw's `handleCanvasDoubleClick` and
+    /// `handleTextOnPointerDown` do: existing text, else the label of the shape or arrow there
+    /// (`getTextBindableContainerAtPosition`), else a new standalone text.
+    fn edit_text_at(&mut self, doc: &mut Document, p: Point) {
+        if let Some(id) = doc.element_at(p, self.zoom, false)
+            && doc.element(&id).is_some_and(|e| e.kind == "text")
+        {
+            self.begin_text(doc, TextTarget::Existing(id));
+            return;
+        }
+        let opened = match container_at(doc, p, self.zoom) {
+            Some(container) => self.begin_text(doc, TextTarget::InContainer(container)),
+            None => false,
+        };
+        if !opened {
+            self.begin_text(doc, TextTarget::New { at: p });
+        }
+    }
+
+    fn text_tool_down(&mut self, doc: &mut Document, p: Point) {
+        self.edit_text_at(doc, p);
+    }
+
+    /// Opens a text session. Returns whether the target could hold text.
+    pub fn begin_text(&mut self, doc: &mut Document, target: TextTarget) -> bool {
+        match doc.begin_text_edit(target) {
+            Some(edit) => {
+                let text = doc.text_edit_content(&edit);
+                self.text = Some(TextSession { edit, applied: text.clone(), text, fresh: true });
+                self.gesture = Gesture::None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Hands the editor's content to the document when it changed.
+    pub fn sync_text(&mut self, doc: &mut Document) {
+        if let Some(session) = &mut self.text
+            && session.text != session.applied
+        {
+            doc.update_text_edit(&session.edit, &session.text);
+            session.applied.clone_from(&session.text);
+        }
+    }
+
+    /// Ends the text session, committing its content (empty text removes the element).
+    pub fn finish_text(&mut self, doc: &mut Document) {
+        let Some(session) = self.text.take() else { return };
+        match doc.finish_text_edit(session.edit, &session.text) {
+            Some(id) => doc.set_selection(&[id]),
+            None => doc.clear_selection(),
+        }
+        if !self.tool_lock {
+            self.tool = Tool::Selection;
+        }
+    }
+
+    // ---- keyboard ----
+
+    pub fn command(&mut self, doc: &mut Document, command: Command) {
+        match command {
+            Command::SetTool(tool) => self.set_tool(doc, tool),
+            Command::ToggleLock => self.tool_lock = !self.tool_lock,
+            Command::Escape => {
+                if self.text.is_some() {
+                    self.finish_text(doc);
+                } else if self.is_dragging() {
+                    self.cancel(doc);
+                } else if self.tool != Tool::Selection {
+                    self.set_tool(doc, Tool::Selection);
+                } else {
+                    doc.clear_selection();
+                }
+            }
+            _ if self.is_dragging() || self.text.is_some() => {}
+            Command::Delete => {
+                doc.delete_selection();
+            }
+            Command::Duplicate => {
+                doc.duplicate_selection();
+            }
+            Command::SelectAll => {
+                if self.tool == Tool::Selection {
+                    doc.select_all();
+                }
+            }
+            Command::Undo => {
+                doc.undo();
+            }
+            Command::Redo => {
+                doc.redo();
+            }
+            Command::Nudge { dx, dy } => {
+                doc.nudge(dx, dy);
+            }
+            Command::Enter => {
+                if let [id] = doc.selection() {
+                    let id = id.clone();
+                    let kind = doc.element(&id).map(|e| e.kind.clone()).unwrap_or_default();
+                    if kind == "text" {
+                        self.begin_text(doc, TextTarget::Existing(id));
+                    } else if is_container_kind(&kind) {
+                        self.begin_text(doc, TextTarget::InContainer(id));
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- presentation ----
+
+    /// What the toolbar's hint line needs to know.
+    pub fn hint_context(&self, doc: &Document) -> HintContext {
+        let selected = doc.selection().len();
+        let kind = match doc.selection() {
+            [id] => doc.element(id).map(|e| e.kind.as_str()),
+            _ => None,
+        };
+        let resizing_two_point_line = match doc.selection() {
+            [id] => doc.element(id).is_some_and(|e| matches!(e.kind.as_str(), "line" | "arrow") && e.points.len() == 2),
+            _ => false,
+        };
+        HintContext {
+            tool: self.tool,
+            multi_point: false,
+            resizing: matches!(self.gesture, Gesture::Resize { .. } | Gesture::PointDrag { .. }),
+            rotating: matches!(self.gesture, Gesture::Rotate(_)),
+            editing_text: self.text.is_some(),
+            selected,
+            selected_is_text: kind == Some("text"),
+            selected_is_container: kind.is_some_and(|k| matches!(k, "rectangle" | "diamond" | "ellipse")),
+            resizing_two_point_line,
+            box_selecting: matches!(self.gesture, Gesture::BoxSelect { .. }),
+            dragging: matches!(self.gesture, Gesture::Press { moved: Some(_), .. }),
+            creating: matches!(self.gesture, Gesture::Create { .. }),
+        }
+    }
+
+    /// The mouse cursor for the current tool, hover and gesture (`setCursorForShape` and the hover
+    /// code in `App.tsx`). `ctrl` is whether Cmd/Ctrl is held, which suppresses the move cursor.
+    pub fn cursor(&self, doc: &Document, ctrl: bool) -> Cursor {
+        let handle_cursor = |kind: HandleKind| {
+            let handle = match kind {
+                HandleKind::N => Handle::N,
+                HandleKind::S => Handle::S,
+                HandleKind::E => Handle::E,
+                HandleKind::W => Handle::W,
+                HandleKind::NE => Handle::NE,
+                HandleKind::NW => Handle::NW,
+                HandleKind::SE => Handle::SE,
+                HandleKind::SW => Handle::SW,
+                HandleKind::Rotation => Handle::Rotation,
+            };
+            let (angle, flipped) = match doc.selection() {
+                [id] => doc.element(id).map_or((0.0, false), |e| (e.angle, e.width * e.height < 0.0)),
+                _ => (0.0, false),
+            };
+            Cursor::Icon(cursors::for_handle(handle, angle, flipped))
+        };
+        match &self.gesture {
+            Gesture::Resize { handle, .. } => return handle_cursor(*handle),
+            Gesture::Rotate(_) => return Cursor::Icon(CursorIcon::Grabbing),
+            Gesture::Press { moved: Some(_), .. } => return Cursor::Icon(CursorIcon::Move),
+            Gesture::Erase { .. } => return Cursor::Eraser,
+            Gesture::Create { .. } => return Cursor::Icon(CursorIcon::Crosshair),
+            _ => {}
+        }
+        match self.tool {
+            Tool::Hand => Cursor::Icon(CursorIcon::Grab),
+            Tool::Eraser => Cursor::Eraser,
+            Tool::Selection => match &self.hover {
+                HoverTarget::Handle(kind) => handle_cursor(*kind),
+                HoverTarget::LinearPoint { .. } => Cursor::Icon(CursorIcon::PointingHand),
+                HoverTarget::Element(_) | HoverTarget::SelectionBox if !ctrl => Cursor::Icon(CursorIcon::Move),
+                _ => Cursor::Icon(CursorIcon::Default),
+            },
+            Tool::Text => match &self.hover {
+                HoverTarget::Element(id) if doc.element(id).is_some_and(|e| e.kind == "text") => {
+                    Cursor::Icon(CursorIcon::Text)
+                }
+                _ => Cursor::Icon(CursorIcon::Crosshair),
+            },
+            _ => Cursor::Icon(CursorIcon::Crosshair),
+        }
+    }
+}
+
+/// `getTextBindableContainerAtPosition`: the one selected shape or arrow if exactly one is selected,
+/// else the topmost shape whose bounding box holds `p` (even where it's transparent) or arrow
+/// whose stroke is at `p`.
+fn container_at(doc: &Document, p: Point, zoom: f64) -> Option<String> {
+    if let [id] = doc.selection() {
+        return doc.element(id).filter(|e| is_container_kind(&e.kind)).map(|e| e.id.clone());
+    }
+    for e in doc.elements().iter().rev().filter(|e| !e.is_deleted) {
+        let hit = if e.kind == "arrow" {
+            doc.hits_element(&e.id, p, zoom)
+        } else {
+            // Undo the element's rotation, then test its box.
+            let (cx, cy) = (e.x + e.width / 2.0, e.y + e.height / 2.0);
+            let (sin, cos) = (-e.angle).sin_cos();
+            let (dx, dy) = (p.x - cx, p.y - cy);
+            let (rx, ry) = (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos);
+            rx > e.x && rx < e.x + e.width && ry > e.y && ry < e.y + e.height
+        };
+        if hit {
+            return is_container_kind(&e.kind).then(|| e.id.clone());
+        }
+    }
+    None
+}
+
+fn add_unique(into: &mut Vec<String>, more: Vec<String>) {
+    let seen: HashSet<String> = into.iter().cloned().collect();
+    into.extend(more.into_iter().filter(|id| !seen.contains(id)));
+}
+
+#[cfg(test)]
+mod tests {
+    use excalidraw_edit::Element;
+
+    use super::*;
+
+    const NONE: Modifiers = Modifiers { shift: false, alt: false, ctrl: false };
+    const SHIFT: Modifiers = Modifiers { shift: true, alt: false, ctrl: false };
+    const ALT: Modifiers = Modifiers { shift: false, alt: true, ctrl: false };
+
+    /// A drawing of filled 100 x 100 squares at the given x positions, ids "a", "b", ...
+    pub(crate) fn drawing(xs: &[f64]) -> Document {
+        drawing_with(xs, "#ffc9c9")
+    }
+
+    fn drawing_with(xs: &[f64], background: &str) -> Document {
+        let elements: Vec<String> = xs
+            .iter()
+            .enumerate()
+            .map(|(i, x)| {
+                format!(
+                    r##"{{"id":"{id}","type":"rectangle","x":{x},"y":0,"width":100,"height":100,"angle":0,
+                    "strokeColor":"#1e1e1e","backgroundColor":"{background}","fillStyle":"solid","strokeWidth":2,
+                    "strokeStyle":"solid","roughness":0,"opacity":100,"groupIds":[],"frameId":null,
+                    "roundness":null,"seed":{seed},"version":1,"versionNonce":1,"isDeleted":false,
+                    "boundElements":null,"updated":1,"link":null,"locked":false}}"##,
+                    id = (b'a' + i as u8) as char,
+                    background = background,
+                    seed = i + 1
+                )
+            })
+            .collect();
+        let json =
+            format!(r#"{{"type":"excalidraw","version":2,"elements":[{}],"appState":{{}}}}"#, elements.join(","));
+        Document::load_str(&json).expect("test drawing parses")
+    }
+
+    fn at(x: f64, y: f64) -> Point {
+        Point::new(x, y)
+    }
+
+    struct Rig {
+        ed: Editor,
+        doc: Document,
+        time: f64,
+        /// Seconds between presses.
+        step: f64,
+    }
+
+    impl Rig {
+        fn new(xs: &[f64]) -> Self {
+            Self { ed: Editor::default(), doc: drawing(xs), time: 0.0, step: 1.0 }
+        }
+
+        fn down(&mut self, p: Point, m: Modifiers) {
+            self.time += self.step;
+            self.ed.pointer_down(&mut self.doc, p, m, self.time);
+        }
+
+        fn up(&mut self, p: Point, m: Modifiers) {
+            self.ed.pointer_up(&mut self.doc, p, m, self.time);
+        }
+
+        fn click(&mut self, p: Point, m: Modifiers) {
+            self.down(p, m);
+            self.up(p, m);
+        }
+
+        fn drag(&mut self, from: Point, to: Point, m: Modifiers) {
+            self.down(from, m);
+            let mid = at((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+            self.ed.pointer_drag(&mut self.doc, mid, m, None);
+            self.ed.pointer_drag(&mut self.doc, to, m, None);
+            self.up(to, m);
+        }
+
+        fn selected(&self) -> Vec<String> {
+            let mut ids = self.doc.selection().to_vec();
+            ids.sort();
+            ids
+        }
+
+        fn live(&self) -> Vec<&Element> {
+            self.doc.elements().iter().filter(|e| !e.is_deleted).collect()
+        }
+
+        fn x_of(&self, id: &str) -> f64 {
+            self.doc.element(id).unwrap().x
+        }
+
+        /// The centre of a transform handle of the current selection.
+        fn handle(&self, kind: HandleKind) -> Point {
+            let overlay = self.doc.selection_overlay(self.ed.zoom);
+            let h = overlay.handles.handles.iter().find(|h| h.kind == kind).expect("handle shown");
+            at(h.x + h.width / 2.0, h.y + h.height / 2.0)
+        }
+    }
+
+    #[test]
+    fn click_selects_the_element_and_shift_click_toggles() {
+        let mut r = Rig::new(&[0.0, 200.0]);
+        r.click(at(50.0, 50.0), NONE);
+        assert_eq!(r.selected(), ["a"]);
+        r.click(at(250.0, 50.0), SHIFT);
+        assert_eq!(r.selected(), ["a", "b"]);
+        // Shift-click on a selected element deselects it on release.
+        r.click(at(50.0, 50.0), SHIFT);
+        assert_eq!(r.selected(), ["b"]);
+        // A plain click on a selected element of a multi selection narrows it down.
+        r.click(at(50.0, 50.0), SHIFT);
+        r.click(at(250.0, 50.0), NONE);
+        assert_eq!(r.selected(), ["b"]);
+        // Empty canvas deselects.
+        r.click(at(500.0, 500.0), NONE);
+        assert!(r.selected().is_empty());
+    }
+
+    #[test]
+    fn box_select_takes_fully_contained_elements_and_shift_adds() {
+        let mut r = Rig::new(&[0.0, 200.0, 400.0]);
+        r.drag(at(-20.0, -20.0), at(320.0, 120.0), NONE);
+        assert_eq!(r.selected(), ["a", "b"]);
+        assert!(!r.ed.is_dragging());
+        // Partly covered doesn't count.
+        r.drag(at(-20.0, -20.0), at(50.0, 120.0), NONE);
+        assert!(r.selected().is_empty());
+        r.click(at(450.0, 50.0), NONE);
+        r.drag(at(-20.0, -20.0), at(120.0, 120.0), SHIFT);
+        assert_eq!(r.selected(), ["a", "c"]);
+    }
+
+    #[test]
+    fn dragging_moves_the_selection_and_is_one_undo_step() {
+        let mut r = Rig::new(&[0.0]);
+        r.drag(at(50.0, 50.0), at(150.0, 80.0), NONE);
+        assert_eq!(r.x_of("a"), 100.0);
+        assert_eq!(r.doc.element("a").unwrap().y, 30.0);
+        assert!(r.doc.is_dirty());
+        r.ed.command(&mut r.doc, Command::Undo);
+        assert_eq!(r.x_of("a"), 0.0);
+        r.ed.command(&mut r.doc, Command::Redo);
+        assert_eq!(r.x_of("a"), 100.0);
+    }
+
+    #[test]
+    fn cmd_click_selects_without_dragging() {
+        let mut r = Rig::new(&[0.0]);
+        let cmd = Modifiers { ctrl: true, ..NONE };
+        r.drag(at(50.0, 50.0), at(250.0, 50.0), cmd);
+        assert_eq!(r.selected(), ["a"]);
+        assert_eq!(r.x_of("a"), 0.0, "held Cmd: the press only selects");
+    }
+
+    #[test]
+    fn a_click_without_movement_changes_nothing() {
+        let mut r = Rig::new(&[0.0]);
+        let before = r.doc.revision();
+        r.click(at(50.0, 50.0), NONE);
+        assert_eq!(r.doc.revision(), before, "selecting is not an edit");
+        assert!(!r.doc.can_undo());
+    }
+
+    #[test]
+    fn escape_cancels_a_drag() {
+        let mut r = Rig::new(&[0.0]);
+        r.down(at(50.0, 50.0), NONE);
+        r.ed.pointer_drag(&mut r.doc, at(150.0, 50.0), NONE, None);
+        assert_eq!(r.x_of("a"), 100.0);
+        r.ed.command(&mut r.doc, Command::Escape);
+        assert_eq!(r.x_of("a"), 0.0);
+        assert!(!r.ed.is_dragging());
+        // The release after the escape does nothing.
+        r.up(at(150.0, 50.0), NONE);
+        assert_eq!(r.x_of("a"), 0.0);
+    }
+
+    #[test]
+    fn alt_drag_duplicates_and_moves_the_copy() {
+        let mut r = Rig::new(&[0.0]);
+        r.drag(at(50.0, 50.0), at(250.0, 50.0), ALT);
+        assert_eq!(r.live().len(), 2);
+        assert_eq!(r.x_of("a"), 0.0, "the original stays");
+        assert_eq!(r.selected().len(), 1);
+        assert_ne!(r.selected()[0], "a");
+        assert_eq!(r.x_of(&r.selected()[0]), 200.0);
+        r.ed.command(&mut r.doc, Command::Undo);
+        assert_eq!(r.live().len(), 1, "one undo removes the copy");
+    }
+
+    #[test]
+    fn dragging_a_handle_resizes() {
+        let mut r = Rig::new(&[0.0]);
+        r.click(at(50.0, 50.0), NONE);
+        let se = r.handle(HandleKind::SE);
+        r.drag(se, at(se.x + 50.0, se.y + 30.0), NONE);
+        let a = r.doc.element("a").unwrap();
+        assert_eq!((a.x, a.y), (0.0, 0.0));
+        assert!((a.width - 150.0).abs() < 1e-6 && (a.height - 130.0).abs() < 1e-6, "{}x{}", a.width, a.height);
+        // Shift keeps the aspect ratio.
+        r.ed.command(&mut r.doc, Command::Undo);
+        r.click(at(50.0, 50.0), NONE);
+        let se = r.handle(HandleKind::SE);
+        r.drag(se, at(se.x + 100.0, se.y + 10.0), SHIFT);
+        let a = r.doc.element("a").unwrap();
+        assert!((a.width / a.height - 1.0).abs() < 1e-6, "{}x{}", a.width, a.height);
+    }
+
+    #[test]
+    fn dragging_the_rotation_handle_rotates() {
+        let mut r = Rig::new(&[0.0]);
+        r.click(at(50.0, 50.0), NONE);
+        let rot = r.handle(HandleKind::Rotation);
+        // The handle is above the centre (50, 50): move it to the right of the centre, a quarter turn.
+        r.drag(rot, at(50.0 + 200.0, 50.0), NONE);
+        let angle = r.doc.element("a").unwrap().angle;
+        assert!((angle - std::f64::consts::FRAC_PI_2).abs() < 1e-6, "{angle}");
+        // Shift snaps to 15 degrees.
+        r.ed.command(&mut r.doc, Command::Undo);
+        r.click(at(50.0, 50.0), NONE);
+        let rot = r.handle(HandleKind::Rotation);
+        r.drag(rot, at(50.0 + 200.0, 50.0 - 40.0), SHIFT);
+        let degrees = r.doc.element("a").unwrap().angle.to_degrees();
+        assert!((degrees / 15.0 - (degrees / 15.0).round()).abs() < 1e-6, "{degrees}");
+    }
+
+    fn drag_with(r: &mut Rig, tool: Tool, from: Point, to: Point) {
+        r.ed.command(&mut r.doc, Command::SetTool(tool));
+        r.drag(from, to, NONE);
+    }
+
+    #[test]
+    fn every_shape_tool_creates_its_element_and_returns_to_selection() {
+        let mut r = Rig::new(&[]);
+        for (tool, kind) in [
+            (Tool::Rectangle, "rectangle"),
+            (Tool::Diamond, "diamond"),
+            (Tool::Ellipse, "ellipse"),
+            (Tool::Arrow, "arrow"),
+            (Tool::Line, "line"),
+        ] {
+            let before = r.live().len();
+            drag_with(&mut r, tool, at(10.0, 10.0), at(140.0, 90.0));
+            assert_eq!(r.live().len(), before + 1, "{kind}");
+            let made = r.live().last().unwrap().kind.clone();
+            assert_eq!(made, kind);
+            assert_eq!(r.ed.tool, Tool::Selection, "back to selection after {kind}");
+            assert_eq!(r.selected().len(), 1, "the new element is selected");
+        }
+        // One undo step per element.
+        r.ed.command(&mut r.doc, Command::Undo);
+        assert_eq!(r.live().len(), 4);
+    }
+
+    #[test]
+    fn freedraw_stays_active_and_records_points() {
+        let mut r = Rig::new(&[]);
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Freedraw));
+        r.down(at(10.0, 10.0), NONE);
+        for i in 1..20 {
+            r.ed.pointer_drag(
+                &mut r.doc,
+                at(10.0 + f64::from(i) * 5.0, 10.0 + f64::from(i % 4) * 6.0),
+                NONE,
+                Some(0.5),
+            );
+        }
+        r.up(at(105.0, 10.0), NONE);
+        let stroke = r.live().last().cloned().expect("a stroke");
+        assert_eq!(stroke.kind, "freedraw");
+        assert!(stroke.points.len() > 10);
+        assert_eq!(r.ed.tool, Tool::Freedraw);
+    }
+
+    #[test]
+    fn tool_lock_keeps_the_tool() {
+        let mut r = Rig::new(&[]);
+        r.ed.command(&mut r.doc, Command::ToggleLock);
+        drag_with(&mut r, Tool::Rectangle, at(0.0, 0.0), at(50.0, 50.0));
+        assert_eq!(r.ed.tool, Tool::Rectangle);
+        r.drag(at(100.0, 0.0), at(150.0, 50.0), NONE);
+        assert_eq!(r.live().len(), 2);
+    }
+
+    #[test]
+    fn a_click_with_a_shape_tool_makes_nothing() {
+        let mut r = Rig::new(&[]);
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Rectangle));
+        r.click(at(30.0, 30.0), NONE);
+        assert!(r.live().is_empty());
+        assert_eq!(r.ed.tool, Tool::Rectangle, "the tool stays: nothing was drawn");
+        // A wobbly click with the arrow doesn't leave a stub either.
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Arrow));
+        r.down(at(30.0, 30.0), NONE);
+        r.ed.pointer_drag(&mut r.doc, at(33.0, 31.0), NONE, None);
+        r.up(at(33.0, 31.0), NONE);
+        assert!(r.live().is_empty());
+    }
+
+    #[test]
+    fn the_text_tool_places_text_and_empty_text_leaves_nothing() {
+        let mut r = Rig::new(&[]);
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Text));
+        r.click(at(40.0, 60.0), NONE);
+        assert!(r.ed.is_editing_text());
+        r.ed.text.as_mut().unwrap().text = "Hello".into();
+        r.ed.sync_text(&mut r.doc);
+        r.ed.finish_text(&mut r.doc);
+        assert!(!r.ed.is_editing_text());
+        let live = r.live();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].kind, "text");
+        assert_eq!(live[0].text, "Hello");
+        assert_eq!((live[0].x, live[0].y), (40.0, 60.0));
+        assert_eq!(r.ed.tool, Tool::Selection);
+        assert_eq!(r.selected().len(), 1);
+
+        // Nothing typed: nothing created.
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Text));
+        r.click(at(300.0, 300.0), NONE);
+        r.ed.finish_text(&mut r.doc);
+        assert_eq!(r.live().len(), 1);
+    }
+
+    #[test]
+    fn double_click_on_empty_canvas_creates_text_and_on_a_shape_labels_it() {
+        let mut r = Rig::new(&[0.0]);
+        r.step = 0.1;
+        r.click(at(400.0, 400.0), NONE);
+        r.click(at(400.0, 400.0), NONE);
+        assert!(r.ed.is_editing_text(), "double click on empty canvas");
+        r.ed.text.as_mut().unwrap().text = "Free".into();
+        r.ed.finish_text(&mut r.doc);
+        assert_eq!(r.live().iter().filter(|e| e.kind == "text").count(), 1);
+
+        r.ed.command(&mut r.doc, Command::Escape);
+        r.step = 1.0;
+        r.click(at(500.0, 500.0), NONE);
+        r.step = 0.1;
+        r.click(at(50.0, 50.0), NONE);
+        r.click(at(50.0, 50.0), NONE);
+        assert!(r.ed.is_editing_text(), "double click on a shape");
+        r.ed.text.as_mut().unwrap().text = "Label".into();
+        r.ed.sync_text(&mut r.doc);
+        r.ed.finish_text(&mut r.doc);
+        let label = r.doc.bound_text("a").expect("the shape got a bound label");
+        assert_eq!(label.text.replace('\n', " "), "Label");
+        assert_eq!(r.selected(), ["a"], "the container is selected afterwards");
+    }
+
+    #[test]
+    fn double_click_inside_an_empty_shape_labels_it_too() {
+        let mut r = Rig::new(&[]);
+        r.doc = drawing_with(&[0.0], "transparent");
+        r.step = 0.1;
+        // The middle of a transparent rectangle isn't a hit for selecting...
+        r.click(at(50.0, 50.0), NONE);
+        assert!(r.selected().is_empty());
+        // ...but a double click there still puts the text inside the shape, as in Excalidraw.
+        r.ed.finish_text(&mut r.doc);
+        r.step = 1.0;
+        r.click(at(300.0, 300.0), NONE);
+        r.step = 0.1;
+        r.click(at(50.0, 50.0), NONE);
+        r.click(at(50.0, 50.0), NONE);
+        assert!(r.ed.is_editing_text());
+        r.ed.text.as_mut().unwrap().text = "In".into();
+        r.ed.sync_text(&mut r.doc);
+        r.ed.finish_text(&mut r.doc);
+        assert!(r.doc.bound_text("a").is_some());
+        assert_eq!(r.live().iter().filter(|e| e.kind == "text").count(), 1);
+    }
+
+    #[test]
+    fn enter_edits_the_selected_shapes_text() {
+        let mut r = Rig::new(&[0.0]);
+        r.click(at(50.0, 50.0), NONE);
+        r.ed.command(&mut r.doc, Command::Enter);
+        assert!(r.ed.is_editing_text());
+        r.ed.command(&mut r.doc, Command::Escape);
+        assert!(!r.ed.is_editing_text(), "Escape commits and closes the editor");
+    }
+
+    #[test]
+    fn delete_duplicate_nudge_and_undo() {
+        let mut r = Rig::new(&[0.0, 200.0]);
+        r.click(at(50.0, 50.0), NONE);
+        r.ed.command(&mut r.doc, Command::Nudge { dx: 1.0, dy: 0.0 });
+        r.ed.command(&mut r.doc, Command::Nudge { dx: 5.0, dy: 0.0 });
+        assert_eq!(r.x_of("a"), 6.0);
+        r.ed.command(&mut r.doc, Command::Duplicate);
+        assert_eq!(r.live().len(), 3);
+        assert_eq!(r.selected().len(), 1, "the copy is selected");
+        r.ed.command(&mut r.doc, Command::Delete);
+        assert_eq!(r.live().len(), 2);
+        assert!(r.selected().is_empty());
+        r.ed.command(&mut r.doc, Command::Undo);
+        assert_eq!(r.live().len(), 3, "undo brings the copy back");
+        r.ed.command(&mut r.doc, Command::Undo);
+        assert_eq!(r.live().len(), 2, "undo removes the duplicate");
+        r.ed.command(&mut r.doc, Command::Redo);
+        assert_eq!(r.live().len(), 3);
+    }
+
+    #[test]
+    fn select_all_and_escape() {
+        let mut r = Rig::new(&[0.0, 200.0, 400.0]);
+        r.ed.command(&mut r.doc, Command::SelectAll);
+        assert_eq!(r.selected(), ["a", "b", "c"]);
+        r.ed.command(&mut r.doc, Command::Escape);
+        assert!(r.selected().is_empty());
+        // Escape with a drawing tool goes back to the selection tool first.
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Ellipse));
+        r.ed.command(&mut r.doc, Command::Escape);
+        assert_eq!(r.ed.tool, Tool::Selection);
+    }
+
+    #[test]
+    fn the_eraser_marks_while_dragging_and_deletes_on_release() {
+        let mut r = Rig::new(&[0.0, 200.0, 400.0]);
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Eraser));
+        r.down(at(50.0, 50.0), NONE);
+        r.ed.pointer_drag(&mut r.doc, at(250.0, 50.0), NONE, None);
+        assert_eq!(r.ed.erasing().len(), 2, "marked, not yet deleted");
+        assert_eq!(r.live().len(), 3);
+        r.up(at(250.0, 50.0), NONE);
+        assert_eq!(r.live().len(), 1);
+        assert_eq!(r.live()[0].id, "c");
+        r.ed.command(&mut r.doc, Command::Undo);
+        assert_eq!(r.live().len(), 3, "one undo for the whole stroke");
+    }
+
+    #[test]
+    fn alt_while_erasing_unmarks_elements() {
+        let mut r = Rig::new(&[0.0, 200.0, 400.0]);
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Eraser));
+        r.down(at(50.0, 50.0), NONE);
+        r.ed.pointer_drag(&mut r.doc, at(450.0, 50.0), NONE, None);
+        assert_eq!(r.ed.erasing().len(), 3);
+        // Going back with Alt held takes what it passes over (the last and the middle one) out again.
+        r.ed.pointer_drag(&mut r.doc, at(250.0, 50.0), ALT, None);
+        assert_eq!(r.ed.erasing(), ["a"]);
+        r.up(at(250.0, 50.0), ALT);
+        let ids: Vec<_> = r.live().iter().map(|e| e.id.clone()).collect();
+        assert_eq!(ids, ["b", "c"]);
+    }
+
+    #[test]
+    fn dragging_an_arrow_end_point_moves_only_that_end() {
+        let mut r = Rig::new(&[]);
+        drag_with(&mut r, Tool::Arrow, at(0.0, 0.0), at(200.0, 0.0));
+        let id = r.selected()[0].clone();
+        let end = r.doc.selection_overlay(1.0).linear_handles.last().expect("end handle").point;
+        assert!((end.x - 200.0).abs() < 1.0);
+        r.drag(end, at(200.0, 120.0), NONE);
+        let arrow = r.doc.element(&id).unwrap();
+        let last = arrow.points.last().unwrap();
+        assert!((arrow.x + last[0] - 200.0).abs() < 1.0 && (arrow.y + last[1] - 120.0).abs() < 1.0, "{last:?}");
+        r.ed.command(&mut r.doc, Command::Undo);
+        let arrow = r.doc.element(&id).unwrap();
+        assert!((arrow.points.last().unwrap()[1]).abs() < 1.0, "undone");
+    }
+
+    #[test]
+    fn dropping_an_arrow_end_on_a_shape_binds_it_and_the_arrow_follows() {
+        let mut r = Rig::new(&[300.0]);
+        drag_with(&mut r, Tool::Arrow, at(0.0, 50.0), at(200.0, 50.0));
+        let id = r.selected()[0].clone();
+        let end = r.doc.selection_overlay(1.0).linear_handles.last().unwrap().point;
+        r.drag(end, at(290.0, 50.0), NONE);
+        let bound = r.doc.element(&id).unwrap().end_binding.clone();
+        assert_eq!(bound.map(|b| b.element_id), Some("a".to_string()));
+        // Move the rectangle: the arrow end follows.
+        r.click(at(350.0, 50.0), NONE);
+        r.drag(at(350.0, 50.0), at(350.0, 250.0), NONE);
+        let arrow = r.doc.element(&id).unwrap();
+        let last = arrow.points.last().unwrap();
+        assert!(arrow.y + last[1] > 150.0, "the arrow's end moved down with the shape: {last:?}");
+    }
+
+    #[test]
+    fn the_hand_tool_never_touches_the_document() {
+        let mut r = Rig::new(&[0.0]);
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Hand));
+        r.drag(at(50.0, 50.0), at(150.0, 50.0), NONE);
+        assert_eq!(r.x_of("a"), 0.0);
+        assert!(!r.doc.is_dirty());
+    }
+
+    #[test]
+    fn choosing_a_drawing_tool_deselects() {
+        let mut r = Rig::new(&[0.0]);
+        r.click(at(50.0, 50.0), NONE);
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Rectangle));
+        assert!(r.selected().is_empty());
+    }
+
+    #[test]
+    fn cursors_follow_the_hover_and_the_tool() {
+        let mut r = Rig::new(&[0.0]);
+        r.ed.pointer_hover(&r.doc, at(50.0, 50.0));
+        assert_eq!(r.ed.cursor(&r.doc, false), Cursor::Icon(CursorIcon::Move));
+        assert_eq!(r.ed.cursor(&r.doc, true), Cursor::Icon(CursorIcon::Default), "Cmd suppresses the move cursor");
+        r.ed.pointer_hover(&r.doc, at(500.0, 500.0));
+        assert_eq!(r.ed.cursor(&r.doc, false), Cursor::Icon(CursorIcon::Default));
+        r.click(at(50.0, 50.0), NONE);
+        let se = r.handle(HandleKind::SE);
+        r.ed.pointer_hover(&r.doc, se);
+        assert_eq!(r.ed.cursor(&r.doc, false), Cursor::Icon(CursorIcon::ResizeNwSe));
+        let rot = r.handle(HandleKind::Rotation);
+        r.ed.pointer_hover(&r.doc, rot);
+        assert_eq!(r.ed.cursor(&r.doc, false), Cursor::Icon(CursorIcon::Grab));
+        for (tool, icon) in [
+            (Tool::Rectangle, Cursor::Icon(CursorIcon::Crosshair)),
+            (Tool::Text, Cursor::Icon(CursorIcon::Crosshair)),
+            (Tool::Hand, Cursor::Icon(CursorIcon::Grab)),
+            (Tool::Eraser, Cursor::Eraser),
+        ] {
+            r.ed.command(&mut r.doc, Command::SetTool(tool));
+            assert_eq!(r.ed.cursor(&r.doc, false), icon, "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn hints_reflect_the_selection_and_gestures() {
+        let mut r = Rig::new(&[0.0]);
+        r.click(at(50.0, 50.0), NONE);
+        let hint = crate::tool::hint(&r.ed.hint_context(&r.doc));
+        assert_eq!(hint.as_deref(), Some("Press enter to add text"));
+        let se = r.handle(HandleKind::SE);
+        r.down(se, NONE);
+        let hint = crate::tool::hint(&r.ed.hint_context(&r.doc));
+        assert!(hint.unwrap().contains("hold ALT to resize from the center"));
+        r.up(se, NONE);
+    }
+}

@@ -3,12 +3,17 @@
 //! Only the newest request matters: while a frame is drawing, newer requests replace each
 //! other in the queue and the worker picks up the last one. The canvas keeps showing the
 //! previous frame, moved and scaled to match the view, until the new one arrives.
+//!
+//! While editing, most frames change one element: the worker keeps its pixels between requests and
+//! `excalidraw_render::Renderer` redraws only the rectangle the changed elements touch, so the
+//! canvas can upload just that rectangle. Once the pointer is up, one exact full frame replaces the
+//! approximate partial ones.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
 use eframe::egui::{Color32, Context, Vec2};
-use excalidraw_render::Scene;
+use excalidraw_render::{RenderKind, Scene};
 
 use crate::view::View;
 
@@ -19,7 +24,7 @@ pub const MAX_TEXTURE_PIXELS: usize = 8192;
 #[derive(Clone)]
 pub struct Request {
     pub scene: Arc<Scene>,
-    /// Which scene `scene` is; changes with every load.
+    /// Which scene `scene` is: the document in the high 32 bits, its revision in the low ones.
     pub scene_id: u64,
     pub view: View,
     /// Canvas size in points.
@@ -27,6 +32,8 @@ pub struct Request {
     /// Extra points drawn around the canvas on every side, so small pans need no new frame.
     pub margin: f32,
     pub ppp: f32,
+    /// No gesture is in progress: the frame should be exact, not an approximate partial redraw.
+    pub settled: bool,
 }
 
 impl Request {
@@ -37,6 +44,7 @@ impl Request {
             && self.canvas == other.canvas
             && self.margin == other.margin
             && self.ppp == other.ppp
+            && self.settled == other.settled
     }
 
     /// Pixmap size in device pixels.
@@ -46,25 +54,77 @@ impl Request {
     }
 }
 
-pub struct Frame {
-    pub request: Request,
-    pub size: [usize; 2],
-    /// Premultiplied RGBA, row by row: the layout both tiny-skia and egui use.
-    pub pixels: Vec<Color32>,
+/// What a finished frame changes in the canvas' texture.
+pub enum Update {
+    /// The whole texture, premultiplied RGBA row by row: the layout both tiny-skia and egui use.
+    Full(Vec<Color32>),
+    /// Only a rectangle (`pos` and `size` in pixels) of the texture, same layout.
+    Partial { pos: [usize; 2], size: [usize; 2], pixels: Vec<Color32> },
 }
 
-/// Draws `request`. Pure, so it is testable without a window.
-pub fn render_frame(request: Request) -> Frame {
-    let size = request.size_px();
-    let mut pixels = vec![Color32::TRANSPARENT; size[0] * size[1]];
-    if let Some(mut pixmap) =
-        tiny_skia::PixmapMut::from_bytes(bytemuck::cast_slice_mut(&mut pixels), size[0] as u32, size[1] as u32)
-    {
-        pixmap.fill(request.scene.background());
+pub struct Frame {
+    pub request: Request,
+    /// Size of the whole texture in pixels.
+    pub size: [usize; 2],
+    pub update: Update,
+    /// How long drawing this frame took, in milliseconds.
+    pub render_ms: f32,
+}
+
+/// Keeps the pixels of the last frame and draws requests into them, incrementally where it can.
+#[derive(Default)]
+pub struct Drawer {
+    pixels: Vec<Color32>,
+    size: [usize; 2],
+    renderer: excalidraw_render::Renderer,
+    document: Option<u64>,
+    /// The pixels came from partial redraws, which may differ from a full render by a few edge pixels.
+    approximate: bool,
+}
+
+impl Drawer {
+    /// Draws `request`. Pure apart from the memory of the previous frame, so it is testable without a window.
+    pub fn draw(&mut self, request: Request) -> Frame {
+        let started = std::time::Instant::now();
+        let size = request.size_px();
+        let document = request.scene_id >> 32;
+        if self.size != size || self.document != Some(document) || (request.settled && self.approximate) {
+            self.pixels = vec![Color32::TRANSPARENT; size[0] * size[1]];
+            self.size = size;
+            self.document = Some(document);
+            self.renderer.reset();
+            self.approximate = false;
+        }
         let transform = request.view.pixmap_transform(request.margin, request.ppp);
-        excalidraw_render::render(&request.scene, &mut pixmap, transform);
+        let mut kind = RenderKind::Full;
+        if let Some(mut pixmap) =
+            tiny_skia::PixmapMut::from_bytes(bytemuck::cast_slice_mut(&mut self.pixels), size[0] as u32, size[1] as u32)
+        {
+            kind = self.renderer.render(&request.scene, &mut pixmap, transform, request.scene.background());
+        }
+        let update = match kind {
+            RenderKind::Full => {
+                self.approximate = false;
+                Update::Full(self.pixels.clone())
+            }
+            RenderKind::Partial([x, y, w, h]) => {
+                self.approximate = true;
+                let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
+                let mut pixels = Vec::with_capacity(w * h);
+                for row in y..y + h {
+                    pixels.extend_from_slice(&self.pixels[row * size[0] + x..row * size[0] + x + w]);
+                }
+                Update::Partial { pos: [x, y], size: [w, h], pixels }
+            }
+        };
+        Frame { request, size, update, render_ms: started.elapsed().as_secs_f32() * 1000.0 }
     }
-    Frame { request, size, pixels }
+}
+
+/// Draws `request` from scratch.
+#[cfg(test)]
+pub fn render_frame(request: Request) -> Frame {
+    Drawer::default().draw(request)
 }
 
 #[derive(Default)]
@@ -99,9 +159,15 @@ impl Renderer {
         wake.notify_one();
     }
 
-    /// The newest finished frame, if any arrived since the last call.
-    pub fn poll(&self) -> Option<Frame> {
-        self.frames.try_iter().last()
+    /// The finished frames that arrived since the last call, oldest first, to be applied in order
+    /// (partial frames build on the ones before them). Anything before the newest full frame is
+    /// dropped: that frame replaces it.
+    pub fn poll(&self) -> Vec<Frame> {
+        let mut frames: Vec<Frame> = self.frames.try_iter().collect();
+        if let Some(last_full) = frames.iter().rposition(|f| matches!(f.update, Update::Full(_))) {
+            frames.drain(..last_full);
+        }
+        frames
     }
 }
 
@@ -115,6 +181,7 @@ impl Drop for Renderer {
 
 fn worker(queue: &(Mutex<Queue>, Condvar), frames: &Sender<Frame>, ctx: &Context) {
     let (lock, wake) = queue;
+    let mut drawer = Drawer::default();
     loop {
         let request = {
             let mut q = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -128,7 +195,7 @@ fn worker(queue: &(Mutex<Queue>, Condvar), frames: &Sender<Frame>, ctx: &Context
                 q = wake.wait(q).unwrap_or_else(|p| p.into_inner());
             }
         };
-        if frames.send(render_frame(request)).is_err() {
+        if frames.send(drawer.draw(request)).is_err() {
             return;
         }
         ctx.request_repaint();
@@ -153,21 +220,36 @@ mod tests {
     }
 
     fn request(ppp: f32) -> Request {
-        Request { scene: scene(), scene_id: 1, view: View::default(), canvas: vec2(100.0, 60.0), margin: 10.0, ppp }
+        Request {
+            scene: scene(),
+            scene_id: 1,
+            view: View::default(),
+            canvas: vec2(100.0, 60.0),
+            margin: 10.0,
+            ppp,
+            settled: true,
+        }
+    }
+
+    fn full(frame: &Frame) -> &[Color32] {
+        match &frame.update {
+            Update::Full(pixels) => pixels,
+            Update::Partial { .. } => panic!("expected a full frame"),
+        }
     }
 
     #[test]
     fn frame_covers_the_canvas_and_margin_at_device_resolution() {
         let frame = render_frame(request(2.0));
         assert_eq!(frame.size, [240, 160]);
-        assert_eq!(frame.pixels.len(), 240 * 160);
+        assert_eq!(full(&frame).len(), 240 * 160);
     }
 
     #[test]
     fn frame_is_filled_with_the_scene_background() {
         let frame = render_frame(request(1.0));
         // The top-left pixel is in the margin, far from the drawing.
-        assert_eq!(frame.pixels[0], Color32::from_rgb(0x10, 0x10, 0x10));
+        assert_eq!(full(&frame)[0], Color32::from_rgb(0x10, 0x10, 0x10));
     }
 
     #[test]
@@ -197,7 +279,7 @@ mod tests {
         let start = std::time::Instant::now();
         let mut newest = None;
         while start.elapsed() < std::time::Duration::from_secs(5) {
-            if let Some(frame) = renderer.poll() {
+            if let Some(frame) = renderer.poll().last() {
                 newest = Some(frame.request.scene_id);
                 if frame.request.scene_id == 99 {
                     break;
@@ -206,5 +288,119 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(newest, Some(99));
+    }
+
+    #[test]
+    fn moving_one_element_redraws_only_its_rectangle_and_settling_makes_it_exact() {
+        use excalidraw_edit::{Document, Modifiers, Point};
+        let mut doc = Document::load_str(
+            r##"{"type":"excalidraw","version":2,"elements":[
+            {"id":"a","type":"rectangle","x":10,"y":10,"width":40,"height":30,"strokeColor":"#ff0000",
+             "backgroundColor":"#ffc9c9","fillStyle":"solid","strokeWidth":2,"roughness":0,"opacity":100,"angle":0,
+             "seed":1,"groupIds":[],"roundness":null,"version":1,"versionNonce":1,"isDeleted":false,
+             "boundElements":null,"updated":1,"link":null,"locked":false,"frameId":null,"strokeStyle":"solid"},
+            {"id":"b","type":"rectangle","x":300,"y":200,"width":40,"height":30,"strokeColor":"#0000ff",
+             "backgroundColor":"transparent","fillStyle":"solid","strokeWidth":2,"roughness":0,"opacity":100,"angle":0,
+             "seed":2,"groupIds":[],"roundness":null,"version":1,"versionNonce":1,"isDeleted":false,
+             "boundElements":null,"updated":1,"link":null,"locked":false,"frameId":null,"strokeStyle":"solid"}],
+            "appState":{}}"##,
+        )
+        .unwrap();
+        let request = |doc: &Document, settled: bool| Request {
+            scene: doc.snapshot(),
+            scene_id: (7 << 32) | doc.revision(),
+            view: View::default(),
+            canvas: vec2(400.0, 300.0),
+            margin: 0.0,
+            ppp: 1.0,
+            settled,
+        };
+        let mut drawer = Drawer::default();
+        let first = drawer.draw(request(&doc, true));
+        assert!(matches!(first.update, Update::Full(_)));
+
+        doc.set_selection(&["a".to_string()]);
+        let g = doc.begin_move(Point::new(20.0, 20.0), 1.0).unwrap();
+        doc.move_selection(&g, Point::new(60.0, 50.0), Modifiers::default());
+        let dragged = drawer.draw(request(&doc, false));
+        let Update::Partial { size, .. } = &dragged.update else { panic!("a drag redraws a rectangle only") };
+        assert!(size[0] * size[1] < 400 * 300 / 4, "{size:?} is a small part of the canvas");
+        assert!(dragged.render_ms < first.render_ms * 4.0 + 50.0);
+
+        // Pointer up: the settled frame is a full one and identical to drawing the scene from scratch.
+        doc.finish_move(g);
+        let settled = drawer.draw(request(&doc, true));
+        let exact = Drawer::default().draw(request(&doc, true));
+        assert_eq!(full(&settled), full(&exact));
+    }
+
+    /// Frame cost while dragging one element of `06-chord-editor`, as the app does it: move, take a
+    /// snapshot, draw the viewport. Run with
+    /// `cargo test --workspace --release -- --ignored --nocapture bench_drag`.
+    #[test]
+    #[ignore = "a benchmark: prints timings"]
+    fn bench_drag() {
+        use excalidraw_edit::{Document, Modifiers, Point};
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/06-chord-editor.excalidraw");
+        let mut doc = Document::load(&path).unwrap();
+        // The chord pad at (349, 166).
+        doc.set_selection(&["e648".to_string()]);
+        let g = doc.begin_move(Point::new(400.0, 200.0), 0.5).unwrap();
+        let scene = doc.snapshot();
+        let fit = {
+            let b = scene.bounds().unwrap();
+            View::fit(
+                eframe::egui::Rect::from_min_max(
+                    eframe::egui::pos2(b.min_x, b.min_y),
+                    eframe::egui::pos2(b.max_x, b.max_y),
+                ),
+                vec2(940.0, 500.0),
+            )
+        };
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        for (margin, ppp) in [(96.0, 2.0), (96.0, 1.0)] {
+            let request = |scene: Arc<Scene>, id: u64, settled: bool| Request {
+                scene,
+                scene_id: id,
+                view: fit,
+                canvas: vec2(940.0, 500.0),
+                margin,
+                ppp,
+                settled,
+            };
+            let mut drawer = Drawer::default();
+            let first = std::time::Instant::now();
+            let _ = drawer.draw(request(doc.snapshot(), 0, true));
+            let cold = first.elapsed().as_secs_f64() * 1000.0;
+            let (mut edit, mut snap, mut partial, mut full) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for i in 1..=40_u32 {
+                let t = std::time::Instant::now();
+                doc.move_selection(
+                    &g,
+                    Point::new(400.0 + f64::from(i) * 5.0, 200.0 + f64::from(i) * 3.0),
+                    Modifiers::default(),
+                );
+                edit.push(t.elapsed().as_secs_f64() * 1000.0);
+                let t = std::time::Instant::now();
+                let scene = doc.snapshot();
+                snap.push(t.elapsed().as_secs_f64() * 1000.0);
+                let t = std::time::Instant::now();
+                let frame = drawer.draw(request(scene.clone(), u64::from(i), false));
+                partial.push(t.elapsed().as_secs_f64() * 1000.0);
+                assert!(matches!(frame.update, Update::Partial { .. }));
+                let t = std::time::Instant::now();
+                let _ = Drawer::default().draw(request(scene, u64::from(i), true));
+                full.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!(
+                "margin {margin:.0} ppp {ppp}: first frame {cold:.1} ms; per frame while dragging: move {:.3} ms, \
+                 snapshot {:.3} ms, partial redraw {:.2} ms (a full redraw would take {:.1} ms)",
+                mean(&edit),
+                mean(&snap),
+                mean(&partial),
+                mean(&full)
+            );
+        }
     }
 }

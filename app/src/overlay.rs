@@ -1,0 +1,156 @@
+//! Everything drawn over the scene while editing: the selection outline and transform handles, the
+//! box selection, the binding highlight and the eraser. Drawn with egui every frame, at constant
+//! on-screen size, so the pointer never lags behind the (worker thread) render.
+//!
+//! Colours and sizes follow Excalidraw's `renderInteractiveScene.ts` and `renderElement.ts`
+//! (`renderSelectionElement`), MIT licensed.
+
+use eframe::egui::{Color32, CornerRadius, Painter, Pos2, Shape, Stroke, StrokeKind, Vec2, epaint::PathShape, pos2};
+use excalidraw_edit::{Document, Element, HandleKind, OrientedRect, Point, SelectionOverlay};
+
+use crate::editor::Editor;
+use crate::tool::Tool;
+use crate::view::View;
+
+/// `--color-selection`, light theme.
+const SELECTION: Color32 = Color32::from_rgb(0x69, 0x65, 0xdb);
+/// The selection colour on a dark drawing background: Excalidraw's dark theme (`#3530c4`) goes
+/// through its canvas inversion filter and comes out as a light violet.
+const SELECTION_ON_DARK: Color32 = Color32::from_rgb(0xa8, 0xa5, 0xff);
+/// Linear point handles: stroke `#5e5ad8`, fill white at 90%.
+const POINT_STROKE: Color32 = Color32::from_rgb(0x5e, 0x5a, 0xd8);
+const POINT_FILL: Color32 = Color32::from_rgba_premultiplied(230, 230, 230, 230);
+/// `POINT_HANDLE_SIZE / 2`, in screen points.
+const POINT_RADIUS: f32 = 5.0;
+/// `BINDING_HIGHLIGHT_THICKNESS` and `_OFFSET`.
+const BINDING_THICKNESS: f32 = 10.0;
+const BINDING_OFFSET: f32 = 4.0;
+/// Eraser cursor circle radius, as in `setEraserCursor`.
+const ERASER_RADIUS: f32 = 5.0;
+
+/// Scene to screen mapping for one canvas.
+#[derive(Clone, Copy)]
+pub struct Mapper {
+    pub view: View,
+    /// The canvas' top-left corner on screen.
+    pub origin: Vec2,
+}
+
+impl Mapper {
+    pub fn pt(&self, p: Point) -> Pos2 {
+        self.view.scene_to_canvas(pos2(p.x as f32, p.y as f32)) + self.origin
+    }
+
+    fn zoom(&self) -> f32 {
+        self.view.zoom
+    }
+}
+
+/// Draws the overlay for `doc` and `editor` into `painter`. `background` is the scene's background
+/// (used to pick the selection colour).
+pub fn paint(painter: &Painter, m: &Mapper, doc: &Document, editor: &Editor, background: Color32) {
+    let selection = if luminance(background) < 0.4 { SELECTION_ON_DARK } else { SELECTION };
+    let zoom = f64::from(m.zoom());
+
+    if let Some(id) = editor.binding_highlight()
+        && let Some(element) = doc.element(id)
+    {
+        binding_highlight(painter, m, element);
+    }
+
+    if !editor.is_editing_text() && editor.tool == Tool::Selection {
+        selection_overlay(painter, m, &doc.selection_overlay(zoom), doc.selection().len(), selection);
+    }
+
+    if let Some(rect) = editor.box_select() {
+        let a = m.pt(Point::new(rect.x, rect.y));
+        let b = m.pt(Point::new(rect.x + rect.width, rect.y + rect.height));
+        let screen = eframe::egui::Rect::from_two_pos(a, b);
+        painter.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(0, 0, 200, 10));
+        painter.rect_stroke(screen, 0.0, Stroke::new(1.0_f32, selection), StrokeKind::Middle);
+    }
+}
+
+fn selection_overlay(painter: &Painter, m: &Mapper, overlay: &SelectionOverlay, selected: usize, color: Color32) {
+    let stroke = Stroke::new(1.0_f32, color);
+    // A lone straight line or arrow shows only its point handles, no box (`shouldShowBoundingBox`).
+    let boxed = !(overlay.handles.handles.is_empty() && !overlay.linear_handles.is_empty());
+    for outline in overlay.outlines.iter().filter(|_| boxed) {
+        painter.add(closed(corners(m, outline), stroke));
+    }
+    if selected > 1
+        && let Some(group) = &overlay.group_box
+    {
+        // The group box is dashed: `setLineDash([2 / zoom])`, two points on, two off.
+        let mut points = corners(m, group).to_vec();
+        points.push(points[0]);
+        painter.extend(Shape::dashed_line(&points, stroke, 2.0, 2.0));
+    }
+    for handle in &overlay.handles.handles {
+        let center = m.pt(Point::new(handle.x + handle.width / 2.0, handle.y + handle.height / 2.0));
+        let size = handle.width as f32 * m.zoom();
+        if handle.kind == HandleKind::Rotation {
+            painter.circle(center, size / 2.0, Color32::WHITE, stroke);
+        } else {
+            let rect = eframe::egui::Rect::from_center_size(center, Vec2::splat(size));
+            painter.rect(rect, CornerRadius::same(2), Color32::WHITE, stroke, StrokeKind::Middle);
+        }
+    }
+    for handle in overlay.linear_handles.iter().filter(|h| !h.is_midpoint) {
+        painter.circle(m.pt(handle.point), POINT_RADIUS, POINT_FILL, Stroke::new(1.0_f32, POINT_STROKE));
+    }
+}
+
+/// The outline Excalidraw paints around the shape an arrow end would bind to
+/// (`renderBindingHighlightForBindableElement`).
+fn binding_highlight(painter: &Painter, m: &Mapper, element: &Element) {
+    let zoom = m.zoom();
+    let scale = zoom.min(1.0);
+    // The line is `BINDING_HIGHLIGHT_THICKNESS / min(zoom, 1)` scene units wide.
+    let thickness = BINDING_THICKNESS / scale * zoom;
+    let padding = (thickness / 2.0 + BINDING_OFFSET * zoom) / zoom;
+    let (x, y, w, h) = (element.x, element.y, element.width, element.height);
+    let pad = f64::from(padding);
+    let rect =
+        OrientedRect { x: x - pad, y: y - pad, width: w + 2.0 * pad, height: h + 2.0 * pad, angle: element.angle };
+    let c = rect.center();
+    let rotate = |dx: f64, dy: f64| {
+        let (s, co) = element.angle.sin_cos();
+        Point::new(c.x + dx * co - dy * s, c.y + dx * s + dy * co)
+    };
+    let points: Vec<Pos2> = match element.kind.as_str() {
+        "ellipse" => (0..64)
+            .map(|i| {
+                let t = f64::from(i) / 64.0 * std::f64::consts::TAU;
+                m.pt(rotate(rect.width / 2.0 * t.cos(), rect.height / 2.0 * t.sin()))
+            })
+            .collect(),
+        "diamond" => {
+            // Excalidraw grows the diamond along its sides, not just its box.
+            let side = w.hypot(h);
+            let (wp, hp) = (pad * side / h.max(1e-6), pad * side / w.max(1e-6));
+            let (hw, hh) = (w / 2.0 + wp, h / 2.0 + hp);
+            [(0.0, -hh), (hw, 0.0), (0.0, hh), (-hw, 0.0)].iter().map(|&(dx, dy)| m.pt(rotate(dx, dy))).collect()
+        }
+        _ => corners(m, &rect).to_vec(),
+    };
+    painter.add(closed(points, Stroke::new(thickness, Color32::from_black_alpha(13))));
+}
+
+/// The eraser's cursor: a small circle, white inside with a black rim.
+pub fn eraser_cursor(painter: &Painter, at: Pos2, dark: bool) {
+    let (fill, rim) = if dark { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) };
+    painter.circle(at, ERASER_RADIUS, fill, Stroke::new(1.0_f32, rim));
+}
+
+fn corners(m: &Mapper, r: &OrientedRect) -> [Pos2; 4] {
+    r.corners().map(|p| m.pt(p))
+}
+
+fn closed(points: impl Into<Vec<Pos2>>, stroke: Stroke) -> Shape {
+    Shape::Path(PathShape::closed_line(points.into(), stroke))
+}
+
+fn luminance(c: Color32) -> f32 {
+    (0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b())) / 255.0
+}
