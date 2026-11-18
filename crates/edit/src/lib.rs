@@ -51,13 +51,20 @@
 // Skeleton phase: bodies are stubs until the implementation lands.
 #![allow(unused_variables, dead_code)]
 
+mod bounds;
 pub mod create;
 pub mod document;
+mod findex;
 pub mod gesture;
 pub mod handles;
 pub mod history;
 pub mod hit;
+mod markdown;
+mod math;
 pub mod ops;
+mod random;
+#[cfg(test)]
+mod tests;
 pub mod text_edit;
 pub mod types;
 

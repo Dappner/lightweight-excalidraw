@@ -53,7 +53,7 @@ pub struct Item {
     pub transform: Transform,
     /// 0 to 1, applied to every fill and stroke separately like Excalidraw's SVG export.
     pub opacity: f32,
-    pub paths: Vec<StyledPath>,
+    pub paths: Arc<Vec<StyledPath>>,
     /// An embedded image, drawn below `paths`.
     pub image: Option<ImagePaint>,
     /// A rectangle (element-local) that is erased from the item, used for labelled arrows.
@@ -71,11 +71,83 @@ pub struct DisplayList {
     pub export_bounds: Option<Bounds>,
 }
 
+/// What is cached per element: its geometry as a ready-to-use item, independent of where the
+/// element sits in the scene (frame clips and label knock-outs are applied when assembling).
+#[derive(Debug)]
+pub(crate) struct CachedBuild {
+    pub item: Option<Item>,
+    pub export_bounds: Bounds,
+    pub center: (f64, f64),
+}
+
+#[derive(Debug, PartialEq)]
+struct CacheKey {
+    version: u64,
+    nonce: u64,
+    geometry: [u64; 5],
+    content: u64,
+    background: Rgba,
+}
+
+impl CacheKey {
+    fn of(el: &Element, background: Rgba) -> CacheKey {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        el.text.hash(&mut h);
+        el.points.len().hash(&mut h);
+        el.name.hash(&mut h);
+        CacheKey {
+            version: el.version.to_bits(),
+            nonce: el.version_nonce.to_bits(),
+            geometry: [el.x, el.y, el.width, el.height, el.angle].map(f64::to_bits),
+            content: h.finish(),
+            background,
+        }
+    }
+}
+
+/// Geometry per element, keyed by id (plus a slot for variants) and validated by the element's
+/// `version`, `versionNonce` and geometry. Shared by all clones of a [`Scene`], so editing one
+/// element only rebuilds that element.
+#[derive(Debug, Default)]
+pub struct ElementCache {
+    entries: HashMap<String, (CacheKey, Arc<CachedBuild>)>,
+}
+
+impl ElementCache {
+    /// Number of cached elements (for tests and benchmarks).
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 impl DisplayList {
     pub fn build(scene: &Scene) -> DisplayList {
         let background =
             Rgba::parse(scene.app_state.view_background_color.as_deref().unwrap_or("#ffffff")).unwrap_or(Rgba::WHITE);
         let ctx = shape::ShapeContext { background, scene };
+        let mut cache_guard = scene.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = &mut *cache_guard;
+        let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut cached = |el: &Element, slot: &str| -> Option<Arc<CachedBuild>> {
+            let key = CacheKey::of(el, background);
+            let id = if slot.is_empty() { el.id.clone() } else { format!("{}#{slot}", el.id) };
+            used.insert(id.clone());
+            if let Some((k, b)) = cache.entries.get(&id)
+                && *k == key
+            {
+                return Some(b.clone());
+            }
+            let built = build_guarded(el, &ctx)?;
+            let (export_bounds, center) = (built.export_bounds, built.center);
+            let entry = Arc::new(CachedBuild { item: built.into_item(), export_bounds, center });
+            cache.entries.insert(id, (key, entry.clone()));
+            Some(entry)
+        };
 
         let by_id: HashMap<&str, &Element> = scene.elements.iter().map(|e| (e.id.as_str(), e)).collect();
         let is_bound_text =
@@ -83,14 +155,18 @@ impl DisplayList {
 
         // Excalidraw draws a bound label right after its container, not at its own z-index.
         let mut labels: HashMap<&str, Vec<&Element>> = HashMap::new();
-        for el in scene.elements.iter().filter(|e| !e.is_deleted && !scene.hidden.contains(&e.id) && is_bound_text(e)) {
+        for el in scene
+            .elements
+            .iter()
+            .filter(|e| !e.is_deleted && !scene.hidden.contains(&e.id) && !e.is_invisibly_small() && is_bound_text(e))
+        {
             labels.entry(el.container_id.as_deref().unwrap()).or_default().push(el);
         }
 
         let mut items = Vec::new();
         let mut export_bounds: Option<Bounds> = None;
         let mut push =
-            |built: shape::Built, knockout: Option<tiny_skia::Rect>, clip: Option<tiny_skia::Rect>, root: bool| {
+            |built: Arc<CachedBuild>, knockout: Option<tiny_skia::Rect>, clip: Option<tiny_skia::Rect>, root: bool| {
                 let b = built.export_bounds;
                 // Excalidraw sizes the export from root elements only: children of frames do not count.
                 if root {
@@ -104,24 +180,27 @@ impl DisplayList {
                         },
                     });
                 }
-                if let Some(mut item) = built.into_item() {
+                if let Some(mut item) = built.item.clone() {
                     item.knockout = knockout;
                     item.clip = clip;
                     items.push(item);
                 }
             };
 
-        for el in scene.elements.iter().filter(|e| !e.is_deleted && !scene.hidden.contains(&e.id) && !is_bound_text(e))
+        for el in scene
+            .elements
+            .iter()
+            .filter(|e| !e.is_deleted && !scene.hidden.contains(&e.id) && !e.is_invisibly_small() && !is_bound_text(e))
         {
             let clip = frame_clip(el, &by_id);
             let root = el.frame_id.is_none();
             // Excalidraw's export adds each frame's name as a text element just before the frame.
             if matches!(el.kind.as_str(), "frame" | "magicframe")
-                && let Some(built) = build_guarded(&frame_label(el), &ctx)
+                && let Some(built) = cached(&frame_label(el), "")
             {
                 push(built, None, None, true);
             }
-            let container = build_guarded(el, &ctx);
+            let container = cached(el, "");
             let element_labels = labels.get(el.id.as_str()).map(Vec::as_slice).unwrap_or_default();
             let on_linear = shape::is_linear(&el.kind);
 
@@ -151,19 +230,21 @@ impl DisplayList {
             }
             if placed.is_empty() {
                 for label in element_labels {
-                    if let Some(built) = build_guarded(label, &ctx) {
+                    if let Some(built) = cached(label, "") {
                         push(built, None, clip, root);
                     }
                 }
             } else {
                 for label in &placed {
-                    if let Some(built) = build_guarded(label, &ctx) {
+                    if let Some(built) = cached(label, "placed") {
                         push(built, None, clip, root);
                     }
                 }
             }
         }
 
+        // Forget geometry of elements that are gone.
+        cache.entries.retain(|id, _| used.contains(id));
         DisplayList { items, export_bounds }
     }
 }
