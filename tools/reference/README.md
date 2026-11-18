@@ -64,8 +64,7 @@ Scores (both lower is better, 0 = identical):
 
 **Size mismatch.** If the images differ in size the tool prints a `SIZE MISMATCH` line with the
 width/height delta in pixels and scene units (output px / 2), because that usually means wrong
-bounds or padding (the reference bounds come from Excalidraw's `getCommonBounds`, which includes the
-rough wobble margin; padding is 10). Both images are placed top-left on a union canvas; the missing area
+bounds or padding (the reference size is the union of the element bounds plus 10 units of padding on each side). Both images are placed top-left on a union canvas; the missing area
 is magenta and counts as fully different, so the scores are not meaningful until sizes match. With
 `--strict` the script exits with status 3 on any size mismatch. Other failures (exrender error, missing
 reference PNG) exit 1.
@@ -109,6 +108,7 @@ Each text element becomes `<g transform="translate(x-minX+10, y-minY+10) rotate(
 Other structure worth knowing: shapes are `<g stroke-linecap="round" transform="translate(..) rotate(..)">`
 with one `<path>` for the fill (`stroke="none"`) and one for the rough stroke (multi-stroke: two
 passes per segment, so every edge appears twice with different wobble); dashed
-lines use `stroke-dasharray="8 9"` (`8 10` in 03-instruments) for strokeWidth 2 dashed.
+lines use `stroke-width="2.5"` for an element with strokeWidth 2 (Excalidraw adds 0.5 for dashed/dotted) and
+`stroke-dasharray="8 9"` or `"8 10"` (varies by line; Rough.js dash gap tweaks).
 The whole drawing sits on `<rect width height fill=viewBackgroundColor>`; the svg
 `viewBox` is `0 0 W H` with W = bounds width + 2 x 10 padding (e.g. 1265.76 x 890 for 05-layout-editor).
