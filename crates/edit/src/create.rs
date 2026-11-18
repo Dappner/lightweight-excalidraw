@@ -5,7 +5,13 @@
 //! default roundness for rectangles and diamonds, random `seed`, `randomId` ids, fractional
 //! `index`). Text is created through [`crate::text_edit`].
 
-use crate::{Document, Modifiers, Point};
+use serde_json::json;
+
+use crate::{
+    Document, Modifiers, Point,
+    elements::{new_freedraw, new_linear, new_shape},
+    linear::{locked_align_size, set_points, size_from_points},
+};
 
 /// Tools that create an element by dragging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,12 +26,27 @@ pub enum ShapeTool {
     Freedraw,
 }
 
+impl ShapeTool {
+    fn kind(self) -> &'static str {
+        match self {
+            ShapeTool::Rectangle => "rectangle",
+            ShapeTool::Diamond => "diamond",
+            ShapeTool::Ellipse => "ellipse",
+            ShapeTool::Arrow => "arrow",
+            ShapeTool::Line => "line",
+            ShapeTool::Freedraw => "freedraw",
+        }
+    }
+}
+
 /// A shape being drawn.
 #[derive(Debug, Clone)]
 pub struct CreateGesture {
     pub(crate) tool: ShapeTool,
     pub(crate) id: String,
     pub(crate) start: Point,
+    /// The shape an arrow started on (bound when the gesture finishes).
+    pub(crate) start_target: Option<String>,
 }
 
 impl CreateGesture {
@@ -35,11 +56,51 @@ impl CreateGesture {
     }
 }
 
+/// `getPerfectElementSize` for shapes: make the height follow the width.
+fn perfect_size(width: f64, height: f64) -> (f64, f64) {
+    (
+        width,
+        width.abs()
+            * if height < 0.0 {
+                -1.0
+            } else if height > 0.0 {
+                1.0
+            } else {
+                0.0
+            },
+    )
+}
+
 impl Document {
     /// Pointer down with a shape tool: insert the new element at `pointer` with zero size and
-    /// make it the (only) selection. `zoom` is only used to bind an arrow that starts on a shape.
+    /// clear the selection (the new element is selected when the gesture finishes). `zoom` is only
+    /// used to bind an arrow that starts on a shape.
     pub fn begin_create(&mut self, tool: ShapeTool, pointer: Point, zoom: f64, mods: Modifiers) -> CreateGesture {
-        todo!("implemented in the next commits")
+        let id = self.new_id();
+        let kind = tool.kind();
+        let mut start_target = None;
+        let raw = match tool {
+            ShapeTool::Rectangle | ShapeTool::Diamond | ShapeTool::Ellipse => {
+                new_shape(id.clone(), kind, pointer.x, pointer.y)
+            }
+            ShapeTool::Arrow | ShapeTool::Line => {
+                let mut m = new_linear(id.clone(), kind, pointer.x, pointer.y);
+                m.insert("points".into(), json!([[0, 0]]));
+                if tool == ShapeTool::Arrow && !mods.ctrl {
+                    start_target = self.hovered_element_for_binding(pointer, zoom);
+                }
+                m
+            }
+            ShapeTool::Freedraw => {
+                let mut m = new_freedraw(id.clone(), pointer.x, pointer.y, true);
+                m.insert("points".into(), json!([[0, 0]]));
+                m
+            }
+        };
+        // The insert records the selection before the gesture for undo.
+        let _ = self.insert(raw);
+        self.selection.clear();
+        CreateGesture { tool, id, start: pointer, start_target }
     }
 
     /// Pointer move: size the element to the pointer. Shift makes shapes square / circles and
@@ -54,13 +115,107 @@ impl Document {
         zoom: f64,
         mods: Modifiers,
     ) -> Option<String> {
-        todo!("implemented in the next commits")
+        let origin = g.start;
+        match g.tool {
+            ShapeTool::Rectangle | ShapeTool::Diamond | ShapeTool::Ellipse => {
+                // `dragNewElement`
+                let mut width = (pointer.x - origin.x).abs();
+                let mut height = (pointer.y - origin.y).abs();
+                if mods.shift {
+                    let signed_h = if pointer.y < origin.y { -height } else { height };
+                    (width, height) = perfect_size(width, signed_h);
+                    height = height.abs();
+                }
+                let mut new_x = if pointer.x < origin.x { origin.x - width } else { origin.x };
+                let mut new_y = if pointer.y < origin.y { origin.y - height } else { origin.y };
+                if mods.alt {
+                    width += width;
+                    height += height;
+                    new_x = origin.x - width / 2.0;
+                    new_y = origin.y - height / 2.0;
+                }
+                self.update(&g.id, |e| {
+                    e.x = new_x;
+                    e.y = new_y;
+                    e.width = width;
+                    e.height = height;
+                });
+                None
+            }
+            ShapeTool::Arrow | ShapeTool::Line => {
+                let el = self.element(&g.id)?.clone();
+                let (mut dx, mut dy) = (pointer.x - el.x, pointer.y - el.y);
+                if mods.shift {
+                    (dx, dy) = locked_align_size(Point::new(el.x, el.y), pointer.x, pointer.y);
+                }
+                self.update(&g.id, |e| set_points(e, vec![[0.0, 0.0], [dx, dy]]));
+                if g.tool == ShapeTool::Arrow && !mods.ctrl {
+                    return self.hovered_element_for_binding(pointer, zoom);
+                }
+                None
+            }
+            ShapeTool::Freedraw => {
+                let el = self.element(&g.id)?.clone();
+                let p = [pointer.x - el.x, pointer.y - el.y];
+                if el.points.last() == Some(&p) {
+                    return None;
+                }
+                let simulate = el.simulate_pressure;
+                self.update(&g.id, |e| {
+                    let mut points = std::mem::take(&mut e.points);
+                    points.push(p);
+                    if !simulate {
+                        e.pressures.push(pressure.unwrap_or(0.5));
+                    }
+                    set_points(e, points);
+                });
+                None
+            }
+        }
     }
 
     /// Pointer up: keep the element (binding an arrow end that was dropped on a shape) and
     /// commit one undo entry, or drop an invisibly small element (a plain click) without a
-    /// trace. Returns the id of the kept element, which stays selected.
+    /// trace. Returns the id of the kept element, which becomes the selection.
     pub fn finish_create(&mut self, g: CreateGesture, zoom: f64, mods: Modifiers) -> Option<String> {
-        todo!("implemented in the next commits")
+        let el = self.element(&g.id)?.clone();
+        if g.tool == ShapeTool::Freedraw {
+            // Like Excalidraw's pointer up: the last point is added again (a dot becomes a
+            // minimal stroke so it is not "infinitely small").
+            let mut last = el.points.last().copied().unwrap_or([0.0, 0.0]);
+            if el.points.len() == 1 && last == [0.0, 0.0] {
+                last = [last[0] + 0.0001, last[1] + 0.0001];
+            }
+            let simulate = el.simulate_pressure;
+            let pressure = el.pressures.last().copied();
+            self.update(&g.id, |e| {
+                let mut points = std::mem::take(&mut e.points);
+                points.push(last);
+                if !simulate {
+                    e.pressures.push(pressure.unwrap_or(0.5));
+                }
+                let (w, h) = size_from_points(&points);
+                e.points = points;
+                e.width = w;
+                e.height = h;
+                e.last_committed_point = Some(last);
+            });
+        }
+        let el = self.element(&g.id)?.clone();
+        if el.is_invisibly_small() {
+            self.remove_entirely(&g.id);
+            self.commit();
+            return None;
+        }
+        if matches!(g.tool, ShapeTool::Arrow | ShapeTool::Line) {
+            let last = el.points.last().copied();
+            self.update(&g.id, |e| e.last_committed_point = last);
+            if g.tool == ShapeTool::Arrow {
+                self.bind_new_arrow(&g.id, g.start_target.clone(), zoom, !mods.ctrl);
+            }
+        }
+        self.selection = vec![g.id.clone()];
+        self.commit();
+        Some(g.id)
     }
 }

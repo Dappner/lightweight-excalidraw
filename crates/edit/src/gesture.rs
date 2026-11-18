@@ -8,30 +8,43 @@
 //! Ported from `dragElements.ts` (`dragSelectedElements`), `resizeElements.ts`
 //! (`transformElements`, `resizeSingleElement`, `resizeMultipleElements`, `rotateSingleElement`,
 //! `rotateMultipleElements`), `linearElementEditor.ts` (`handlePointDragging`) and `binding.ts`
-//! (`updateBoundElements`, `bindOrUnbindLinearElement`).
+//! (`updateBoundElements`, `bindOrUnbindLinearElement`). The math lives in [`crate::transform`].
 
-use crate::{Document, HandleKind, Modifiers, Point};
+use std::collections::HashMap;
+
+use crate::{Document, Element, HandleKind, Modifiers, Point};
 
 /// Moving the selection.
 #[derive(Debug, Clone)]
 pub struct MoveGesture {
     pub(crate) start: Point,
+    /// The selected elements.
     pub(crate) ids: Vec<String>,
+    /// Everything that moves: the selection, children of selected frames, text bound to moved
+    /// containers.
+    pub(crate) moving: Vec<String>,
+    pub(crate) originals: HashMap<String, Element>,
+    pub(crate) zoom: f64,
 }
 
 /// Resizing the selection by one of its eight handles.
 #[derive(Debug, Clone)]
 pub struct ResizeGesture {
     pub(crate) handle: HandleKind,
-    pub(crate) start: Point,
+    /// Where inside the handle the pointer grabbed it (`getResizeOffsetXY`).
+    pub(crate) offset: Point,
     pub(crate) ids: Vec<String>,
+    pub(crate) originals: HashMap<String, Element>,
+    /// `getElementBounds` of each original.
+    pub(crate) original_bounds: HashMap<String, [f64; 4]>,
 }
 
 /// Rotating the selection about its centre.
 #[derive(Debug, Clone)]
 pub struct RotateGesture {
-    pub(crate) start: Point,
+    pub(crate) center: Point,
     pub(crate) ids: Vec<String>,
+    pub(crate) originals: HashMap<String, Element>,
 }
 
 /// Dragging one point of a line or arrow.
@@ -39,69 +52,72 @@ pub struct RotateGesture {
 pub struct PointDragGesture {
     pub(crate) element: String,
     pub(crate) index: usize,
-    pub(crate) start: Point,
+    /// Pointer minus the point it grabbed (`pointerOffset`).
+    pub(crate) offset: Point,
 }
 
 impl Document {
     /// Start moving the current selection (nothing happens if the selection is empty). Children
-    /// of selected frames move with them; arrows bound to moved shapes follow.
-    pub fn begin_move(&self, pointer: Point) -> Option<MoveGesture> {
-        todo!("implemented in the next commits")
+    /// of selected frames move with them; arrows bound to moved shapes follow. `zoom` is only used
+    /// for the binding decisions when the move ends.
+    pub fn begin_move(&self, pointer: Point, zoom: f64) -> Option<MoveGesture> {
+        crate::transform::begin_move(self, pointer, zoom)
     }
 
     /// Move to the current pointer position. Shift locks the movement to one axis.
     pub fn move_selection(&mut self, g: &MoveGesture, pointer: Point, mods: Modifiers) {
-        todo!("implemented in the next commits")
+        crate::transform::move_selection(self, g, pointer, mods);
     }
 
-    /// Commit the move as one undo entry. Returns whether anything actually moved.
+    /// Re-bind or unbind selected arrows depending on where they ended up, then commit the move
+    /// as one undo entry. Returns whether anything actually moved.
     pub fn finish_move(&mut self, g: MoveGesture) -> bool {
-        todo!("implemented in the next commits")
+        crate::transform::finish_move(self, g)
     }
 
     /// Start resizing the selection by `handle` (not [`HandleKind::Rotation`]).
     pub fn begin_resize(&self, handle: HandleKind, pointer: Point) -> Option<ResizeGesture> {
-        todo!("implemented in the next commits")
+        crate::transform::begin_resize(self, handle, pointer)
     }
 
     /// Resize to the current pointer position. Shift keeps the aspect ratio, Alt resizes from
     /// the centre. Bound text is re-wrapped, bound arrows follow.
     pub fn resize(&mut self, g: &ResizeGesture, pointer: Point, mods: Modifiers) {
-        todo!("implemented in the next commits")
+        crate::transform::resize(self, g, pointer, mods);
     }
 
-    pub fn finish_resize(&mut self, g: ResizeGesture) -> bool {
-        todo!("implemented in the next commits")
+    pub fn finish_resize(&mut self, g: ResizeGesture, zoom: f64) -> bool {
+        crate::transform::finish_resize(self, g, zoom)
     }
 
     /// Start rotating the selection about its common centre.
     pub fn begin_rotate(&self, pointer: Point) -> Option<RotateGesture> {
-        todo!("implemented in the next commits")
+        crate::transform::begin_rotate(self, pointer)
     }
 
     /// Rotate to the current pointer position. Shift snaps to 15 degree steps.
     pub fn rotate(&mut self, g: &RotateGesture, pointer: Point, mods: Modifiers) {
-        todo!("implemented in the next commits")
+        crate::transform::rotate(self, g, pointer, mods);
     }
 
-    pub fn finish_rotate(&mut self, g: RotateGesture) -> bool {
-        todo!("implemented in the next commits")
+    pub fn finish_rotate(&mut self, g: RotateGesture, zoom: f64) -> bool {
+        crate::transform::finish_rotate(self, g, zoom)
     }
 
     /// Start dragging point `index` of a line or arrow (see [`Document::linear_point_at`]).
     pub fn begin_point_drag(&self, element: &str, index: usize, pointer: Point) -> Option<PointDragGesture> {
-        todo!("implemented in the next commits")
+        crate::transform::begin_point_drag(self, element, index, pointer)
     }
 
     /// Move the point to the pointer (Shift snaps the segment to 15 degree steps). Returns the
     /// element an end point would bind to if released now, for the highlight; Ctrl/Cmd disables
     /// binding.
     pub fn drag_point(&mut self, g: &PointDragGesture, pointer: Point, zoom: f64, mods: Modifiers) -> Option<String> {
-        todo!("implemented in the next commits")
+        crate::transform::drag_point(self, g, pointer, zoom, mods)
     }
 
     /// Bind or unbind the end point of an arrow depending on where it was dropped, then commit.
     pub fn finish_point_drag(&mut self, g: PointDragGesture, zoom: f64, mods: Modifiers) -> bool {
-        todo!("implemented in the next commits")
+        crate::transform::finish_point_drag(self, g, zoom, mods)
     }
 }

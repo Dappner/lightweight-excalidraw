@@ -14,7 +14,9 @@ use crate::{Document, Element, Point, Rect, math::rotate};
 
 /// Cache of linear geometry: `id` to `(version, versionNonce, geometry)`.
 #[derive(Debug, Default)]
-pub(crate) struct GeometryCache(std::sync::Mutex<HashMap<String, (u64, u64, Arc<LinearGeometry>)>>);
+pub(crate) struct GeometryCache(std::sync::Mutex<HashMap<String, CachedGeometry>>);
+
+type CachedGeometry = (u64, u64, Arc<LinearGeometry>);
 
 pub(crate) fn is_linear(el: &Element) -> bool {
     matches!(el.kind.as_str(), "line" | "arrow")

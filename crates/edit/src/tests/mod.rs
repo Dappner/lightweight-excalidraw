@@ -1,5 +1,6 @@
 //! Unit tests of the editing core. Fixtures live in `tests/fixtures` at the repository root.
 
+mod editing;
 mod roundtrip;
 
 use std::path::{Path, PathBuf};
