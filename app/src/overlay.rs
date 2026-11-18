@@ -91,7 +91,9 @@ pub fn paint(painter: &Painter, m: &Mapper, doc: &Document, editor: &Editor, bac
 
 fn selection_overlay(painter: &Painter, m: &Mapper, overlay: &SelectionOverlay, selected: usize, color: Color32) {
     let stroke = Stroke::new(1.0_f32, color);
-    for outline in &overlay.outlines {
+    // A lone straight line or arrow shows only its point handles, no box (`shouldShowBoundingBox`).
+    let boxed = !(overlay.handles.handles.is_empty() && !overlay.linear_handles.is_empty());
+    for outline in overlay.outlines.iter().filter(|_| boxed) {
         painter.add(closed(corners(m, outline), stroke));
     }
     if selected > 1

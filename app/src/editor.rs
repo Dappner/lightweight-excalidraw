@@ -432,22 +432,22 @@ impl Editor {
     // ---- double click, text ----
 
     fn double_click(&mut self, doc: &mut Document, p: Point) {
-        let hit = doc.element_at(p, self.zoom, false);
-        self.edit_text_at(doc, hit, p);
+        self.edit_text_at(doc, p);
     }
 
-    /// Opens the text editor for what is at `p`: existing text, a shape or arrow's label, or a
-    /// new standalone text.
-    fn edit_text_at(&mut self, doc: &mut Document, hit: Option<String>, p: Point) {
-        let Some(id) = hit else {
-            self.begin_text(doc, TextTarget::New { at: p });
+    /// Opens the text editor for what is at `p`, the way Excalidraw's `handleCanvasDoubleClick` and
+    /// `handleTextOnPointerDown` do: existing text, else the label of the shape or arrow there
+    /// (`getTextBindableContainerAtPosition`), else a new standalone text.
+    fn edit_text_at(&mut self, doc: &mut Document, p: Point) {
+        if let Some(id) = doc.element_at(p, self.zoom, false)
+            && doc.element(&id).is_some_and(|e| e.kind == "text")
+        {
+            self.begin_text(doc, TextTarget::Existing(id));
             return;
-        };
-        let kind = doc.element(&id).map(|e| e.kind.clone()).unwrap_or_default();
-        let opened = if kind == "text" {
-            self.begin_text(doc, TextTarget::Existing(id))
-        } else {
-            is_container_kind(&kind) && self.begin_text(doc, TextTarget::InContainer(id))
+        }
+        let opened = match container_at(doc, p, self.zoom) {
+            Some(container) => self.begin_text(doc, TextTarget::InContainer(container)),
+            None => false,
         };
         if !opened {
             self.begin_text(doc, TextTarget::New { at: p });
@@ -455,8 +455,7 @@ impl Editor {
     }
 
     fn text_tool_down(&mut self, doc: &mut Document, p: Point) {
-        let hit = doc.element_at(p, self.zoom, false);
-        self.edit_text_at(doc, hit, p);
+        self.edit_text_at(doc, p);
     }
 
     /// Opens a text session. Returns whether the target could hold text.
@@ -625,6 +624,31 @@ impl Editor {
     }
 }
 
+/// `getTextBindableContainerAtPosition`: the one selected shape or arrow if exactly one is selected,
+/// else the topmost shape whose bounding box holds `p` (even where it's transparent) or arrow
+/// whose stroke is at `p`.
+fn container_at(doc: &Document, p: Point, zoom: f64) -> Option<String> {
+    if let [id] = doc.selection() {
+        return doc.element(id).filter(|e| is_container_kind(&e.kind)).map(|e| e.id.clone());
+    }
+    for e in doc.elements().iter().rev().filter(|e| !e.is_deleted) {
+        let hit = if e.kind == "arrow" {
+            doc.hits_element(&e.id, p, zoom)
+        } else {
+            // Undo the element's rotation, then test its box.
+            let (cx, cy) = (e.x + e.width / 2.0, e.y + e.height / 2.0);
+            let (sin, cos) = (-e.angle).sin_cos();
+            let (dx, dy) = (p.x - cx, p.y - cy);
+            let (rx, ry) = (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos);
+            rx > e.x && rx < e.x + e.width && ry > e.y && ry < e.y + e.height
+        };
+        if hit {
+            return is_container_kind(&e.kind).then(|| e.id.clone());
+        }
+    }
+    None
+}
+
 fn add_unique(into: &mut Vec<String>, more: Vec<String>) {
     let seen: HashSet<String> = into.iter().cloned().collect();
     into.extend(more.into_iter().filter(|id| !seen.contains(id)));
@@ -642,17 +666,22 @@ mod tests {
 
     /// A drawing of filled 100 x 100 squares at the given x positions, ids "a", "b", ...
     pub(crate) fn drawing(xs: &[f64]) -> Document {
+        drawing_with(xs, "#ffc9c9")
+    }
+
+    fn drawing_with(xs: &[f64], background: &str) -> Document {
         let elements: Vec<String> = xs
             .iter()
             .enumerate()
             .map(|(i, x)| {
                 format!(
                     r##"{{"id":"{id}","type":"rectangle","x":{x},"y":0,"width":100,"height":100,"angle":0,
-                    "strokeColor":"#1e1e1e","backgroundColor":"#ffc9c9","fillStyle":"solid","strokeWidth":2,
+                    "strokeColor":"#1e1e1e","backgroundColor":"{background}","fillStyle":"solid","strokeWidth":2,
                     "strokeStyle":"solid","roughness":0,"opacity":100,"groupIds":[],"frameId":null,
                     "roundness":null,"seed":{seed},"version":1,"versionNonce":1,"isDeleted":false,
                     "boundElements":null,"updated":1,"link":null,"locked":false}}"##,
                     id = (b'a' + i as u8) as char,
+                    background = background,
                     seed = i + 1
                 )
             })
@@ -963,6 +992,29 @@ mod tests {
         let label = r.doc.bound_text("a").expect("the shape got a bound label");
         assert_eq!(label.text.replace('\n', " "), "Label");
         assert_eq!(r.selected(), ["a"], "the container is selected afterwards");
+    }
+
+    #[test]
+    fn double_click_inside_an_empty_shape_labels_it_too() {
+        let mut r = Rig::new(&[]);
+        r.doc = drawing_with(&[0.0], "transparent");
+        r.step = 0.1;
+        // The middle of a transparent rectangle isn't a hit for selecting...
+        r.click(at(50.0, 50.0), NONE);
+        assert!(r.selected().is_empty());
+        // ...but a double click there still puts the text inside the shape, as in Excalidraw.
+        r.ed.finish_text(&mut r.doc);
+        r.step = 1.0;
+        r.click(at(300.0, 300.0), NONE);
+        r.step = 0.1;
+        r.click(at(50.0, 50.0), NONE);
+        r.click(at(50.0, 50.0), NONE);
+        assert!(r.ed.is_editing_text());
+        r.ed.text.as_mut().unwrap().text = "In".into();
+        r.ed.sync_text(&mut r.doc);
+        r.ed.finish_text(&mut r.doc);
+        assert!(r.doc.bound_text("a").is_some());
+        assert_eq!(r.live().iter().filter(|e| e.kind == "text").count(), 1);
     }
 
     #[test]

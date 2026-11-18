@@ -100,6 +100,9 @@ pub fn show(ctx: &Context, m: &Mapper, doc: &Document, session: &mut TextSession
     let response =
         Area::new(id.with("area")).order(Order::Foreground).fixed_pos(rect.min).constrain(false).show(ctx, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            // The caret takes the text's colour, as in the browser's textarea.
+            ui.visuals_mut().text_cursor.stroke.color = text_color;
+            ui.visuals_mut().selection.bg_fill = text_color.gamma_multiply(0.2);
             let wrap = layout.max_width.map(|w| w as f32 * zoom);
             let layouter_font = font.clone();
             let mut layouter = move |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
