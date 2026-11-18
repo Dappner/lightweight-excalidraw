@@ -133,24 +133,6 @@ pub(crate) fn point_on_curve(p: Point, c: &[Point; 4], threshold: f64) -> bool {
     false
 }
 
-/// Do the segments `a1-a2` and `b1-b2` cross (touching counts)?
-pub(crate) fn segments_intersect(a1: Point, a2: Point, b1: Point, b2: Point) -> bool {
-    let d = (a2.x - a1.x) * (b2.y - b1.y) - (a2.y - a1.y) * (b2.x - b1.x);
-    if d.abs() < 1e-12 {
-        return false;
-    }
-    let t = ((b1.x - a1.x) * (b2.y - b1.y) - (b1.y - a1.y) * (b2.x - b1.x)) / d;
-    let u = ((b1.x - a1.x) * (a2.y - a1.y) - (b1.y - a1.y) * (a2.x - a1.x)) / d;
-    (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)
-}
-
-/// `getGridPoint`-free angle helper: `normalizeRadians`-style wrap into `[0, 2π)`.
-pub(crate) fn normalize_angle(a: f64) -> f64 {
-    let two_pi = std::f64::consts::TAU;
-    let r = a % two_pi;
-    if r < 0.0 { r + two_pi } else { r }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

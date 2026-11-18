@@ -21,7 +21,7 @@
 //! | Load, save, accessors, selection | [`document`] | `load`, `load_str`, `save`, `to_bytes`, `snapshot`, `elements`, `selection`, ... |
 //! | Hit testing | [`hit`] | `element_at`, `elements_in_box`, `hover_target`, `handle_at`, `linear_point_at`, `elements_hit_by_segment` |
 //! | Handles and outlines for drawing | [`handles`] | `selection_overlay`, `element_outline` |
-//! | Drag gestures on existing elements | [`gesture`] | `begin_move` / `move_selection`, `begin_resize` / `resize`, `begin_rotate` / `rotate`, `begin_point_drag` / `drag_point` |
+//! | Drag gestures on existing elements | [`gesture`] | `begin_move` / `move_selection` / `finish_move`, `begin_resize` / `resize` / `finish_resize`, `begin_rotate` / `rotate` / `finish_rotate`, `begin_point_drag` / `drag_point` / `finish_point_drag` |
 //! | Creating shapes | [`create`] | `begin_create` / `update_create` / `finish_create` |
 //! | Text | [`text_edit`] | `begin_text_edit`, `update_text_edit`, `finish_text_edit`, `measure_text`, `text_editor_layout` |
 //! | One-shot edits | [`ops`] | `delete_selection`, `delete`, `duplicate_selection`, `nudge` |
@@ -48,17 +48,17 @@
 //! The interaction code is ported from `@excalidraw/excalidraw` 0.18.1 (see the module docs for
 //! the source file of each part).
 
-// Skeleton phase: bodies are stubs until the implementation lands.
-#![allow(unused_variables, dead_code)]
-
+mod bind;
 mod bounds;
 pub mod create;
 pub mod document;
+mod elements;
 mod findex;
 pub mod gesture;
 pub mod handles;
 pub mod history;
 pub mod hit;
+mod linear;
 mod markdown;
 mod math;
 pub mod ops;
@@ -66,11 +66,15 @@ mod random;
 #[cfg(test)]
 mod tests;
 pub mod text_edit;
+mod transform;
 pub mod types;
 
 pub use create::{CreateGesture, ShapeTool};
 pub use document::{Document, Format};
-pub use excalidraw_render::{Bounds, Element, Error, Scene};
+pub use excalidraw_render::{
+    Bounds, Element, Error, Scene,
+    model::{Binding, BoundElement},
+};
 pub use gesture::{MoveGesture, PointDragGesture, ResizeGesture, RotateGesture};
 pub use handles::{Handle, HandleKind, LinearHandle, SelectionOverlay, TransformHandles};
 pub use hit::HoverTarget;
