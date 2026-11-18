@@ -46,6 +46,8 @@ pub struct Canvas {
     captured: bool,
     /// Where the text editor is on screen, while one is open.
     text_rect: Option<Rect>,
+    /// How long each frame shown took to draw (ms); the autopilot's `stats` drains it.
+    pub render_ms: Vec<f32>,
 }
 
 impl Canvas {
@@ -62,6 +64,7 @@ impl Canvas {
             pan: None,
             captured: false,
             text_rect: None,
+            render_ms: Vec::new(),
         }
     }
 
@@ -116,6 +119,7 @@ impl Canvas {
                 Some(texture) => texture.set(image, TEXTURE),
                 None => self.texture = Some(ui.ctx().load_texture("canvas", image, TEXTURE)),
             }
+            self.render_ms.push(frame.render_ms);
             self.shown = Some(frame.request);
         }
 

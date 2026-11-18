@@ -51,10 +51,13 @@ pub struct Frame {
     pub size: [usize; 2],
     /// Premultiplied RGBA, row by row: the layout both tiny-skia and egui use.
     pub pixels: Vec<Color32>,
+    /// How long drawing this frame took, in milliseconds.
+    pub render_ms: f32,
 }
 
 /// Draws `request`. Pure, so it is testable without a window.
 pub fn render_frame(request: Request) -> Frame {
+    let started = std::time::Instant::now();
     let size = request.size_px();
     let mut pixels = vec![Color32::TRANSPARENT; size[0] * size[1]];
     if let Some(mut pixmap) =
@@ -64,7 +67,7 @@ pub fn render_frame(request: Request) -> Frame {
         let transform = request.view.pixmap_transform(request.margin, request.ppp);
         excalidraw_render::render(&request.scene, &mut pixmap, transform);
     }
-    Frame { request, size, pixels }
+    Frame { request, size, pixels, render_ms: started.elapsed().as_secs_f32() * 1000.0 }
 }
 
 #[derive(Default)]

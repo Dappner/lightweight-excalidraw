@@ -14,6 +14,7 @@ use excalidraw_edit::Document;
 use excalidraw_render::{ExportOptions, Scene};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::autopilot::Autopilot;
 use crate::canvas::Canvas;
 use crate::config::{Config, WindowFrame};
 use crate::editor::Editor;
@@ -194,6 +195,7 @@ pub struct App {
     window_dirty_since: Option<Instant>,
     toolbar: Toolbar,
     editor: Editor,
+    autopilot: Option<Autopilot>,
 }
 
 impl App {
@@ -220,6 +222,7 @@ impl App {
             window_dirty_since: None,
             toolbar: Toolbar::default(),
             editor: Editor::default(),
+            autopilot: Autopilot::from_env(),
         };
         if let Some(path) = files.into_iter().next() {
             app.open(&path, true);
@@ -600,7 +603,14 @@ fn export_file(scene: &Scene, target: &Path) -> Result<(), String> {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
+        if let Some(autopilot) = &mut self.autopilot {
+            autopilot.feed(ctx, &self.canvas.view, raw_input, &mut self.canvas.render_ms);
+        }
+    }
+
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        let started = Instant::now();
         #[cfg(target_os = "macos")]
         {
             if let Some(path) = crate::finder::take().into_iter().next() {
@@ -662,6 +672,9 @@ impl eframe::App for App {
         self.show_drop_hint(ctx, &palette);
         self.update_title(ctx);
         self.track_window(ctx);
+        if let Some(autopilot) = &mut self.autopilot {
+            autopilot.cpu_ms.push(started.elapsed().as_secs_f32() * 1000.0);
+        }
     }
 
     fn on_exit(&mut self) {

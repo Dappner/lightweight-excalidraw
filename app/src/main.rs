@@ -1,4 +1,5 @@
 mod app;
+mod autopilot;
 mod canvas;
 mod config;
 mod cursors;
