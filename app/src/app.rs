@@ -706,12 +706,13 @@ mod tests {
         while !done(app) && start.elapsed() < limit {
             app.handle_events();
             app.reload_when_due(&Context::default());
+            app.autosave(&Context::default());
             std::thread::sleep(Duration::from_millis(10));
         }
     }
 
     fn scene_id(app: &App) -> u64 {
-        app.doc.as_ref().map_or(0, |d| d.scene_id)
+        app.doc.as_ref().map_or(0, |d| d.generation)
     }
 
     #[test]
@@ -798,7 +799,7 @@ mod tests {
         pump(&mut app, |a| a.doc.is_some());
         let doc = app.doc.as_ref().expect("loaded");
         assert_eq!(doc.path, std::fs::canonicalize(&path).unwrap());
-        assert_eq!(doc.scene.elements.len(), 1);
+        assert_eq!(doc.document.elements().len(), 1);
         assert_eq!(app.recents.entries().len(), 1);
         assert_eq!(app.recents.entries()[0].path, doc.path);
         assert!(app.notice.is_none());
@@ -836,7 +837,7 @@ mod tests {
         app.open(&path, false);
         pump(&mut app, |a| a.notice.is_some());
         assert_eq!(scene_id(&app), first, "the good scene is kept");
-        assert_eq!(app.doc.as_ref().unwrap().scene.elements.len(), 1);
+        assert_eq!(app.doc.as_ref().unwrap().document.elements().len(), 1);
         assert!(app.notice.as_ref().unwrap().text.starts_with("Couldn't reload"));
 
         std::fs::write(&path, DRAWING.replace("\"x\":0", "\"x\":500")).unwrap();
@@ -864,7 +865,7 @@ mod tests {
         std::fs::rename(&temp, &path).unwrap();
         pump(&mut app, |a| scene_id(a) != first);
         assert!(scene_id(&app) > first, "the change was picked up");
-        assert_eq!(app.doc.as_ref().unwrap().scene.elements[0].x, 900.0);
+        assert_eq!(app.doc.as_ref().unwrap().document.elements()[0].x, 900.0);
 
         // Reading the file doesn't count as a change, so nothing keeps reloading.
         let settled = scene_id(&app);
@@ -903,5 +904,118 @@ mod tests {
 
         let empty = excalidraw_render::load_str(r#"{"elements":[]}"#).unwrap();
         assert!(export_file(&empty, &dir.0.join("empty.png")).is_err());
+    }
+
+    /// Opens a one-rectangle drawing in an app and returns the app and its path.
+    fn open_drawing(name: &str) -> (App, crate::config::tests::TempDir, PathBuf) {
+        let dir = TempDir::new(name);
+        let path = dir.0.join("edit.excalidraw");
+        std::fs::write(&path, DRAWING).unwrap();
+        let mut app = app_with(vec![path.clone()]);
+        pump(&mut app, |a| a.doc.is_some());
+        (app, dir, path)
+    }
+
+    fn nudge(app: &mut App, dx: f64) {
+        let doc = &mut app.doc.as_mut().unwrap().document;
+        app.editor.command(doc, crate::editor::Command::SelectAll);
+        app.editor.command(doc, crate::editor::Command::Nudge { dx, dy: 0.0 });
+    }
+
+    fn file_x(path: &Path) -> f64 {
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        json["elements"][0]["x"].as_f64().unwrap()
+    }
+
+    #[test]
+    fn an_edit_is_saved_to_the_file_after_the_debounce() {
+        let (mut app, _dir, path) = open_drawing("autosave");
+        nudge(&mut app, 5.0);
+        assert!(app.doc.as_ref().unwrap().document.is_dirty());
+        assert_eq!(file_x(&path), 0.0, "nothing is written right away");
+        pump(&mut app, |a| !a.doc.as_ref().unwrap().document.is_dirty());
+        assert_eq!(file_x(&path), 5.0, "the file reflects the edit");
+        // The drawing's other content survived the write.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("viewBackgroundColor"), "{text}");
+    }
+
+    #[test]
+    fn our_own_write_is_not_reloaded_but_an_outside_edit_is() {
+        let (mut app, dir, path) = open_drawing("own-write");
+        let generation = scene_id(&app);
+        nudge(&mut app, 7.0);
+        pump(&mut app, |a| !a.doc.as_ref().unwrap().document.is_dirty());
+        // The file watcher reports our write (and for a while after); nothing reloads.
+        app.events_tx.send(Event::FileChanged).unwrap();
+        pump_for(&mut app, Duration::from_millis(600), |_| false);
+        assert_eq!(scene_id(&app), generation, "our own write is ignored");
+        // Undo history survives our own save.
+        let doc = &mut app.doc.as_mut().unwrap().document;
+        app.editor.command(doc, crate::editor::Command::Undo);
+        assert_eq!(doc.elements()[0].x, 0.0);
+
+        // An edit from outside is picked up once there is nothing pending.
+        pump(&mut app, |a| !a.doc.as_ref().unwrap().document.is_dirty());
+        let temp = dir.0.join(".edit.swp");
+        std::fs::write(&temp, DRAWING.replace("\"x\":0", "\"x\":321")).unwrap();
+        std::fs::rename(&temp, &path).unwrap();
+        pump(&mut app, |a| scene_id(a) != generation);
+        assert_eq!(app.doc.as_ref().unwrap().document.elements()[0].x, 321.0);
+    }
+
+    #[test]
+    fn an_outside_edit_with_unsaved_changes_keeps_ours_and_says_so() {
+        let (mut app, _dir, path) = open_drawing("conflict");
+        let generation = scene_id(&app);
+        nudge(&mut app, 3.0);
+        app.autosave(&Context::default());
+        assert!(app.doc.as_ref().unwrap().save_at.is_some(), "a save is pending");
+        std::fs::write(&path, DRAWING.replace("\"x\":0", "\"x\":500")).unwrap();
+        app.reload_at = Some(Instant::now());
+        app.reload_when_due(&Context::default());
+        assert_eq!(scene_id(&app), generation, "no reload");
+        assert_eq!(app.doc.as_ref().unwrap().document.elements()[0].x, 3.0);
+        let notice = app.notice.as_ref().expect("a banner");
+        assert!(notice.text.contains("changed on disk"), "{}", notice.text);
+        // Saving now overwrites the outside version, as the banner says.
+        app.save_now();
+        assert_eq!(file_x(&path), 3.0);
+    }
+
+    #[test]
+    fn closing_saves_pending_edits_at_once() {
+        let (mut app, _dir, path) = open_drawing("save-on-close");
+        nudge(&mut app, 9.0);
+        app.save_now();
+        assert_eq!(file_x(&path), 9.0);
+        assert!(!app.doc.as_ref().unwrap().document.is_dirty());
+    }
+
+    #[test]
+    fn an_edit_is_not_saved_in_the_middle_of_a_gesture() {
+        let (mut app, _dir, path) = open_drawing("busy");
+        let doc = &mut app.doc.as_mut().unwrap().document;
+        // Pressed on the rectangle's stroke and dragging: the move isn't committed yet.
+        app.editor.pointer_down(
+            doc,
+            excalidraw_edit::Point::new(0.0, 25.0),
+            excalidraw_edit::Modifiers::default(),
+            1.0,
+        );
+        app.editor.pointer_drag(
+            doc,
+            excalidraw_edit::Point::new(40.0, 25.0),
+            excalidraw_edit::Modifiers::default(),
+            None,
+        );
+        app.autosave(&Context::default());
+        app.doc.as_mut().unwrap().save_at = Some(Instant::now());
+        app.autosave(&Context::default());
+        assert_eq!(file_x(&path), 0.0, "still dragging: not written");
+        let doc = &mut app.doc.as_mut().unwrap().document;
+        app.editor.pointer_up(doc, excalidraw_edit::Point::new(40.0, 25.0), excalidraw_edit::Modifiers::default(), 2.0);
+        pump(&mut app, |a| !a.doc.as_ref().unwrap().document.is_dirty());
+        assert_eq!(file_x(&path), 40.0);
     }
 }
