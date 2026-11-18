@@ -12,6 +12,9 @@ use crate::{
     shape,
 };
 
+/// `ELEMENT_READY_TO_ERASE_OPACITY` (20 percent): the opacity factor of an element about to be erased.
+pub const ELEMENT_READY_TO_ERASE_OPACITY: f32 = 0.2;
+
 /// How a path is stroked. Excalidraw uses round caps and joins everywhere.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StrokeStyle {
@@ -206,12 +209,23 @@ impl DisplayList {
                     item.knockout = knockout;
                     item.clip = clip;
                     item.id = built.id.clone();
+                    // Elements pending erasure (and children of a frame pending erasure) are faded.
+                    let faded = !scene.faded.is_empty()
+                        && (scene.faded.contains(&*built.id)
+                            || by_id
+                                .get(&*built.id)
+                                .and_then(|e| e.frame_id.as_deref())
+                                .is_some_and(|f| scene.faded.contains(f)));
+                    if faded {
+                        item.opacity *= ELEMENT_READY_TO_ERASE_OPACITY;
+                    }
                     item.key = {
                         use std::hash::{Hash, Hasher};
                         let mut h = std::collections::hash_map::DefaultHasher::new();
                         built.key_hash.hash(&mut h);
                         let bits =
                             |r: Option<Rect>| r.map(|r| [r.left(), r.top(), r.right(), r.bottom()].map(f32::to_bits));
+                        item.opacity.to_bits().hash(&mut h);
                         bits(knockout).hash(&mut h);
                         bits(clip).hash(&mut h);
                         h.finish()

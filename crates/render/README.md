@@ -13,6 +13,17 @@ Public API (`src/lib.rs`): `load`, `load_str`, `Scene::bounds`, `Scene::backgrou
 (cached) and `render` only rasterises what intersects the pixmap, so the viewer can call it every
 frame.
 
+## Editing support
+
+- Geometry is cached **per element** (id + `version` + `versionNonce` + geometry) in a cache shared by
+  all clones of a `Scene`, so editing one element rebuilds only that element.
+- `Renderer` (`src/renderer.rs`) remembers the last frame drawn into a pixmap and redraws only the
+  rectangle covering the changed items (sub-millisecond for a dragged shape instead of a full
+  viewport raster).
+- `Scene::hidden` (a text element while its editor is open) and `Scene::faded` (eraser preview) are
+  render-only overlays, not part of the file. `linear_geometry` exposes a line's hand-drawn curve for
+  hit testing; `text::font_bytes` gives GUIs the TTF of each font family.
+
 ## Source of truth
 
 Everything is ported from Excalidraw's TypeScript, not guessed:

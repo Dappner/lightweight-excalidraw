@@ -16,6 +16,8 @@ use crate::{
     elements::{NewText, new_text},
     hit::is_text_container,
 };
+use std::sync::Arc;
+
 use excalidraw_render::text::{metrics, text_width};
 
 /// `BOUND_TEXT_PADDING`.
@@ -371,11 +373,11 @@ impl Document {
         let scene = std::sync::Arc::make_mut(&mut self.scene);
         scene.invalidate();
         if hidden {
-            scene.hidden.insert(id.to_string());
+            Arc::make_mut(&mut scene.hidden).insert(id.to_string());
         } else {
-            scene.hidden.remove(id);
+            Arc::make_mut(&mut scene.hidden).remove(id);
         }
-        self.revision += 1;
+        self.display_epoch += 1;
     }
 
     /// `redrawTextBoundingBox` (the parts the editor needs): re-wrap the bound text of a container
@@ -520,10 +522,9 @@ impl Document {
                     container.height = nh;
                 }
                 let (cx, cy) = if container.kind == "arrow" {
-                    let mut probe = container.clone();
-                    probe.bound_elements = None;
-                    let dummy = Element { width: 0.0, height: 0.0, ..probe.clone() };
-                    self.arrow_label_position(&probe, &dummy)
+                    // The middle of the arrow: where a label of size zero would sit.
+                    let nothing = Element { width: 0.0, height: 0.0, ..container.clone() };
+                    self.arrow_label_position(&container, &nothing)
                 } else {
                     (container.x + container.width / 2.0, container.y + container.height / 2.0)
                 };
