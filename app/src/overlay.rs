@@ -47,21 +47,10 @@ impl Mapper {
 }
 
 /// Draws the overlay for `doc` and `editor` into `painter`. `background` is the scene's background
-/// (used to pick the selection colour and to wash out elements the eraser has marked).
+/// (used to pick the selection colour).
 pub fn paint(painter: &Painter, m: &Mapper, doc: &Document, editor: &Editor, background: Color32) {
     let selection = if luminance(background) < 0.4 { SELECTION_ON_DARK } else { SELECTION };
     let zoom = f64::from(m.zoom());
-
-    // Elements the eraser marked for deletion fade out.
-    for id in editor.erasing() {
-        if let Some(outline) = doc.element_outline(id, zoom) {
-            painter.add(Shape::convex_polygon(
-                corners(m, &outline).to_vec(),
-                background.gamma_multiply(0.8),
-                Stroke::NONE,
-            ));
-        }
-    }
 
     if let Some(id) = editor.binding_highlight()
         && let Some(element) = doc.element(id)

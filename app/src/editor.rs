@@ -192,6 +192,7 @@ impl Editor {
     }
 
     /// Elements the eraser has marked for deletion.
+    #[cfg(test)]
     pub fn erasing(&self) -> &[String] {
         match &self.gesture {
             Gesture::Erase { hits, .. } => hits,
@@ -221,6 +222,9 @@ impl Editor {
 
     /// Abandons the gesture in progress, rolling back its changes.
     pub fn cancel(&mut self, doc: &mut Document) {
+        if matches!(self.gesture, Gesture::Erase { .. }) {
+            doc.set_erase_preview(&[]);
+        }
         if !matches!(self.gesture, Gesture::None) {
             doc.cancel_gesture();
         }
@@ -250,6 +254,7 @@ impl Editor {
             Tool::Eraser => {
                 let mut hits = Vec::new();
                 add_unique(&mut hits, doc.elements_hit_by_segment(p, p, self.zoom));
+                doc.set_erase_preview(&hits);
                 self.gesture = Gesture::Erase { last: p, hits };
             }
             tool => {
@@ -348,6 +353,7 @@ impl Editor {
                 } else {
                     add_unique(hits, touched);
                 }
+                doc.set_erase_preview(hits);
                 *last = p;
             }
         }
@@ -396,6 +402,7 @@ impl Editor {
                 }
             }
             Gesture::Erase { hits, .. } => {
+                doc.set_erase_preview(&[]);
                 if !hits.is_empty() {
                     doc.delete(&hits);
                 }

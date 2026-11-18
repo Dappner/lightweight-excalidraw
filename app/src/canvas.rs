@@ -14,7 +14,7 @@ use excalidraw_render::Scene;
 
 use crate::editor::{Command, Cursor, Editor};
 use crate::overlay::{self, Mapper};
-use crate::render::{MAX_TEXTURE_PIXELS, Renderer, Request};
+use crate::render::{MAX_TEXTURE_PIXELS, Renderer, Request, Update};
 use crate::text_editor;
 use crate::tool::Tool;
 use crate::view::{self, View};
@@ -112,12 +112,24 @@ impl Canvas {
         editor.zoom = f64::from(self.view.zoom);
         self.interact(ui, &response, rect, doc, editor);
 
-        if let Some(frame) = self.renderer.poll() {
-            let [w, h] = frame.size;
-            let image = ColorImage { size: frame.size, source_size: vec2(w as f32, h as f32), pixels: frame.pixels };
-            match &mut self.texture {
-                Some(texture) => texture.set(image, TEXTURE),
-                None => self.texture = Some(ui.ctx().load_texture("canvas", image, TEXTURE)),
+        for frame in self.renderer.poll() {
+            let size = frame.size;
+            match frame.update {
+                Update::Full(pixels) => {
+                    let image = ColorImage { size, source_size: vec2(size[0] as f32, size[1] as f32), pixels };
+                    match &mut self.texture {
+                        Some(texture) => texture.set(image, TEXTURE),
+                        None => self.texture = Some(ui.ctx().load_texture("canvas", image, TEXTURE)),
+                    }
+                }
+                Update::Partial { pos, size, pixels } => {
+                    if let Some(texture) = &mut self.texture
+                        && size[0] * size[1] > 0
+                    {
+                        let image = ColorImage { size, source_size: vec2(size[0] as f32, size[1] as f32), pixels };
+                        texture.set_partial(pos, image, TEXTURE);
+                    }
+                }
             }
             self.render_ms.push(frame.render_ms);
             self.shown = Some(frame.request);
@@ -127,7 +139,8 @@ impl Canvas {
         let scene = doc.snapshot();
         let scene_id = (generation << 32) | (doc.revision() & 0xffff_ffff);
         let margin = margin_for(canvas, ppp);
-        let want = Request { scene: scene.clone(), scene_id, view: self.view, canvas, margin, ppp };
+        let settled = !editor.is_dragging();
+        let want = Request { scene: scene.clone(), scene_id, view: self.view, canvas, margin, ppp, settled };
         if self.needs_frame(&want) && !self.submitted.as_ref().is_some_and(|s| s.same_as(&want)) {
             self.renderer.submit(want.clone());
             self.submitted = Some(want);
@@ -348,6 +361,7 @@ impl Canvas {
     fn needs_frame(&self, want: &Request) -> bool {
         let Some(shown) = &self.shown else { return true };
         if shown.scene_id != want.scene_id
+            || (want.settled && !shown.settled)
             || shown.ppp != want.ppp
             || shown.canvas != want.canvas
             || shown.margin != want.margin
