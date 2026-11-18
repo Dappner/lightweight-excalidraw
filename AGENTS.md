@@ -40,7 +40,7 @@ same file without losing anything Excalidraw or Obsidian wrote. Editing must fee
 excalidraw.com: port its interaction code (transformElements, binding, hit testing) rather than
 inventing behaviour. See docs/sprint2-handoff.md.
 
-Out of scope for now: style panel, copy/paste, grouping, alignment, flowchart shortcuts, libraries,
+Also the style panel and bottom bar (Brief F). Out of scope for now: copy/paste, grouping, alignment, flowchart shortcuts, libraries,
 collaboration.
 
 ## Conventions
