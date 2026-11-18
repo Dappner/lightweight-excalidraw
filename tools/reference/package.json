@@ -1,0 +1,20 @@
+{
+  "name": "reference-renderer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Renders fixtures with the real @excalidraw/excalidraw and compares them with exrender output",
+  "scripts": {
+    "reference": "node src/reference.mjs",
+    "compare": "node src/compare.mjs"
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
+    "esbuild": "0.28.2",
+    "pixelmatch": "7.0.0",
+    "playwright-core": "1.65.1",
+    "pngjs": "7.0.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  }
+}

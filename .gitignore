@@ -3,3 +3,4 @@
 .claude/
 /out
 node_modules/
+/tools/reference/build
