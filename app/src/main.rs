@@ -2,6 +2,7 @@ mod app;
 mod canvas;
 mod config;
 mod cursors;
+mod editor;
 #[cfg(target_os = "macos")]
 mod finder;
 mod icons;
@@ -9,9 +10,11 @@ mod icons;
 mod memory;
 #[cfg(target_os = "macos")]
 mod menu;
+mod overlay;
 mod picker;
 mod recents;
 mod render;
+mod text_editor;
 mod theme;
 mod tool;
 mod toolbar;

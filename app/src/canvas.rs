@@ -1,18 +1,22 @@
-//! The drawing area: pan and zoom input, and showing the renderer's frames as a texture.
+//! The drawing area: pan and zoom input, the editing tools' pointer and key input, and showing the
+//! renderer's frames as a texture with the editing overlay on top.
 //!
 //! The renderer draws the viewport plus a margin into a pixmap. While you pan inside that
 //! margin the same texture is just moved; zooming stretches it until a sharp frame arrives.
 //! Nothing repaints continuously: frames are drawn when the view or scene changes.
 
-use std::sync::Arc;
-
 use eframe::egui::{
-    Color32, ColorImage, Context, CursorIcon, Key, PointerButton, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2,
-    pos2, vec2,
+    Color32, ColorImage, Context, CursorIcon, Event, Key, Painter, PointerButton, Pos2, Rect, Sense, TextureHandle,
+    TextureOptions, Ui, Vec2, pos2, vec2,
 };
+use excalidraw_edit::{Document, Modifiers, Point};
 use excalidraw_render::Scene;
 
+use crate::editor::{Command, Cursor, Editor};
+use crate::overlay::{self, Mapper};
 use crate::render::{MAX_TEXTURE_PIXELS, Renderer, Request};
+use crate::text_editor;
+use crate::tool::Tool;
 use crate::view::{self, View};
 
 /// Points of the scene drawn beyond each edge of the canvas.
@@ -36,6 +40,12 @@ pub struct Canvas {
     /// The view is still the fitted one, so it refits when the canvas is resized (a window
     /// manager often resizes the window just after it opens). Any pan or zoom ends this.
     fit_follows_size: bool,
+    /// A pan in progress (space-drag, middle-drag or the hand tool): the button and last position.
+    pan: Option<(PointerButton, Pos2)>,
+    /// The primary button went down on the canvas and the editor has the gesture.
+    captured: bool,
+    /// Where the text editor is on screen, while one is open.
+    text_rect: Option<Rect>,
 }
 
 impl Canvas {
@@ -49,6 +59,9 @@ impl Canvas {
             size: Vec2::ZERO,
             pending_fit: true,
             fit_follows_size: false,
+            pan: None,
+            captured: false,
+            text_rect: None,
         }
     }
 
@@ -76,21 +89,25 @@ impl Canvas {
         self.submitted = None;
     }
 
-    /// Fills the rest of `ui` with the scene. `scene` is the scene and its id.
-    pub fn show(&mut self, ui: &mut Ui, scene: &Arc<Scene>, scene_id: u64) {
+    /// Fills the rest of `ui` with the document: the scene as rendered by the worker, the editing
+    /// overlay on top, and the text editor when one is open. `generation` tells documents apart.
+    /// Input goes to the pan/zoom handling and, for the pointer and keys, to `editor`.
+    pub fn show(&mut self, ui: &mut Ui, doc: &mut Document, editor: &mut Editor, generation: u64) {
         let rect = ui.available_rect_before_wrap();
-        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        let response = ui.allocate_rect(rect, Sense::CLICK | Sense::DRAG);
         let canvas = rect.size();
         let resized = canvas != self.size;
         self.size = canvas;
         let ppp = ui.ctx().pixels_per_point();
+        let scene = doc.snapshot();
 
         if self.pending_fit || (self.fit_follows_size && resized) {
-            self.view = fit_view(scene, canvas);
+            self.view = fit_view(&scene, canvas);
             self.pending_fit = false;
             self.fit_follows_size = true;
         }
-        self.interact(ui, &response, rect);
+        editor.zoom = f64::from(self.view.zoom);
+        self.interact(ui, &response, rect, doc, editor);
 
         if let Some(frame) = self.renderer.poll() {
             let [w, h] = frame.size;
@@ -102,6 +119,9 @@ impl Canvas {
             self.shown = Some(frame.request);
         }
 
+        // The document may have changed while handling input; draw what it is now.
+        let scene = doc.snapshot();
+        let scene_id = (generation << 32) | (doc.revision() & 0xffff_ffff);
         let margin = margin_for(canvas, ppp);
         let want = Request { scene: scene.clone(), scene_id, view: self.view, canvas, margin, ppp };
         if self.needs_frame(&want) && !self.submitted.as_ref().is_some_and(|s| s.same_as(&want)) {
@@ -110,7 +130,8 @@ impl Canvas {
         }
 
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, to_color32(scene.background()));
+        let background = to_color32(scene.background());
+        painter.rect_filled(rect, 0.0, background);
         if let (Some(texture), Some(shown)) = (&self.texture, &self.shown) {
             let [w, h] = shown.size_px();
             let mut min = view::texture_rect(&shown.view, &self.view, canvas, shown.margin).min + rect.min.to_vec2();
@@ -126,28 +147,132 @@ impl Canvas {
                 Color32::WHITE,
             );
         }
+
+        let mapper = Mapper { view: self.view, origin: rect.min.to_vec2() };
+        overlay::paint(&painter, &mapper, doc, editor, background);
+        if let Some(session) = &mut editor.text {
+            if let Some(out) = text_editor::show(ui.ctx(), &mapper, doc, session) {
+                self.text_rect = Some(out.rect);
+                if out.finish {
+                    editor.finish_text(doc);
+                    self.text_rect = None;
+                }
+            } else {
+                editor.finish_text(doc);
+                self.text_rect = None;
+            }
+        } else {
+            self.text_rect = None;
+        }
+        editor.sync_text(doc);
+
+        self.set_cursor(ui, &response, doc, editor, &painter);
     }
 
-    fn interact(&mut self, ui: &Ui, response: &eframe::egui::Response, rect: Rect) {
-        if !ui.ctx().wants_keyboard_input() {
-            // Arrow keys pan, a handy fallback without a trackpad; shift goes faster.
-            let (dx, dy, step) = ui.input(|i| {
-                let pressed = |key| f32::from(i.key_pressed(key));
-                let step = if i.modifiers.shift { ARROW_STEP * 4.0 } else { ARROW_STEP };
-                (
-                    pressed(Key::ArrowLeft) - pressed(Key::ArrowRight),
-                    pressed(Key::ArrowUp) - pressed(Key::ArrowDown),
-                    step,
-                )
-            });
-            if dx != 0.0 || dy != 0.0 {
-                self.view.pan_by(vec2(dx, dy) * step);
-                self.fit_follows_size = false;
+    /// The mouse cursor and the eraser's circle.
+    fn set_cursor(
+        &self,
+        ui: &Ui,
+        response: &eframe::egui::Response,
+        doc: &Document,
+        editor: &Editor,
+        painter: &Painter,
+    ) {
+        if !response.hovered() && !response.dragged() && self.pan.is_none() && !editor.is_dragging() {
+            return;
+        }
+        let space = ui.input(|i| i.key_down(Key::Space));
+        let ctrl = ui.input(|i| i.modifiers.command);
+        let icon = if self.pan.is_some() {
+            CursorIcon::Grabbing
+        } else if space && !editor.is_dragging() {
+            CursorIcon::Grab
+        } else {
+            match editor.cursor(doc, ctrl) {
+                Cursor::Icon(icon) => icon,
+                Cursor::Eraser => {
+                    if let Some(at) = ui.input(|i| i.pointer.hover_pos()) {
+                        overlay::eraser_cursor(painter, at, ui.ctx().style().visuals.dark_mode);
+                    }
+                    CursorIcon::None
+                }
+            }
+        };
+        ui.ctx().set_cursor_icon(icon);
+    }
+
+    fn interact(
+        &mut self,
+        ui: &Ui,
+        response: &eframe::egui::Response,
+        rect: Rect,
+        doc: &mut Document,
+        editor: &mut Editor,
+    ) {
+        let ctx = ui.ctx();
+        let keyboard_free = !ctx.wants_keyboard_input() && !editor.is_editing_text();
+        if keyboard_free {
+            self.keys(ui, doc, editor);
+        }
+        let (space, time) = ui.input(|i| (i.key_down(Key::Space), i.time));
+        let events = ui.input(|i| i.events.clone());
+        let canvas_layer = ui.layer_id();
+        let over_canvas =
+            |pos: Pos2| rect.contains(pos) && ctx.layer_id_at(pos).is_none_or(|layer| layer == canvas_layer);
+        let to_scene = |view: &View, pos: Pos2| {
+            let p = view.canvas_to_scene((pos - rect.min).to_pos2());
+            Point::new(f64::from(p.x), f64::from(p.y))
+        };
+        let edit_mods = |m: &eframe::egui::Modifiers| Modifiers { shift: m.shift, alt: m.alt, ctrl: m.command };
+        for event in events {
+            match event {
+                Event::PointerButton { pos, button, pressed: true, modifiers }
+                    if self.pan.is_none() && !self.captured && over_canvas(pos) =>
+                {
+                    let hand = editor.tool == Tool::Hand && !editor.is_editing_text();
+                    if button == PointerButton::Middle || (button == PointerButton::Primary && (space || hand)) {
+                        self.pan = Some((button, pos));
+                        self.fit_follows_size = false;
+                    } else if button == PointerButton::Primary {
+                        // Clicks inside the text editor are the editor's; the canvas never sees them.
+                        let p = to_scene(&self.view, pos);
+                        editor.zoom = f64::from(self.view.zoom);
+                        editor.pointer_down(doc, p, edit_mods(&modifiers), time);
+                        self.captured = true;
+                    }
+                }
+                Event::PointerMoved(pos) => {
+                    if let Some((button, last)) = self.pan {
+                        self.view.pan_by(pos - last);
+                        self.pan = Some((button, pos));
+                    } else if self.captured {
+                        let m = ui.input(|i| edit_mods(&i.modifiers));
+                        editor.pointer_drag(doc, to_scene(&self.view, pos), m, None);
+                    } else if over_canvas(pos) {
+                        editor.pointer_hover(doc, to_scene(&self.view, pos));
+                    } else {
+                        editor.pointer_left();
+                    }
+                }
+                Event::PointerButton { pos, button, pressed: false, modifiers } => {
+                    if self.pan.is_some_and(|(b, _)| b == button) {
+                        self.pan = None;
+                    } else if self.captured && button == PointerButton::Primary {
+                        editor.pointer_up(doc, to_scene(&self.view, pos), edit_mods(&modifiers), time);
+                        self.captured = false;
+                    }
+                }
+                Event::PointerGone => {
+                    if !self.captured {
+                        editor.pointer_left();
+                    }
+                }
+                _ => {}
             }
         }
-        let hovered = response.hovered() || response.dragged();
-        if hovered {
-            let (scroll, zoom, space) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.key_down(Key::Space)));
+
+        if response.hovered() || self.pan.is_some() {
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
             let anchor = response.hover_pos().map_or(self.size / 2.0, |p| p - rect.min).to_pos2();
             if zoom != 1.0 {
                 self.view.zoom_about(anchor, zoom);
@@ -157,22 +282,65 @@ impl Canvas {
                 self.view.pan_by(scroll);
                 self.fit_follows_size = false;
             }
-            // Dragging pans with any button: it is a viewer, and space-drag and middle-drag
-            // (the editor's conventions) work too.
-            let panning = response.dragged_by(PointerButton::Primary)
-                || response.dragged_by(PointerButton::Middle)
-                || (space && response.dragged());
-            if panning && response.drag_delta() != Vec2::ZERO {
-                self.view.pan_by(response.drag_delta());
-                self.fit_follows_size = false;
+        }
+    }
+
+    /// Keyboard shortcuts for the tools and editing commands (Excalidraw's `onKeyDown`).
+    fn keys(&mut self, ui: &Ui, doc: &mut Document, editor: &mut Editor) {
+        let presses: Vec<(Key, eframe::egui::Modifiers)> = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+                .collect()
+        });
+        for (key, m) in presses {
+            let plain = !m.command && !m.alt && !m.ctrl;
+            if m.command && !m.alt {
+                match key {
+                    Key::D => editor.command(doc, Command::Duplicate),
+                    Key::A => editor.command(doc, Command::SelectAll),
+                    Key::Z if m.shift => editor.command(doc, Command::Redo),
+                    Key::Z => editor.command(doc, Command::Undo),
+                    Key::Y => editor.command(doc, Command::Redo),
+                    Key::Enter => editor.command(doc, Command::Enter),
+                    _ => {}
+                }
+                continue;
             }
-            ui.ctx().set_cursor_icon(if response.dragged() {
-                CursorIcon::Grabbing
-            } else if space {
-                CursorIcon::Grab
-            } else {
-                CursorIcon::Default
-            });
+            if !plain {
+                continue;
+            }
+            match key {
+                Key::Escape => editor.command(doc, Command::Escape),
+                Key::Enter => editor.command(doc, Command::Enter),
+                Key::Delete | Key::Backspace => editor.command(doc, Command::Delete),
+                Key::Q => editor.command(doc, Command::ToggleLock),
+                Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => {
+                    let (dx, dy) = match key {
+                        Key::ArrowLeft => (-1.0, 0.0),
+                        Key::ArrowRight => (1.0, 0.0),
+                        Key::ArrowUp => (0.0, -1.0),
+                        _ => (0.0, 1.0),
+                    };
+                    if doc.selection().is_empty() {
+                        // Nothing selected: the arrow keys pan, a handy fallback without a trackpad.
+                        let step = if m.shift { ARROW_STEP * 4.0 } else { ARROW_STEP };
+                        self.view.pan_by(vec2(-dx as f32, -dy as f32) * step);
+                        self.fit_follows_size = false;
+                    } else {
+                        let step = if m.shift { 5.0 } else { 1.0 };
+                        editor.command(doc, Command::Nudge { dx: dx * step, dy: dy * step });
+                    }
+                }
+                key => {
+                    if let Some(tool) = Tool::from_key(key) {
+                        editor.command(doc, Command::SetTool(tool));
+                    }
+                }
+            }
         }
     }
 

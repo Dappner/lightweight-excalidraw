@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 excalidraw-render.workspace = true
+excalidraw-edit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tiny-skia.workspace = true

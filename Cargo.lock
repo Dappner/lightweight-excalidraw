@@ -1327,6 +1327,7 @@ dependencies = [
  "bytemuck",
  "eframe",
  "egui-wgpu",
+ "excalidraw-edit",
  "excalidraw-render",
  "notify",
  "objc2 0.6.5",

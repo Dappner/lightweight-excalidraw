@@ -162,7 +162,7 @@ fn button(
     number: Option<char>,
     tip: &str,
 ) -> bool {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(BUTTON), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(BUTTON), Sense::CLICK);
     let response = response.on_hover_text(tip);
     let radius = CornerRadius::same(RADIUS);
     if selected {

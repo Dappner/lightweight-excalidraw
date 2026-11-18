@@ -35,22 +35,6 @@ pub const TOOLS: [Tool; 10] = [
 ];
 
 impl Tool {
-    /// Excalidraw's tool name (`activeTool.type`).
-    pub fn name(self) -> &'static str {
-        match self {
-            Tool::Hand => "hand",
-            Tool::Selection => "selection",
-            Tool::Rectangle => "rectangle",
-            Tool::Diamond => "diamond",
-            Tool::Ellipse => "ellipse",
-            Tool::Arrow => "arrow",
-            Tool::Line => "line",
-            Tool::Freedraw => "freedraw",
-            Tool::Text => "text",
-            Tool::Eraser => "eraser",
-        }
-    }
-
     /// The small number in the corner of the button; the hand has none.
     pub fn number(self) -> Option<char> {
         Some(match self {
@@ -101,14 +85,6 @@ impl Tool {
     /// `fillable` in Excalidraw's `SHAPES`: the icon is drawn filled while the tool is selected.
     pub fn fillable(self) -> bool {
         matches!(self, Tool::Selection | Tool::Rectangle | Tool::Diamond | Tool::Ellipse | Tool::Arrow | Tool::Line)
-    }
-
-    /// Whether the tool creates an element (as opposed to selecting, panning or erasing).
-    pub fn creates(self) -> bool {
-        matches!(
-            self,
-            Tool::Rectangle | Tool::Diamond | Tool::Ellipse | Tool::Arrow | Tool::Line | Tool::Freedraw | Tool::Text
-        )
     }
 
     /// `findShapeByKey`: the tool a plain key press picks. `Q` (tool lock) isn't a tool.
