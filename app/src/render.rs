@@ -210,4 +210,67 @@ mod tests {
         }
         assert_eq!(newest, Some(99));
     }
+
+    /// Frame cost while dragging one element of `06-chord-editor`, as the app does it: move, take a
+    /// snapshot, draw the viewport. Run with
+    /// `cargo test --workspace --release -- --ignored --nocapture bench_drag`.
+    #[test]
+    #[ignore = "a benchmark: prints timings"]
+    fn bench_drag() {
+        use excalidraw_edit::{Document, Modifiers, Point};
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/06-chord-editor.excalidraw");
+        let mut doc = Document::load(&path).unwrap();
+        // The chord pad at (349, 166).
+        doc.set_selection(&["e648".to_string()]);
+        let g = doc.begin_move(Point::new(400.0, 200.0), 0.5).unwrap();
+        let scene = doc.snapshot();
+        let fit = {
+            let b = scene.bounds().unwrap();
+            View::fit(
+                eframe::egui::Rect::from_min_max(
+                    eframe::egui::pos2(b.min_x, b.min_y),
+                    eframe::egui::pos2(b.max_x, b.max_y),
+                ),
+                vec2(940.0, 500.0),
+            )
+        };
+        let first = std::time::Instant::now();
+        let _ = render_frame(Request {
+            scene: scene.clone(),
+            scene_id: 0,
+            view: fit,
+            canvas: vec2(940.0, 500.0),
+            margin: 96.0,
+            ppp: 2.0,
+        });
+        println!("first frame (cold caches): {:.2} ms", first.elapsed().as_secs_f64() * 1000.0);
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        for (margin, ppp) in [(96.0, 2.0), (0.0, 2.0), (96.0, 1.0), (0.0, 1.0)] {
+            let (mut edit, mut snap, mut draw) = (Vec::new(), Vec::new(), Vec::new());
+            for i in 1..=40_u32 {
+                let t = std::time::Instant::now();
+                doc.move_selection(
+                    &g,
+                    Point::new(400.0 + f64::from(i) * 5.0, 200.0 + f64::from(i) * 3.0),
+                    Modifiers::default(),
+                );
+                edit.push(t.elapsed().as_secs_f64() * 1000.0);
+                let t = std::time::Instant::now();
+                let scene = doc.snapshot();
+                snap.push(t.elapsed().as_secs_f64() * 1000.0);
+                let t = std::time::Instant::now();
+                let request =
+                    Request { scene, scene_id: u64::from(i), view: fit, canvas: vec2(940.0, 500.0), margin, ppp };
+                let _ = render_frame(request);
+                draw.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!(
+                "margin {margin:>4} ppp {ppp}: move {:.3} ms, snapshot {:.3} ms, render {:.2} ms (940x500 viewport, 168 elements)",
+                mean(&edit),
+                mean(&snap),
+                mean(&draw)
+            );
+        }
+    }
 }
