@@ -1,6 +1,6 @@
 # lightweight-excalidraw
 
-A small, fast, **read-only** native viewer for `.excalidraw` files, targeting macOS (it also builds
+A small, fast native viewer and editor for `.excalidraw` files, targeting macOS (it also builds
 and runs on Linux, where development happens). Sibling project and style reference:
 `~/Coding/Projects/lightweight-pdf-viewer` (eframe/egui, `scripts/bundle.sh`, config + recent files).
 
@@ -11,7 +11,9 @@ and runs on Linux, where development happens). Sibling project and style referen
   `render(scene, pixmap, transform)`, `render_to_pixmap`, `render_to_svg`. Extend it; don't break it
   without updating callers.
 - `crates/exrender`: CLI, `exrender in.excalidraw out.png|out.svg [--scale N]`.
-- `app` (`lightweight-excalidraw`): the viewer window.
+- `crates/edit` (`excalidraw-edit`, sprint 2): editable document (lossless round-trip), hit testing,
+  transforms, bindings, undo, save. Portable, no GUI.
+- `app` (`lightweight-excalidraw`): the viewer/editor window.
 - `tools/reference`: pnpm + Playwright script that renders fixtures with the real
   `@excalidraw/excalidraw` (`exportToSvg`) in headless Chromium, and the compare tool.
 - `tests/fixtures/*.excalidraw`: real drawings from the user. `tests/reference/`: generated
@@ -24,18 +26,22 @@ hand-drawn style: same Rough.js wobble (driven by each element's `seed`), same s
 fonts (Excalifont = fontFamily 5, etc.), same text placement, same rounded corners and dashes.
 Excalidraw's TypeScript source is the spec: copy its constants and algorithms rather than guessing.
 
-## Sprint 1 (current): rendering + a viewer that installs
+## Sprint 1 (done): rendering + a viewer that installs
 
-1. Reference pipeline + compare tool (tools/reference).
-2. Renderer: rectangle, ellipse, diamond, line, arrow, text, freedraw; solid/hachure/cross-hatch
-   fills; roundness; dashed/dotted; opacity; angle. The fixtures only need rectangle, ellipse, line,
-   text, solid fill, dashed, roundness, Excalifont, so those come first.
-3. Viewer: open a file (CLI arg, file dialog, drag-drop), pan/zoom, reload on change, start screen
-   listing recent files, export PNG/SVG. Prefs and recents in a dotfile config.
-4. `scripts/install.sh`: macOS builds `Lightweight Excalidraw.app` into ~/Applications; Linux installs
-   to ~/.local with a desktop entry.
+Reference pipeline and compare tool, a renderer that matches excalidraw.com closely (Rough.js port,
+text, arrows, freedraw, fills, frames), the viewer, and `scripts/install.sh`. See
+docs/sprint1-handoff.md.
 
-Out of scope: any editing.
+## Sprint 2 (current): editing
+
+Select and manipulate (hover cursors, selection box and handles, move, resize, rotate, delete,
+duplicate, undo/redo), the Excalidraw toolbar for creating shapes, text editing, and autosave to the
+same file without losing anything Excalidraw or Obsidian wrote. Editing must feel like
+excalidraw.com: port its interaction code (transformElements, binding, hit testing) rather than
+inventing behaviour. See docs/sprint2-handoff.md.
+
+Out of scope for now: style panel, copy/paste, grouping, alignment, flowchart shortcuts, libraries,
+collaboration.
 
 ## Conventions
 
