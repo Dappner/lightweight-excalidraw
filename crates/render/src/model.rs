@@ -1,17 +1,25 @@
 //! Serde model of the `.excalidraw` file format. Unknown fields are ignored; fields the
-//! renderer does not need yet are not modelled.
+//! renderer does not need are not modelled.
 
-use serde::Deserialize;
+use std::{collections::HashMap, sync::OnceLock};
 
-use crate::Bounds;
+use serde::{Deserialize, Deserializer};
 
-#[derive(Debug, Clone, Deserialize)]
+use crate::{Bounds, color::Rgba, display::DisplayList};
+
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scene {
     #[serde(default)]
     pub elements: Vec<Element>,
     #[serde(default)]
     pub app_state: AppState,
+    /// Embedded binary files (images), keyed by `fileId`.
+    #[serde(default)]
+    pub files: HashMap<String, BinaryFile>,
+    /// Geometry built from the elements, computed on first use. Not part of the file.
+    #[serde(skip)]
+    pub(crate) display: OnceLock<DisplayList>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -20,38 +28,159 @@ pub struct AppState {
     pub view_background_color: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryFile {
+    pub mime_type: Option<String>,
+    pub data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Roundness {
+    #[serde(rename = "type")]
+    pub kind: i32,
+    pub value: Option<f64>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Element {
     pub id: String,
     #[serde(rename = "type")]
     pub kind: String,
-    pub x: f32,
-    pub y: f32,
     #[serde(default)]
-    pub width: f32,
+    pub x: f64,
     #[serde(default)]
-    pub height: f32,
+    pub y: f64,
     #[serde(default)]
-    pub angle: f32,
+    pub width: f64,
+    #[serde(default)]
+    pub height: f64,
+    #[serde(default)]
+    pub angle: f64,
     #[serde(default = "default_stroke")]
     pub stroke_color: String,
+    #[serde(default = "default_background")]
+    pub background_color: String,
+    #[serde(default = "default_fill_style")]
+    pub fill_style: String,
+    #[serde(default = "default_stroke_width")]
+    pub stroke_width: f64,
+    #[serde(default = "default_stroke_style")]
+    pub stroke_style: String,
+    #[serde(default = "default_roughness")]
+    pub roughness: f64,
+    /// 0 to 100.
+    #[serde(default = "default_opacity")]
+    pub opacity: f64,
+    #[serde(default)]
+    pub seed: f64,
+    #[serde(default)]
+    pub roundness: Option<Roundness>,
     #[serde(default)]
     pub is_deleted: bool,
     /// Line/arrow/freedraw points, relative to (x, y).
     #[serde(default)]
-    pub points: Vec<[f32; 2]>,
+    pub points: Vec<[f64; 2]>,
+    #[serde(default)]
+    pub pressures: Vec<f64>,
+    #[serde(default)]
+    pub simulate_pressure: bool,
+    #[serde(default)]
+    pub start_arrowhead: Option<String>,
+    /// `None` means the key is missing (Excalidraw then draws a plain `"arrow"` head); `Some(None)`
+    /// is an explicit `null`.
+    #[serde(default, deserialize_with = "present_or_null")]
+    pub end_arrowhead: Option<Option<String>>,
+    #[serde(default)]
+    pub elbowed: bool,
+    #[serde(default)]
+    pub polygon: bool,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: f64,
+    #[serde(default = "default_font_family", deserialize_with = "lenient_font_family")]
+    pub font_family: i64,
+    #[serde(default = "default_text_align")]
+    pub text_align: String,
+    #[serde(default = "default_vertical_align")]
+    pub vertical_align: String,
+    #[serde(default)]
+    pub container_id: Option<String>,
+    #[serde(default)]
+    pub line_height: Option<f64>,
+    #[serde(default)]
+    pub file_id: Option<String>,
+    #[serde(default)]
+    pub frame_id: Option<String>,
+    #[serde(default)]
+    pub scale: Option<[f64; 2]>,
+    #[serde(default)]
+    pub crop: Option<Crop>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Crop {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub natural_width: f64,
+    pub natural_height: f64,
 }
 
 fn default_stroke() -> String {
     "#1e1e1e".into()
 }
+fn default_background() -> String {
+    "transparent".into()
+}
+fn default_fill_style() -> String {
+    "solid".into()
+}
+fn default_stroke_width() -> f64 {
+    2.0
+}
+fn default_stroke_style() -> String {
+    "solid".into()
+}
+fn default_roughness() -> f64 {
+    1.0
+}
+fn default_opacity() -> f64 {
+    100.0
+}
+fn default_font_size() -> f64 {
+    20.0
+}
+fn default_font_family() -> i64 {
+    5
+}
+fn default_text_align() -> String {
+    "left".into()
+}
+fn default_vertical_align() -> String {
+    "top".into()
+}
+
+fn present_or_null<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Ok(Some(Option::<String>::deserialize(d)?))
+}
+
+/// Excalidraw files store `fontFamily` as a number; be forgiving about anything else.
+fn lenient_font_family<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).unwrap_or(5))
+}
 
 impl Element {
-    /// Unrotated bounding box. Point-based elements use their points.
+    /// Unrotated bounding box of the element's own box (or points). For the box Excalidraw
+    /// uses for export, see [`Scene::bounds`].
     pub fn bounds(&self) -> Bounds {
         if !self.points.is_empty() {
-            let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
             for [px, py] in &self.points {
                 min_x = min_x.min(*px);
                 min_y = min_y.min(*py);
@@ -59,28 +188,26 @@ impl Element {
                 max_y = max_y.max(*py);
             }
             return Bounds {
-                min_x: self.x + min_x,
-                min_y: self.y + min_y,
-                max_x: self.x + max_x,
-                max_y: self.y + max_y,
+                min_x: (self.x + min_x) as f32,
+                min_y: (self.y + min_y) as f32,
+                max_x: (self.x + max_x) as f32,
+                max_y: (self.y + max_y) as f32,
             };
         }
-        Bounds { min_x: self.x, min_y: self.y, max_x: self.x + self.width, max_y: self.y + self.height }
+        Bounds {
+            min_x: self.x as f32,
+            min_y: self.y as f32,
+            max_x: (self.x + self.width) as f32,
+            max_y: (self.y + self.height) as f32,
+        }
+    }
+
+    pub fn opacity_fraction(&self) -> f32 {
+        (self.opacity / 100.0).clamp(0.0, 1.0) as f32
     }
 }
 
-/// Parse `#rgb`, `#rrggbb`, `#rrggbbaa` or `transparent`.
+/// Parse a CSS colour as found in Excalidraw files (see [`Rgba::parse`]).
 pub fn parse_color(s: &str) -> Option<tiny_skia::Color> {
-    if s == "transparent" {
-        return Some(tiny_skia::Color::TRANSPARENT);
-    }
-    let hex = s.strip_prefix('#')?;
-    let digit = |i: usize, n: usize| u8::from_str_radix(hex.get(i..i + n)?, 16).ok();
-    let (r, g, b, a) = match hex.len() {
-        3 => (digit(0, 1)? * 17, digit(1, 1)? * 17, digit(2, 1)? * 17, 255),
-        6 => (digit(0, 2)?, digit(2, 2)?, digit(4, 2)?, 255),
-        8 => (digit(0, 2)?, digit(2, 2)?, digit(4, 2)?, digit(6, 2)?),
-        _ => return None,
-    };
-    Some(tiny_skia::Color::from_rgba8(r, g, b, a))
+    Rgba::parse(s).map(Rgba::to_skia)
 }

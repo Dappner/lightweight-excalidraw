@@ -5,9 +5,11 @@
   "type": "module",
   "description": "Captures real Rough.js 4.6.4 operation sequences for the Rust port's unit tests",
   "scripts": {
-    "generate": "node generate.mjs ../../tests/data/rough_reference.json"
+    "generate": "node generate.mjs ../../tests/data/rough_reference.json",
+    "generate:obsidian": "node generate-obsidian.mjs"
   },
   "dependencies": {
+    "lz-string": "1.5.0",
     "roughjs": "4.6.4"
   }
 }

@@ -1,0 +1,453 @@
+//! Element to styled paths: a port of Excalidraw's `generateRoughOptions` and
+//! `_generateElementShape` (`packages/element/src/shape.ts`) plus the SVG scene's placement rules
+//! (`staticSvgScene.ts`).
+
+use tiny_skia::{FillRule, PathBuilder, Rect, Transform};
+
+use crate::{
+    Bounds,
+    color::Rgba,
+    display::{Item, StrokeStyle, StyledPath, transformed_bounds},
+    model::{Element, Scene},
+    rough::{Drawable, FillStyle, Generator, Op, Options, PathSeg, SetKind},
+    text,
+};
+
+pub struct ShapeContext<'a> {
+    /// Canvas background, used by the `*_outline` arrowheads.
+    pub background: Rgba,
+    pub scene: &'a Scene,
+}
+
+pub struct Built {
+    pub paths: Vec<StyledPath>,
+    pub knockout: Option<Rect>,
+    /// Element origin in scene space.
+    pub origin: (f64, f64),
+    pub angle: f64,
+    /// Rotation centre in element-local coordinates.
+    pub center: (f64, f64),
+    pub opacity: f32,
+    /// The element's bounds as `getElementBounds` reports them.
+    pub export_bounds: Bounds,
+}
+
+impl Built {
+    pub fn into_item(self) -> Option<Item> {
+        if self.paths.is_empty() {
+            return None;
+        }
+        // translate(x, y) * rotate(angle, cx, cy)
+        let (cx, cy) = (self.center.0 as f32, self.center.1 as f32);
+        let transform = Transform::from_translate(self.origin.0 as f32, self.origin.1 as f32)
+            .pre_concat(Transform::from_rotate_at(self.angle.to_degrees() as f32, cx, cy));
+        let mut union: Option<Rect> = None;
+        let mut margin = 0.0f32;
+        for p in &self.paths {
+            let b = p.path.bounds();
+            union = Some(match union {
+                None => b,
+                Some(u) => Rect::from_ltrb(
+                    u.left().min(b.left()),
+                    u.top().min(b.top()),
+                    u.right().max(b.right()),
+                    u.bottom().max(b.bottom()),
+                )
+                .unwrap_or(u),
+            });
+            if let Some(s) = &p.stroke {
+                margin = margin.max(s.width);
+            }
+        }
+        let bounds = transformed_bounds(union?, transform, margin + 2.0);
+        Some(Item { transform, opacity: self.opacity, paths: self.paths, knockout: self.knockout, bounds })
+    }
+}
+
+const ROUNDNESS_LEGACY: i32 = 1;
+const ROUNDNESS_PROPORTIONAL: i32 = 2;
+const ROUNDNESS_ADAPTIVE: i32 = 3;
+const DEFAULT_PROPORTIONAL_RADIUS: f64 = 0.25;
+const DEFAULT_ADAPTIVE_RADIUS: f64 = 32.0;
+const LINE_CONFIRM_THRESHOLD: f64 = 8.0;
+
+/// `getCornerRadius`.
+pub fn corner_radius(x: f64, el: &Element) -> f64 {
+    match el.roundness {
+        Some(r) if r.kind == ROUNDNESS_PROPORTIONAL || r.kind == ROUNDNESS_LEGACY => x * DEFAULT_PROPORTIONAL_RADIUS,
+        Some(r) if r.kind == ROUNDNESS_ADAPTIVE => {
+            let fixed = r.value.unwrap_or(DEFAULT_ADAPTIVE_RADIUS);
+            let cutoff = fixed / DEFAULT_PROPORTIONAL_RADIUS;
+            if x <= cutoff { x * DEFAULT_PROPORTIONAL_RADIUS } else { fixed }
+        }
+        _ => 0.0,
+    }
+}
+
+/// `canChangeRoundness`.
+fn can_change_roundness(kind: &str) -> bool {
+    matches!(kind, "rectangle" | "iframe" | "embeddable" | "line" | "diamond" | "image")
+}
+
+pub(crate) fn is_linear(kind: &str) -> bool {
+    matches!(kind, "line" | "arrow")
+}
+
+/// `isTransparent`.
+fn is_transparent(color: &str) -> bool {
+    Rgba::parse(color).is_none_or(Rgba::is_transparent)
+}
+
+/// `isPathALoop`.
+pub fn is_path_a_loop(points: &[[f64; 2]]) -> bool {
+    if points.len() >= 3 {
+        let (first, last) = (points[0], points[points.len() - 1]);
+        let d = (first[0] - last[0]).hypot(first[1] - last[1]);
+        return d <= LINE_CONFIRM_THRESHOLD;
+    }
+    false
+}
+
+/// `adjustRoughness`.
+fn adjust_roughness(el: &Element) -> f64 {
+    let roughness = el.roughness;
+    let max_size = el.width.max(el.height);
+    let min_size = el.width.min(el.height);
+    if (min_size >= 20.0 && max_size >= 50.0)
+        || (min_size >= 15.0 && el.roundness.is_some() && can_change_roundness(&el.kind))
+        || (is_linear(&el.kind) && max_size >= 50.0)
+    {
+        return roughness;
+    }
+    (roughness / if max_size < 10.0 { 3.0 } else { 2.0 }).min(2.5)
+}
+
+fn fill_style_of(el: &Element) -> FillStyle {
+    match el.fill_style.as_str() {
+        "solid" => FillStyle::Solid,
+        "zigzag" => FillStyle::Zigzag,
+        "cross-hatch" => FillStyle::CrossHatch,
+        _ => FillStyle::Hachure,
+    }
+}
+
+/// `generateRoughOptions`. Colours are returned separately: `(options, stroke, fill)`.
+pub fn generate_rough_options(el: &Element, continuous_path: bool) -> (Options, Rgba, Option<Rgba>) {
+    let sw = el.stroke_width;
+    let solid = el.stroke_style == "solid";
+    let mut o = Options::default();
+    o.seed = el.seed;
+    o.stroke_line_dash = match el.stroke_style.as_str() {
+        "dashed" => Some(vec![8.0, 8.0 + sw]),
+        "dotted" => Some(vec![1.5, 6.0 + sw]),
+        _ => None,
+    };
+    // For non-solid strokes, multi-stroke is disabled because it makes dashes overlay each other, and
+    // the width is increased a bit to look like solid strokes.
+    o.disable_multi_stroke = !solid;
+    o.stroke_width = if solid { sw } else { sw + 0.5 };
+    // Explicit fillWeight and hachureGap, otherwise Rough.js derives them from the (changed) strokeWidth.
+    o.fill_weight = sw / 2.0;
+    o.hachure_gap = sw * 4.0;
+    o.roughness = adjust_roughness(el);
+    o.preserve_vertices = continuous_path || el.roughness < 2.0;
+    let stroke = Rgba::parse(&el.stroke_color).unwrap_or(Rgba::BLACK);
+    let mut fill = None;
+    match el.kind.as_str() {
+        "rectangle" | "iframe" | "embeddable" | "diamond" | "ellipse" => {
+            o.fill_style = fill_style_of(el);
+            if !is_transparent(&el.background_color) {
+                fill = Rgba::parse(&el.background_color);
+            }
+            if el.kind == "ellipse" {
+                o.curve_fitting = 1.0;
+            }
+        }
+        "line" | "freedraw" => {
+            if is_path_a_loop(&el.points) {
+                o.fill_style = fill_style_of(el);
+                if el.background_color != "transparent" {
+                    fill = Rgba::parse(&el.background_color);
+                }
+            }
+        }
+        _ => {}
+    }
+    o.has_fill = fill.is_some();
+    (o, stroke, fill)
+}
+
+/// Convert a Rough.js drawable to styled paths, following `RoughSVG.draw` / `RoughCanvas.draw`.
+pub fn drawable_paths(d: &Drawable, stroke: Rgba, fill: Option<Rgba>) -> Vec<StyledPath> {
+    let o = &d.options;
+    let mut out = Vec::new();
+    for set in &d.sets {
+        let Some(path) = ops_to_path(&set.ops) else { continue };
+        match set.kind {
+            SetKind::Path => out.push(StyledPath {
+                path,
+                fill: None,
+                stroke: Some(StrokeStyle {
+                    color: stroke,
+                    width: o.stroke_width as f32,
+                    dash: o.stroke_line_dash.as_ref().map(|d| d.iter().map(|v| *v as f32).collect()),
+                }),
+            }),
+            SetKind::FillPath => {
+                let Some(fill) = fill else { continue };
+                let rule = if d.fill_rule_even_odd() { FillRule::EvenOdd } else { FillRule::Winding };
+                out.push(StyledPath { path, fill: Some((fill, rule)), stroke: None });
+            }
+            SetKind::FillSketch => {
+                let Some(fill) = fill else { continue };
+                out.push(StyledPath {
+                    path,
+                    fill: None,
+                    stroke: Some(StrokeStyle { color: fill, width: o.effective_fill_weight() as f32, dash: None }),
+                });
+            }
+        }
+    }
+    out
+}
+
+pub fn ops_to_path(ops: &[Op]) -> Option<tiny_skia::Path> {
+    let mut pb = PathBuilder::new();
+    for op in ops {
+        match *op {
+            Op::Move(x, y) => pb.move_to(x as f32, y as f32),
+            Op::LineTo(x, y) => pb.line_to(x as f32, y as f32),
+            Op::BCurveTo(a, b, c, d, e, f) => pb.cubic_to(a as f32, b as f32, c as f32, d as f32, e as f32, f as f32),
+        }
+    }
+    pb.finish()
+}
+
+fn rounded_rect_segments(w: f64, h: f64, r: f64) -> Vec<PathSeg> {
+    vec![
+        PathSeg::M(r, 0.0),
+        PathSeg::L(w - r, 0.0),
+        PathSeg::Q(w, 0.0, w, r),
+        PathSeg::L(w, h - r),
+        PathSeg::Q(w, h, w - r, h),
+        PathSeg::L(r, h),
+        PathSeg::Q(0.0, h, 0.0, h - r),
+        PathSeg::L(0.0, r),
+        PathSeg::Q(0.0, 0.0, r, 0.0),
+    ]
+}
+
+/// `getDiamondPoints`: top, right, bottom, left as `(x, y)`.
+fn diamond_points(el: &Element) -> [(f64, f64); 4] {
+    let top_x = (el.width / 2.0).floor() + 1.0;
+    let right_y = (el.height / 2.0).floor() + 1.0;
+    [(top_x, 0.0), (el.width, right_y), (top_x, el.height), (0.0, right_y)]
+}
+
+fn rounded_diamond_segments(el: &Element) -> Vec<PathSeg> {
+    let [(top_x, top_y), (right_x, right_y), (bottom_x, bottom_y), (left_x, left_y)] = diamond_points(el);
+    let vr = corner_radius((top_x - left_x).abs(), el);
+    let hr = corner_radius((right_y - top_y).abs(), el);
+    vec![
+        PathSeg::M(top_x + vr, top_y + hr),
+        PathSeg::L(right_x - vr, right_y - hr),
+        PathSeg::C(right_x, right_y, right_x, right_y, right_x - vr, right_y + hr),
+        PathSeg::L(bottom_x + vr, bottom_y - hr),
+        PathSeg::C(bottom_x, bottom_y, bottom_x, bottom_y, bottom_x - vr, bottom_y - hr),
+        PathSeg::L(left_x + vr, left_y + hr),
+        PathSeg::C(left_x, left_y, left_x, left_y, left_x + vr, left_y - hr),
+        PathSeg::L(top_x - vr, top_y + hr),
+        PathSeg::C(top_x, top_y, top_x, top_y, top_x + vr, top_y + hr),
+    ]
+}
+
+/// `getMinMaxXYFromCurvePathOps` for the first stroked set of `d`, transforming points first.
+pub fn curve_ops_bounds(d: &Drawable, transform: impl Fn(f64, f64) -> (f64, f64)) -> Option<[f64; 4]> {
+    let set = d.sets.iter().find(|s| s.kind == SetKind::Path).or_else(|| d.sets.first())?;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) =
+        (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut current = (0.0, 0.0);
+    for op in &set.ops {
+        match *op {
+            Op::Move(x, y) => current = (x, y),
+            Op::BCurveTo(a, b, c, dd, e, f) => {
+                let p1 = transform(a, b);
+                let p2 = transform(c, dd);
+                let p3 = transform(e, f);
+                let p0 = transform(current.0, current.1);
+                current = (e, f);
+                let [x0, y0, x1, y1] = cubic_bezier_bounds(p0, p1, p2, p3);
+                min_x = min_x.min(x0);
+                min_y = min_y.min(y0);
+                max_x = max_x.max(x1);
+                max_y = max_y.max(y1);
+            }
+            Op::LineTo(..) => {}
+        }
+    }
+    Some([min_x, min_y, max_x, max_y])
+}
+
+fn bezier_value(t: f64, p0: f64, p1: f64, p2: f64, p3: f64) -> f64 {
+    let m = 1.0 - t;
+    m.powi(3) * p0 + 3.0 * m.powi(2) * t * p1 + 3.0 * m * t * t * p2 + t.powi(3) * p3
+}
+
+/// `solveQuadratic`: the (up to two) in-range extremum values of one coordinate.
+fn bezier_extrema(p0: f64, p1: f64, p2: f64, p3: f64) -> Vec<f64> {
+    let i = p1 - p0;
+    let j = p2 - p1;
+    let k = p3 - p2;
+    let a = 3.0 * i - 6.0 * j + 3.0 * k;
+    let b = 6.0 * j - 6.0 * i;
+    let c = 3.0 * i;
+    let sqrt_part = b * b - 4.0 * a * c;
+    if sqrt_part < 0.0 {
+        return Vec::new();
+    }
+    let (t1, t2) = if a == 0.0 {
+        let t = -c / b;
+        (t, t)
+    } else {
+        ((-b + sqrt_part.sqrt()) / (2.0 * a), (-b - sqrt_part.sqrt()) / (2.0 * a))
+    };
+    let mut out = Vec::new();
+    for t in [t1, t2] {
+        if (0.0..=1.0).contains(&t) {
+            out.push(bezier_value(t, p0, p1, p2, p3));
+        }
+    }
+    out
+}
+
+fn cubic_bezier_bounds(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64)) -> [f64; 4] {
+    let mut min_x = p0.0.min(p3.0);
+    let mut max_x = p0.0.max(p3.0);
+    for x in bezier_extrema(p0.0, p1.0, p2.0, p3.0) {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+    }
+    let mut min_y = p0.1.min(p3.1);
+    let mut max_y = p0.1.max(p3.1);
+    for y in bezier_extrema(p0.1, p1.1, p2.1, p3.1) {
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    [min_x, min_y, max_x, max_y]
+}
+
+pub(crate) fn rotate_point(p: (f64, f64), c: (f64, f64), angle: f64) -> (f64, f64) {
+    let (s, co) = angle.sin_cos();
+    ((p.0 - c.0) * co - (p.1 - c.1) * s + c.0, (p.0 - c.0) * s + (p.1 - c.1) * co + c.1)
+}
+
+pub(crate) fn bounds_of(points: &[(f64, f64)]) -> [f64; 4] {
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for p in points {
+        b[0] = b[0].min(p.0);
+        b[1] = b[1].min(p.1);
+        b[2] = b[2].max(p.0);
+        b[3] = b[3].max(p.1);
+    }
+    b
+}
+
+pub(crate) fn to_bounds(b: [f64; 4]) -> Bounds {
+    Bounds { min_x: b[0] as f32, min_y: b[1] as f32, max_x: b[2] as f32, max_y: b[3] as f32 }
+}
+
+/// Build the geometry for one element, or `None` if it draws nothing.
+pub fn build_element(el: &Element, ctx: &ShapeContext) -> Option<Built> {
+    let opacity = el.opacity_fraction();
+    let (w, h) = (el.width, el.height);
+    let origin = (el.x, el.y);
+    let generator = Generator::new();
+
+    // The box-like default bounds (`getElementBounds` for rectangles, text, images).
+    let box_bounds = || {
+        let c = (el.x + w / 2.0, el.y + h / 2.0);
+        let pts = [(el.x, el.y), (el.x, el.y + h), (el.x + w, el.y + h), (el.x + w, el.y)]
+            .map(|p| rotate_point(p, c, el.angle));
+        to_bounds(bounds_of(&pts))
+    };
+
+    match el.kind.as_str() {
+        "rectangle" | "iframe" | "embeddable" => {
+            let drawable = if el.roundness.is_some() {
+                let r = corner_radius(w.min(h), el);
+                let (o, _, _) = generate_rough_options(el, true);
+                generator.path(&rounded_rect_segments(w, h, r), &o)
+            } else {
+                let (o, _, _) = generate_rough_options(el, false);
+                generator.rectangle(0.0, 0.0, w, h, &o)
+            };
+            let (_, stroke, fill) = generate_rough_options(el, false);
+            Some(Built {
+                paths: drawable_paths(&drawable, stroke, fill),
+                knockout: None,
+                origin,
+                angle: el.angle,
+                center: (w / 2.0, h / 2.0),
+                opacity,
+                export_bounds: box_bounds(),
+            })
+        }
+        "diamond" => {
+            let (_, stroke, fill) = generate_rough_options(el, false);
+            let drawable = if el.roundness.is_some() {
+                let (o, _, _) = generate_rough_options(el, true);
+                generator.path(&rounded_diamond_segments(el), &o)
+            } else {
+                let (o, _, _) = generate_rough_options(el, false);
+                let pts = diamond_points(el).map(|(x, y)| [x, y]);
+                generator.polygon(&pts, &o)
+            };
+            let c = (el.x + w / 2.0, el.y + h / 2.0);
+            let pts =
+                [(c.0, el.y), (c.0, el.y + h), (el.x, c.1), (el.x + w, c.1)].map(|p| rotate_point(p, c, el.angle));
+            Some(Built {
+                paths: drawable_paths(&drawable, stroke, fill),
+                knockout: None,
+                origin,
+                angle: el.angle,
+                center: (w / 2.0, h / 2.0),
+                opacity,
+                export_bounds: to_bounds(bounds_of(&pts)),
+            })
+        }
+        "ellipse" => {
+            let (o, stroke, fill) = generate_rough_options(el, false);
+            let drawable = generator.ellipse(w / 2.0, h / 2.0, w, h, &o);
+            let c = (el.x + w / 2.0, el.y + h / 2.0);
+            let (hw, hh) = (w / 2.0, h / 2.0);
+            let (cos, sin) = (el.angle.cos(), el.angle.sin());
+            let ww = (hw * cos).hypot(hh * sin);
+            let hh2 = (hh * cos).hypot(hw * sin);
+            Some(Built {
+                paths: drawable_paths(&drawable, stroke, fill),
+                knockout: None,
+                origin,
+                angle: el.angle,
+                center: (w / 2.0, h / 2.0),
+                opacity,
+                export_bounds: to_bounds([c.0 - ww, c.1 - hh2, c.0 + ww, c.1 + hh2]),
+            })
+        }
+        "line" | "arrow" => crate::linear::build_linear(el, ctx),
+        "text" => {
+            let paths = text::text_paths(el);
+            Some(Built {
+                paths,
+                knockout: None,
+                origin,
+                angle: el.angle,
+                center: (w / 2.0, h / 2.0),
+                opacity,
+                export_bounds: box_bounds(),
+            })
+        }
+        "freedraw" => crate::freedraw::build_freedraw(el),
+        "image" => crate::image::build_image(el, ctx),
+        _ => None,
+    }
+}
