@@ -17,6 +17,8 @@ use crate::config::{Config, WindowFrame};
 use crate::picker::{self, Picker};
 use crate::recents::Recents;
 use crate::theme::{self, Palette};
+use crate::tool::{self, Tool};
+use crate::toolbar::{self, Toolbar};
 use crate::view::ZOOM_STEP;
 
 pub const APP_NAME: &str = "Lightweight Excalidraw";
@@ -168,6 +170,9 @@ pub struct App {
     watcher: Option<RecommendedWatcher>,
     title: String,
     window_dirty_since: Option<Instant>,
+    toolbar: Toolbar,
+    tool: Tool,
+    tool_lock: bool,
 }
 
 impl App {
@@ -192,6 +197,9 @@ impl App {
             watcher: None,
             title: APP_NAME.to_string(),
             window_dirty_since: None,
+            toolbar: Toolbar::default(),
+            tool: Tool::default(),
+            tool_lock: false,
         };
         if let Some(path) = files.into_iter().next() {
             app.open(&path, true);
@@ -539,6 +547,17 @@ impl eframe::App for App {
             None => {}
         }
 
+        if self.doc.is_some() {
+            let colors = toolbar::Colors::new(ctx.style().visuals.dark_mode);
+            let hint = tool::hint(&tool::HintContext { tool: self.tool, ..Default::default() });
+            let out = self.toolbar.show(ctx, &colors, self.tool, self.tool_lock, hint.as_deref());
+            if let Some(tool) = out.picked {
+                self.tool = tool;
+            }
+            if out.toggle_lock {
+                self.tool_lock = !self.tool_lock;
+            }
+        }
         self.show_notice(ctx, &palette);
         self.show_drop_hint(ctx, &palette);
         self.update_title(ctx);

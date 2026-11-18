@@ -1,8 +1,10 @@
 mod app;
 mod canvas;
 mod config;
+mod cursors;
 #[cfg(target_os = "macos")]
 mod finder;
+mod icons;
 #[cfg(target_os = "macos")]
 mod memory;
 #[cfg(target_os = "macos")]
@@ -11,6 +13,8 @@ mod picker;
 mod recents;
 mod render;
 mod theme;
+mod tool;
+mod toolbar;
 mod view;
 
 use std::path::PathBuf;
