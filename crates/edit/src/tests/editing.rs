@@ -597,3 +597,107 @@ fn measure_and_wrap_match_excalidraws_rules() {
     // existing newlines are kept
     assert_eq!(crate::text_edit::wrap_text("a\n\nb", 5, 20.0, 1000.0), "a\n\nb");
 }
+
+// ------------------------------------------------------------------ frames, eraser, labels
+
+#[test]
+fn moving_a_frame_moves_its_children() {
+    let frame =
+        rect_json("f", 0.0, 0.0, 300.0, 200.0, "").replace(r#""type":"rectangle""#, r#""type":"frame","name":"F""#);
+    let child = rect_json("c", 20.0, 30.0, 50.0, 40.0, r#","frameId":"f""#);
+    let other = rect_json("o", 500.0, 0.0, 10.0, 10.0, "");
+    let mut d = doc(&[frame, child, other]);
+    d.set_selection(&["f".into()]);
+    d.nudge(15.0, 25.0);
+    assert_geometry(&d, "f", (15.0, 25.0, 300.0, 200.0, 0.0));
+    assert_geometry(&d, "c", (35.0, 55.0, 50.0, 40.0, 0.0));
+    assert_geometry(&d, "o", (500.0, 0.0, 10.0, 10.0, 0.0));
+    d.undo();
+    assert_geometry(&d, "c", (20.0, 30.0, 50.0, 40.0, 0.0));
+}
+
+#[test]
+fn the_eraser_finds_everything_along_its_path() {
+    let d = doc(&[
+        rect_json("a", 0.0, 0.0, 100.0, 100.0, ""),
+        rect_json("b", 300.0, 0.0, 100.0, 100.0, ""),
+        rect_json("far", 0.0, 500.0, 50.0, 50.0, ""),
+    ]);
+    // From the left edge of a to the right edge of b along y = 50: touches both outlines.
+    let hit = d.elements_hit_by_segment(p(-5.0, 50.0), p(405.0, 50.0), 1.0);
+    assert_eq!(hit, ["a", "b"]);
+    assert!(d.elements_hit_by_segment(p(150.0, 300.0), p(160.0, 310.0), 1.0).is_empty());
+    let mut d = d;
+    assert!(d.delete(&hit));
+    assert!(
+        d.element("a").unwrap().is_deleted
+            && d.element("b").unwrap().is_deleted
+            && !d.element("far").unwrap().is_deleted
+    );
+    d.undo();
+    assert!(!d.element("a").unwrap().is_deleted);
+}
+
+#[test]
+fn labels_on_arrows_follow_the_arrow() {
+    let mut d = Document::new();
+    let g = d.begin_create(ShapeTool::Arrow, p(0.0, 0.0), 1.0, NO);
+    d.update_create(&g, p(300.0, 0.0), None, 1.0, NO);
+    let arrow = d.finish_create(g, 1.0, NO).unwrap();
+    let edit = d.begin_text_edit(TextTarget::InContainer(arrow.clone())).unwrap();
+    d.update_text_edit(&edit, "label");
+    let text_id = edit.id().to_string();
+    assert_eq!(d.finish_text_edit(edit, "label"), Some(arrow.clone()));
+    // The label sits at the middle of the arrow (the editor layout reports where).
+    let label_centre = |d: &mut Document| {
+        let e = d.begin_text_edit(TextTarget::Existing(text_id.clone())).unwrap();
+        let l = d.text_editor_layout(&e).unwrap();
+        d.finish_text_edit(e, "label");
+        (l.x + l.width / 2.0, l.y + l.height / 2.0)
+    };
+    let (cx, cy) = label_centre(&mut d);
+    assert!(close(cx, 150.0) && close(cy, 0.0), "label centre {cx},{cy}");
+    // Drag the arrow's end point: the label stays at the middle.
+    d.set_selection(std::slice::from_ref(&arrow));
+    let g = d.begin_point_drag(&arrow, 1, p(300.0, 0.0)).unwrap();
+    d.drag_point(&g, p(300.0, 200.0), 1.0, NO);
+    d.finish_point_drag(g, 1.0, NO);
+    let (cx, cy) = label_centre(&mut d);
+    assert!(close(cx, 150.0) && close(cy, 100.0), "label centre {cx},{cy}");
+}
+
+#[test]
+fn ids_in_obsidian_files_are_block_reference_safe() {
+    let text = "---\nexcalidraw-plugin: parsed\n---\n\n## Text Elements\n\n%%\n## Drawing\n```json\n{\"type\":\"excalidraw\",\"version\":2,\"elements\":[],\"appState\":{},\"files\":{}}\n```\n%%\n";
+    let mut d = Document::load_str(text).unwrap();
+    let g = d.begin_create(ShapeTool::Rectangle, p(0.0, 0.0), 1.0, NO);
+    d.update_create(&g, p(10.0, 10.0), None, 1.0, NO);
+    let id = d.finish_create(g, 1.0, NO).unwrap();
+    assert_eq!(id.len(), 8);
+    assert!(id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+    let edit = d.begin_text_edit(TextTarget::New { at: p(50.0, 50.0) }).unwrap();
+    let tid = edit.id().to_string();
+    d.finish_text_edit(edit, "Note");
+    let saved = String::from_utf8(d.to_bytes().unwrap()).unwrap();
+    assert!(saved.contains(&format!("## Text Elements\nNote ^{tid}\n\n")), "{saved}");
+}
+
+#[test]
+fn the_erase_preview_fades_without_dirtying_the_document() {
+    let mut d = doc(&[rect_json("a", 0.0, 0.0, 100.0, 100.0, "")]);
+    let revision = d.revision();
+    d.set_erase_preview(&["a".to_string()]);
+    assert!(d.revision() > revision, "the scene must be redrawn");
+    assert!(!d.is_dirty(), "a preview is not a change to the file");
+    let render = |d: &Document| {
+        let mut pm = excalidraw_render::tiny_skia::Pixmap::new(120, 120).unwrap();
+        pm.fill(excalidraw_render::tiny_skia::Color::WHITE);
+        excalidraw_render::render(&d.snapshot(), &mut pm.as_mut(), excalidraw_render::tiny_skia::Transform::identity());
+        pm.pixel(0, 50).unwrap().red()
+    };
+    let faded = render(&d);
+    d.set_erase_preview(&[]);
+    let solid = render(&d);
+    assert!(faded > solid, "faded stroke is lighter: {faded} vs {solid}");
+    assert!(d.raw_element("a").unwrap().get("faded").is_none());
+}

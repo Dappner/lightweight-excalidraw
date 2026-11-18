@@ -34,7 +34,11 @@ pub struct Scene {
     /// Elements that are not drawn right now (a text element while its editor is open). Not part
     /// of the file.
     #[serde(skip)]
-    pub hidden: std::collections::HashSet<String>,
+    pub hidden: Arc<std::collections::HashSet<String>>,
+    /// Elements drawn faded because they are about to be erased (Excalidraw's eraser tool). Not
+    /// part of the file.
+    #[serde(skip)]
+    pub faded: Arc<std::collections::HashSet<String>>,
 }
 
 impl Clone for Scene {
@@ -48,6 +52,7 @@ impl Clone for Scene {
             display: OnceLock::new(),
             cache: self.cache.clone(),
             hidden: self.hidden.clone(),
+            faded: self.faded.clone(),
         }
     }
 }

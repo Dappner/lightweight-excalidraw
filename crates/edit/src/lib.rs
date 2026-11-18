@@ -24,7 +24,7 @@
 //! | Drag gestures on existing elements | [`gesture`] | `begin_move` / `move_selection` / `finish_move`, `begin_resize` / `resize` / `finish_resize`, `begin_rotate` / `rotate` / `finish_rotate`, `begin_point_drag` / `drag_point` / `finish_point_drag` |
 //! | Creating shapes | [`create`] | `begin_create` / `update_create` / `finish_create` |
 //! | Text | [`text_edit`] | `begin_text_edit`, `update_text_edit`, `finish_text_edit`, `measure_text`, `text_editor_layout` |
-//! | One-shot edits | [`ops`] | `delete_selection`, `delete`, `duplicate_selection`, `nudge` |
+//! | One-shot edits | [`ops`] | `delete_selection`, `delete`, `duplicate_selection`, `duplicate`, `nudge`, `set_erase_preview` |
 //! | Undo | [`history`] | `commit`, `cancel_gesture`, `undo`, `redo` |
 //!
 //! # Gestures and undo
@@ -40,7 +40,8 @@
 //!
 //! Call [`Document::snapshot`] after every change (compare [`Document::revision`]) and hand the
 //! `Arc<Scene>` to the renderer. The renderer caches the geometry of each element by id and
-//! `version`, so a drag only rebuilds the elements it touched. Deleted elements stay in the
+//! `version`, so a drag only rebuilds the elements it touched, and
+//! `excalidraw_render::Renderer` redraws only the pixels of the elements that changed. Deleted elements stay in the
 //! document (and in the file) with `isDeleted: true`; the renderer skips them.
 //!
 //! # Fidelity
@@ -51,6 +52,7 @@
 mod bind;
 mod bounds;
 pub mod create;
+mod curves;
 pub mod document;
 mod elements;
 mod findex;

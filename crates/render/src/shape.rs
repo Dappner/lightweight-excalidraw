@@ -69,6 +69,8 @@ impl Built {
             knockout: self.knockout,
             clip: None,
             bounds,
+            id: "".into(),
+            key: 0,
         })
     }
 }

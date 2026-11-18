@@ -15,6 +15,7 @@ mod linear;
 pub mod model;
 mod obsidian;
 mod raster;
+mod renderer;
 pub mod rough;
 mod shape;
 mod svg;
@@ -22,7 +23,8 @@ pub mod text;
 
 pub use linear::{LinearGeometry, linear_geometry};
 pub use model::{Element, Scene};
-pub use shape::linear_label_position;
+pub use renderer::{RenderKind, Renderer};
+pub use shape::{corner_radius, linear_label_position};
 pub use tiny_skia;
 
 use std::path::Path;
@@ -117,7 +119,7 @@ impl Default for ExportOptions {
 }
 
 impl Scene {
-    fn display(&self) -> &display::DisplayList {
+    pub(crate) fn display(&self) -> &display::DisplayList {
         self.display.get_or_init(|| display::DisplayList::build(self))
     }
 

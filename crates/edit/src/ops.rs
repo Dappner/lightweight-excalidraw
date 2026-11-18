@@ -5,7 +5,7 @@
 //! (`fixBindingsAfterDeletion`, `fixBindingsAfterDuplication`) and the arrow-key handling in
 //! `App.tsx`.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{Binding, BoundElement, Document, Modifiers, Point, bounds::is_linear, random::random_integer};
 
@@ -175,10 +175,9 @@ impl Document {
         }
         self.fix_bindings_after_duplication(&ordered, &old_to_new);
         // Select the copies (bound text stands behind its container).
-        let sel: Vec<String> = ordered
+        let sel: Vec<String> = ids
             .iter()
             .filter(|id| self.element(id).is_some_and(|e| e.container_id.is_none()))
-            .filter(|id| ids.contains(id) || self.element(id).is_some_and(|e| e.frame_id.is_none()))
             .filter_map(|id| old_to_new.get(id).cloned())
             .filter(|id| created.contains(id))
             .collect();
@@ -225,6 +224,16 @@ impl Document {
                 }
             });
         }
+    }
+
+    /// Show these elements faded, as Excalidraw's eraser does while the pointer drags over them
+    /// (call with the ids from [`Document::elements_hit_by_segment`], then
+    /// [`Document::delete`] on release, or an empty slice to cancel). Not saved, not an undo step.
+    pub fn set_erase_preview(&mut self, ids: &[String]) {
+        let scene = std::sync::Arc::make_mut(&mut self.scene);
+        scene.invalidate();
+        scene.faded = Arc::new(ids.iter().cloned().collect());
+        self.display_epoch += 1;
     }
 
     /// Move the selection by `(dx, dy)` scene units (arrow keys: 1, with Shift 5).

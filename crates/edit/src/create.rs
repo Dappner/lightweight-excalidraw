@@ -207,12 +207,8 @@ impl Document {
             self.commit();
             return None;
         }
-        if matches!(g.tool, ShapeTool::Arrow | ShapeTool::Line) {
-            let last = el.points.last().copied();
-            self.update(&g.id, |e| e.last_committed_point = last);
-            if g.tool == ShapeTool::Arrow {
-                self.bind_new_arrow(&g.id, g.start_target.clone(), zoom, !mods.ctrl);
-            }
+        if g.tool == ShapeTool::Arrow {
+            self.bind_new_arrow(&g.id, g.start_target.clone(), zoom, !mods.ctrl);
         }
         self.selection = vec![g.id.clone()];
         self.commit();

@@ -194,6 +194,28 @@ mod tests {
         assert_eq!(generate_key_between(Some("a1"), Some("a0")), None);
     }
 
+    /// 2400 calls recorded from the real `fractional-indexing` 3.2.0 (see `tools/reference`).
+    #[test]
+    fn matches_the_real_package_on_random_insertions() {
+        #[derive(serde::Deserialize)]
+        struct Call {
+            a: Option<String>,
+            b: Option<String>,
+            key: String,
+        }
+        let calls: Vec<Call> = serde_json::from_str(include_str!("../tests/data/fractional_index.json")).unwrap();
+        assert_eq!(calls.len(), 2400);
+        for c in calls {
+            assert_eq!(
+                generate_key_between(c.a.as_deref(), c.b.as_deref()).as_deref(),
+                Some(c.key.as_str()),
+                "{:?} {:?}",
+                c.a,
+                c.b
+            );
+        }
+    }
+
     #[test]
     fn keys_stay_ordered() {
         let mut keys = vec![generate_key_between(None, None).unwrap()];

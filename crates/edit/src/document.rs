@@ -94,6 +94,8 @@ pub struct Document {
     pub(crate) selection: Vec<String>,
     pub(crate) history: History,
     pub(crate) revision: u64,
+    /// Bumped by changes that only affect what is drawn (hidden or faded elements).
+    pub(crate) display_epoch: u64,
     saved_revision: u64,
     pub(crate) geometry: crate::bounds::GeometryCache,
 }
@@ -168,6 +170,7 @@ impl Document {
             selection: Vec::new(),
             history: History::default(),
             revision: 0,
+            display_epoch: 0,
             saved_revision: 0,
             geometry: Default::default(),
         })
@@ -231,9 +234,10 @@ impl Document {
         self.revision != self.saved_revision
     }
 
-    /// Increases on every change to the elements (including undo and redo). Use it as a scene id.
+    /// Increases on every change to what the scene shows: element changes (including undo and
+    /// redo), a text element hidden while it is edited, the erase preview. Use it as a scene id.
     pub fn revision(&self) -> u64 {
-        self.revision
+        self.revision + self.display_epoch
     }
 
     /// The scene for rendering, including deleted elements (the renderer skips those).
