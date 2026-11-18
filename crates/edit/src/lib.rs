@@ -1,0 +1,71 @@
+//! The editing core of lightweight-excalidraw: a portable, GUI-free editable Excalidraw document.
+//!
+//! The app (`app/`) owns the window, the pointer state machine, the toolbar and the overlay
+//! drawing. Everything about the *document* lives here: lossless load and save, hit testing,
+//! transforms, bindings, text layout, undo.
+//!
+//! # Overview
+//!
+//! ```text
+//! file --Document::load--> Document ---- gestures / edits ----> Document
+//!                              |   (selection, history, raw JSON kept per element)
+//!                              +--snapshot()--> Arc<Scene> --excalidraw_render::render--> pixels
+//!                              +--save()-------> same file, atomically, returns the bytes written
+//! ```
+//!
+//! [`Document`] is the one type the app talks to. Its methods are spread over modules by topic,
+//! but all are inherent methods of `Document`:
+//!
+//! | Topic | Module | Methods |
+//! | --- | --- | --- |
+//! | Load, save, accessors, selection | [`document`] | `load`, `load_str`, `save`, `to_bytes`, `snapshot`, `elements`, `selection`, ... |
+//! | Hit testing | [`hit`] | `element_at`, `elements_in_box`, `hover_target`, `handle_at`, `linear_point_at`, `elements_hit_by_segment` |
+//! | Handles and outlines for drawing | [`handles`] | `selection_overlay`, `element_outline` |
+//! | Drag gestures on existing elements | [`gesture`] | `begin_move` / `move_selection`, `begin_resize` / `resize`, `begin_rotate` / `rotate`, `begin_point_drag` / `drag_point` |
+//! | Creating shapes | [`create`] | `begin_create` / `update_create` / `finish_create` |
+//! | Text | [`text_edit`] | `begin_text_edit`, `update_text_edit`, `finish_text_edit`, `measure_text`, `text_editor_layout` |
+//! | One-shot edits | [`ops`] | `delete_selection`, `delete`, `duplicate_selection`, `nudge` |
+//! | Undo | [`history`] | `commit`, `cancel_gesture`, `undo`, `redo` |
+//!
+//! # Gestures and undo
+//!
+//! A gesture is `begin_*` (captures the original state in a small `Clone` value you keep), any
+//! number of update calls (one per pointer move; they mutate the document and are *not* undo
+//! entries), and a `finish_*` call (pointer up). The `finish_*` calls and the one-shot edits in
+//! [`ops`] call [`Document::commit`], which pushes **one** undo entry for everything changed since
+//! the last commit and clears the redo stack. [`Document::cancel_gesture`] rolls back to the last
+//! commit (Escape during a drag).
+//!
+//! # Rendering while editing
+//!
+//! Call [`Document::snapshot`] after every change (compare [`Document::revision`]) and hand the
+//! `Arc<Scene>` to the renderer. The renderer caches the geometry of each element by id and
+//! `version`, so a drag only rebuilds the elements it touched. Deleted elements stay in the
+//! document (and in the file) with `isDeleted: true`; the renderer skips them.
+//!
+//! # Fidelity
+//!
+//! The interaction code is ported from `@excalidraw/excalidraw` 0.18.1 (see the module docs for
+//! the source file of each part).
+
+// Skeleton phase: bodies are stubs until the implementation lands.
+#![allow(unused_variables, dead_code)]
+
+pub mod create;
+pub mod document;
+pub mod gesture;
+pub mod handles;
+pub mod history;
+pub mod hit;
+pub mod ops;
+pub mod text_edit;
+pub mod types;
+
+pub use create::{CreateGesture, ShapeTool};
+pub use document::{Document, Format};
+pub use excalidraw_render::{Bounds, Element, Error, Scene};
+pub use gesture::{MoveGesture, PointDragGesture, ResizeGesture, RotateGesture};
+pub use handles::{Handle, HandleKind, LinearHandle, SelectionOverlay, TransformHandles};
+pub use hit::HoverTarget;
+pub use text_edit::{TextEdit, TextEditorLayout, TextTarget};
+pub use types::{Modifiers, OrientedRect, Point, Rect};
