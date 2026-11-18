@@ -37,6 +37,8 @@ enum Gesture {
         was_selected: bool,
         shift: bool,
         alt: bool,
+        /// Cmd/Ctrl was held at the press: select without dragging (`withCmdOrCtrl`).
+        no_drag: bool,
         moved: Option<MoveGesture>,
     },
     BoxSelect {
@@ -293,12 +295,26 @@ impl Editor {
                         doc.set_selection(std::slice::from_ref(&id));
                     }
                 }
-                self.gesture =
-                    Gesture::Press { down: p, hit: Some(id), was_selected, shift: m.shift, alt: m.alt, moved: None };
+                self.gesture = Gesture::Press {
+                    down: p,
+                    hit: Some(id),
+                    was_selected,
+                    shift: m.shift,
+                    alt: m.alt,
+                    no_drag: m.ctrl,
+                    moved: None,
+                };
             }
             HoverTarget::SelectionBox => {
-                self.gesture =
-                    Gesture::Press { down: p, hit: None, was_selected: true, shift: m.shift, alt: m.alt, moved: None };
+                self.gesture = Gesture::Press {
+                    down: p,
+                    hit: None,
+                    was_selected: true,
+                    shift: m.shift,
+                    alt: m.alt,
+                    no_drag: m.ctrl,
+                    moved: None,
+                };
             }
             HoverTarget::Nothing => {
                 if !m.shift {
@@ -316,6 +332,7 @@ impl Editor {
         let zoom = self.zoom;
         match &mut self.gesture {
             Gesture::None => {}
+            Gesture::Press { no_drag: true, .. } => {}
             Gesture::Press { down, alt, moved, .. } => {
                 if moved.is_none() {
                     if *alt {
@@ -571,7 +588,6 @@ impl Editor {
             editing_text: self.text.is_some(),
             selected,
             selected_is_text: kind == Some("text"),
-            selected_is_linear: matches!(kind, Some("line" | "arrow")),
             selected_is_container: kind.is_some_and(|k| matches!(k, "rectangle" | "diamond" | "ellipse")),
             resizing_two_point_line,
             box_selecting: matches!(self.gesture, Gesture::BoxSelect { .. }),
@@ -801,6 +817,15 @@ mod tests {
         assert_eq!(r.x_of("a"), 0.0);
         r.ed.command(&mut r.doc, Command::Redo);
         assert_eq!(r.x_of("a"), 100.0);
+    }
+
+    #[test]
+    fn cmd_click_selects_without_dragging() {
+        let mut r = Rig::new(&[0.0]);
+        let cmd = Modifiers { ctrl: true, ..NONE };
+        r.drag(at(50.0, 50.0), at(250.0, 50.0), cmd);
+        assert_eq!(r.selected(), ["a"]);
+        assert_eq!(r.x_of("a"), 0.0, "held Cmd: the press only selects");
     }
 
     #[test]

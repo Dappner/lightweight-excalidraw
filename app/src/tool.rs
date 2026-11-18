@@ -117,7 +117,6 @@ pub struct HintContext {
     /// How many elements are selected, and what a lone selection is.
     pub selected: usize,
     pub selected_is_text: bool,
-    pub selected_is_linear: bool,
     pub selected_is_container: bool,
     /// A two-point line or arrow is the only thing being resized.
     pub resizing_two_point_line: bool,
@@ -172,13 +171,9 @@ pub fn hint(cx: &HintContext) -> Option<String> {
         if cx.selected == 0 {
             return Some("To move canvas, hold mouse wheel or spacebar while dragging, or use the hand tool".into());
         }
-        if cx.selected == 1 {
-            if cx.selected_is_linear {
-                return Some(format!("Hold {cmd} and Double-click or press {cmd} + Enter to edit points"));
-            }
-            if !cx.creating && !cx.dragging && cx.selected_is_container {
-                return Some("Press enter to add text".into());
-            }
+        // (Excalidraw also hints at its line editor here; this app has no point editing mode.)
+        if cx.selected == 1 && !cx.creating && !cx.dragging && cx.selected_is_container {
+            return Some("Press enter to add text".into());
         }
     }
     None
