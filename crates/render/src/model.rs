@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, sync::OnceLock};
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{Bounds, color::Rgba, display::DisplayList};
 
@@ -20,6 +20,10 @@ pub struct Scene {
     /// Geometry built from the elements, computed on first use. Not part of the file.
     #[serde(skip)]
     pub(crate) display: OnceLock<DisplayList>,
+    /// Elements that are not drawn right now (a text element while its editor is open). Not part
+    /// of the file.
+    #[serde(skip)]
+    pub hidden: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -36,14 +40,36 @@ pub struct BinaryFile {
     pub data_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 pub struct Roundness {
     #[serde(rename = "type")]
     pub kind: i32,
     pub value: Option<f64>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// An entry of `boundElements`: an arrow or text bound to this element.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct BoundElement {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+/// `startBinding` / `endBinding` of an arrow.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Binding {
+    pub element_id: String,
+    #[serde(default)]
+    pub focus: f64,
+    #[serde(default)]
+    pub gap: f64,
+    /// Elbow arrows only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_point: Option<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Element {
     pub id: String,
@@ -125,9 +151,38 @@ pub struct Element {
     pub scale: Option<[f64; 2]>,
     #[serde(default)]
     pub crop: Option<Crop>,
+    // Fields the renderer ignores but the editor reads and writes.
+    #[serde(default)]
+    pub version: f64,
+    #[serde(default)]
+    pub version_nonce: f64,
+    /// Milliseconds since the epoch of the last change.
+    #[serde(default)]
+    pub updated: f64,
+    /// Fractional index (z-order key) written by Excalidraw 0.18.
+    #[serde(default)]
+    pub index: Option<String>,
+    #[serde(default)]
+    pub group_ids: Vec<String>,
+    #[serde(default)]
+    pub bound_elements: Option<Vec<BoundElement>>,
+    #[serde(default)]
+    pub start_binding: Option<Binding>,
+    #[serde(default)]
+    pub end_binding: Option<Binding>,
+    #[serde(default)]
+    pub link: Option<String>,
+    #[serde(default)]
+    pub locked: bool,
+    /// The text before wrapping (`text` is the wrapped text for bound and fixed-width text).
+    #[serde(default)]
+    pub original_text: Option<String>,
+    /// Text only: whether the width follows the content.
+    #[serde(default = "default_true")]
+    pub auto_resize: bool,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Crop {
     pub x: f64,
@@ -138,6 +193,9 @@ pub struct Crop {
     pub natural_height: f64,
 }
 
+fn default_true() -> bool {
+    true
+}
 fn default_stroke() -> String {
     "#1e1e1e".into()
 }

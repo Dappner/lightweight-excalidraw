@@ -83,7 +83,7 @@ impl DisplayList {
 
         // Excalidraw draws a bound label right after its container, not at its own z-index.
         let mut labels: HashMap<&str, Vec<&Element>> = HashMap::new();
-        for el in scene.elements.iter().filter(|e| !e.is_deleted && is_bound_text(e)) {
+        for el in scene.elements.iter().filter(|e| !e.is_deleted && !scene.hidden.contains(&e.id) && is_bound_text(e)) {
             labels.entry(el.container_id.as_deref().unwrap()).or_default().push(el);
         }
 
@@ -111,7 +111,8 @@ impl DisplayList {
                 }
             };
 
-        for el in scene.elements.iter().filter(|e| !e.is_deleted && !is_bound_text(e)) {
+        for el in scene.elements.iter().filter(|e| !e.is_deleted && !scene.hidden.contains(&e.id) && !is_bound_text(e))
+        {
             let clip = frame_clip(el, &by_id);
             let root = el.frame_id.is_none();
             // Excalidraw's export adds each frame's name as a text element just before the frame.

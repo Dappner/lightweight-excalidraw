@@ -68,6 +68,21 @@ pub fn vertical_offset(family: i64, font_size: f64, line_height_px: f64) -> f64 
     font_size_em * m.ascender + line_gap
 }
 
+/// The TTF bytes the renderer draws `family` with (an Excalidraw `fontFamily` id), so a GUI can
+/// register the same font for its text editor. Unknown ids give Excalifont, Helvetica gives
+/// Liberation Sans, like the renderer.
+pub fn font_bytes(family: i64) -> &'static [u8] {
+    match family {
+        VIRGIL => VIRGIL_TTF,
+        NUNITO => NUNITO_TTF,
+        LILITA_ONE => LILITA_TTF,
+        COMIC_SHANNS => COMIC_TTF,
+        CASCADIA => CASCADIA_TTF,
+        HELVETICA | LIBERATION_SANS => LIBERATION_TTF,
+        _ => EXCALIFONT_TTF,
+    }
+}
+
 struct Fonts {
     faces: Vec<(i64, Face<'static>)>,
 }
