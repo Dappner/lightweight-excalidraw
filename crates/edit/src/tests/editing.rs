@@ -582,6 +582,19 @@ fn empty_text_leaves_nothing_behind_and_standalone_text_autosizes() {
 }
 
 #[test]
+fn opening_and_closing_the_text_editor_without_typing_changes_nothing() {
+    // Text from a file: no originalText, and a width the browser measured, not us.
+    let json = r#"{"elements":[{"id":"t","type":"text","x":10,"y":20,"width":123.4,"height":25,"text":"Hello","fontSize":20,"fontFamily":5,"version":7}]}"#;
+    let mut d = Document::load_str(json).unwrap();
+    let before = d.to_bytes().unwrap();
+    let edit = d.begin_text_edit(TextTarget::Existing("t".into())).unwrap();
+    assert_eq!(d.finish_text_edit(edit, "Hello").as_deref(), Some("t"));
+    assert!(!d.is_dirty() && !d.can_undo(), "no save, no undo entry");
+    assert_eq!(d.to_bytes().unwrap(), before);
+    assert!(d.scene().hidden.is_empty());
+}
+
+#[test]
 fn measure_and_wrap_match_excalidraws_rules() {
     let (w1, h1) = crate::text_edit::measure_text("a", 5, 20.0, 1.25);
     assert!(close(h1, 25.0));

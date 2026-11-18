@@ -115,10 +115,12 @@ impl Markdown {
         const HEADING: &str = "## Text Elements\n";
         let Some(pos) = self.before.find(HEADING) else { return };
         let start = pos + HEADING.len();
-        // The section ends at the next heading, comment marker or the drawing block.
+        // The section ends at the next section the Obsidian plugin writes, or the drawing block.
+        // Only these exact markers count: entries are raw text and may contain `# ` or `%%` lines.
+        const NEXT: [&str; 5] =
+            ["\n## Element Links\n", "\n## Embedded Files\n", "\n%%\n", "\n## Drawing\n", "\n# Drawing\n"];
         let rest = &self.before[start..];
-        let end =
-            ["\n## ", "\n%%", "\n# "].iter().filter_map(|m| rest.find(m).map(|i| i + 1)).min().unwrap_or(rest.len());
+        let end = NEXT.iter().filter_map(|m| rest.find(m).map(|i| i + 1)).min().unwrap_or(rest.len());
         let section = &rest[..end];
         if parse_entries(section) == texts.iter().cloned().collect::<BTreeMap<_, _>>() {
             return;
@@ -159,6 +161,19 @@ mod tests {
         format!(
             "---\nexcalidraw-plugin: parsed\n---\n\n# Excalidraw Data\n\n## Text Elements\nHello ^abc12345\n\n%%\n## Drawing\n```{body}```\n%%\n"
         )
+    }
+
+    #[test]
+    fn text_entries_that_look_like_headings_do_not_duplicate_the_section() {
+        let text = md(&format!("json\n{JSON}\n"));
+        let (mut m, json) = parse(&text).unwrap();
+        let texts =
+            vec![("A".to_string(), "Notes\n# todo\n## more".to_string()), ("B".to_string(), "Other".to_string())];
+        m.sync_text_elements(&texts);
+        let once = m.assemble(&json);
+        m.sync_text_elements(&texts);
+        assert_eq!(m.assemble(&json), once, "a second sync changes nothing");
+        assert!(once.contains("## Text Elements\nNotes\n# todo\n## more ^A\n\nOther ^B\n\n%%\n## Drawing"), "{once}");
     }
 
     #[test]

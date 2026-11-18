@@ -68,6 +68,11 @@ impl Document {
     /// Close the current gesture: push one undo entry for everything changed since the last
     /// commit (nothing if nothing changed) and clear the redo stack. Returns whether an entry
     /// was pushed. `finish_*` and the one-shot edits call this themselves.
+    /// Whether anything changed since the last commit.
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.history.pending.is_empty()
+    }
+
     pub fn commit(&mut self) -> bool {
         let pending = std::mem::take(&mut self.history.pending);
         self.history.pending_ids.clear();

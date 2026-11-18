@@ -43,10 +43,11 @@ pub(crate) fn base(
     as_map(json!({
         "id": id,
         "type": kind,
-        "x": x,
-        "y": y,
-        "width": width,
-        "height": height,
+        // Integral values as JavaScript writes them (`100`, not `100.0`), like edited elements.
+        "x": crate::document::number(x),
+        "y": crate::document::number(y),
+        "width": crate::document::number(width),
+        "height": crate::document::number(height),
         "angle": 0,
         "strokeColor": "#1e1e1e",
         "backgroundColor": "transparent",

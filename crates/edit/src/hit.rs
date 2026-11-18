@@ -77,7 +77,8 @@ impl Shape {
 }
 
 /// `isTransparent`.
-fn is_transparent(color: &str) -> bool {
+/// `isTransparent`.
+pub(crate) fn is_transparent(color: &str) -> bool {
     (color.len() == 5 && color.ends_with('0')) || (color.len() == 9 && color.ends_with("00")) || color == "transparent"
 }
 

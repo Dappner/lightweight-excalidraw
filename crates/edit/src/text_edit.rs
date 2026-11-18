@@ -670,6 +670,20 @@ impl Document {
     /// existing one is marked deleted and unbound from its container. Returns the id that should
     /// be selected afterwards (the container for bound text), `None` if the text is gone.
     pub fn finish_text_edit(&mut self, edit: TextEdit, text: &str) -> Option<String> {
+        // Opened and closed without typing: leave the element exactly as it was (no re-measure,
+        // no version bump, no undo entry, no save).
+        let untouched = !edit.is_new
+            && !self.has_pending()
+            && !text.trim().is_empty()
+            && self
+                .element(&edit.id)
+                .is_some_and(|e| e.original_text.as_deref().unwrap_or(&e.text) == normalize_text(text));
+        if untouched {
+            self.set_hidden(&edit.id, false);
+            let selected = edit.container.clone().unwrap_or_else(|| edit.id.clone());
+            self.selection = vec![selected.clone()];
+            return Some(selected);
+        }
         self.update_text_edit(&edit, text);
         self.set_hidden(&edit.id, false);
         let empty = text.trim().is_empty();

@@ -158,6 +158,8 @@ struct Doc {
     /// The file changed on disk under unsaved edits. Autosave is paused until the user keeps
     /// their edits or loads the outside version, so neither is lost silently.
     conflict: bool,
+    /// The revision last written to a "(my edits)" copy during a conflict, so it's written once.
+    copied_revision: Option<u64>,
 }
 
 /// A load in flight. Only the newest one counts.
@@ -165,14 +167,14 @@ struct Loading {
     id: u64,
     /// Opened on purpose, as opposed to reloaded after a change: fits the view, counts as a visit.
     explicit: bool,
+    /// Replace the open document even if it has unsaved edits (Load theirs, Reload).
+    discard_edits: bool,
 }
 
 struct Notice {
     text: String,
     error: bool,
     expires: Option<Instant>,
-    /// The banner about an outside change under unsaved edits, with Keep mine / Load theirs.
-    conflict: bool,
 }
 
 pub struct App {
@@ -236,14 +238,23 @@ impl App {
     /// Loads `path` in the background. `explicit`: the user chose it, so fit the view and
     /// remember it; otherwise it's a reload that keeps the view.
     fn open(&mut self, path: &Path, explicit: bool) {
+        self.load(path, explicit, false);
+    }
+
+    /// [`open`](Self::open), optionally replacing a document that has unsaved edits.
+    fn load(&mut self, path: &Path, explicit: bool, discard_edits: bool) {
         if explicit {
+            // Text still being typed counts, and an empty new text must be dropped, not saved.
+            if let Some(doc) = &mut self.doc {
+                self.editor.finish_text(&mut doc.document);
+            }
             self.save_now();
         }
         let path =
             std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_path_buf());
         self.next_load += 1;
         let id = self.next_load;
-        self.loading = Some(Loading { id, explicit });
+        self.loading = Some(Loading { id, explicit, discard_edits });
         let (tx, ctx) = (self.events_tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let result = Document::load(&path).map(Box::new).map_err(|e| e.to_string());
@@ -254,7 +265,7 @@ impl App {
 
     fn notify(&mut self, text: String, error: bool) {
         let expires = (!error).then(|| Instant::now() + NOTICE_LIFETIME);
-        self.notice = Some(Notice { text, error, expires, conflict: false });
+        self.notice = Some(Notice { text, error, expires });
     }
 
     fn handle_events(&mut self) {
@@ -262,7 +273,7 @@ impl App {
             match event {
                 Event::Loaded { id, path, result } => {
                     let Some(loading) = self.loading.take_if(|l| l.id == id) else { continue };
-                    self.loaded(path, result, loading.explicit);
+                    self.loaded(path, result, loading);
                 }
                 Event::Picked(path) => self.open(&path, true),
                 Event::ExportTo(target) => self.export_to(target),
@@ -273,7 +284,8 @@ impl App {
         }
     }
 
-    fn loaded(&mut self, path: PathBuf, result: Result<Box<Document>, String>, explicit: bool) {
+    fn loaded(&mut self, path: PathBuf, result: Result<Box<Document>, String>, loading: Loading) {
+        let explicit = loading.explicit;
         let document = match result {
             Ok(document) => *document,
             Err(e) => {
@@ -283,6 +295,11 @@ impl App {
             }
         };
         let new_file = self.doc.as_ref().is_none_or(|d| d.path != path);
+        // A reload that finishes after the user started editing again must not drop those edits.
+        if !new_file && !explicit && !loading.discard_edits && self.has_unsaved_edits() {
+            self.enter_conflict();
+            return;
+        }
         self.next_scene_id += 1;
         let seen_revision = document.revision();
         self.doc = Some(Doc {
@@ -293,6 +310,7 @@ impl App {
             save_at: None,
             own_writes: VecDeque::new(),
             conflict: false,
+            copied_revision: None,
         });
         if new_file {
             self.editor = Editor::default();
@@ -357,9 +375,10 @@ impl App {
                 };
             }
             Command::Reload => {
+                // Edits are written first (to a copy during a conflict), so the reload may replace them.
                 self.save_now();
                 if let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) {
-                    self.open(&path, false);
+                    self.load(&path, false, true);
                 }
             }
             Command::Export => self.export(),
@@ -455,16 +474,26 @@ impl App {
         {
             return;
         }
-        if doc.document.is_dirty() || doc.save_at.is_some() || self.editor.is_busy(&doc.document) {
-            if !doc.conflict {
-                doc.conflict = true;
-                doc.save_at = None;
-                let text = format!("{} changed on disk while you were editing. Autosave is paused.", file_name(&path));
-                self.notice = Some(Notice { text, error: false, expires: None, conflict: true });
-            }
+        if self.has_unsaved_edits() {
+            self.enter_conflict();
             return;
         }
         self.open(&path, false);
+    }
+
+    fn has_unsaved_edits(&self) -> bool {
+        self.doc
+            .as_ref()
+            .is_some_and(|doc| doc.document.is_dirty() || doc.save_at.is_some() || self.editor.is_busy(&doc.document))
+    }
+
+    /// The file changed on disk under unsaved edits: pause autosave until the user picks a side.
+    /// The banner is drawn from this state, so other notices can't hide it.
+    fn enter_conflict(&mut self) {
+        if let Some(doc) = &mut self.doc {
+            doc.conflict = true;
+            doc.save_at = None;
+        }
     }
 
     /// Notices edits and writes them to the file shortly after the last one, once no gesture or
@@ -499,6 +528,10 @@ impl App {
             return;
         }
         if doc.conflict {
+            if doc.copied_revision == Some(doc.document.revision()) {
+                return;
+            }
+            doc.copied_revision = Some(doc.document.revision());
             let copy = conflict_copy_path(&doc.path);
             let result = doc.document.to_bytes().map_err(|e| e.to_string()).and_then(|bytes| {
                 std::fs::OpenOptions::new()
@@ -520,9 +553,6 @@ impl App {
                 while doc.own_writes.len() > OWN_WRITES_KEPT {
                     doc.own_writes.pop_front();
                 }
-                if self.notice.as_ref().is_some_and(|n| n.conflict) {
-                    self.notice = None;
-                }
             }
             Err(e) => {
                 let name = file_name(&doc.path);
@@ -535,7 +565,6 @@ impl App {
     fn keep_mine(&mut self) {
         let Some(doc) = &mut self.doc else { return };
         doc.conflict = false;
-        self.notice = None;
         self.save_now();
     }
 
@@ -544,9 +573,8 @@ impl App {
         let Some(doc) = &mut self.doc else { return };
         doc.conflict = false;
         doc.save_at = None;
-        self.notice = None;
         let path = doc.path.clone();
-        self.open(&path, false);
+        self.load(&path, false, true);
     }
 
     fn update_title(&mut self, ctx: &Context) {
@@ -584,34 +612,47 @@ impl App {
                 ctx.request_repaint_after(expires - Instant::now());
             }
         }
-        let Some(notice) = &self.notice else { return };
-        let color = if notice.error { palette.error } else { palette.text };
+        let conflict = self
+            .doc
+            .as_ref()
+            .filter(|d| d.conflict)
+            .map(|d| format!("{} changed on disk while you were editing. Autosave is paused.", file_name(&d.path)));
+        if self.notice.is_none() && conflict.is_none() {
+            return;
+        }
+        let banner = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+            Frame::new()
+                .fill(palette.content)
+                .stroke(Stroke::new(1.0_f32, palette.separator))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_max_width((ctx.content_rect().width() - 48.0).max(100.0));
+                    ui.horizontal(|ui| add(ui));
+                });
+        };
         let (mut keep, mut theirs) = (false, false);
         egui::Area::new(Id::new("notice"))
             .order(Order::Foreground)
             .anchor(Align2::LEFT_BOTTOM, vec2(12.0, -12.0))
             .show(ctx, |ui| {
-                Frame::new()
-                    .fill(palette.content)
-                    .stroke(Stroke::new(1.0_f32, palette.separator))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
-                        ui.set_max_width((ctx.content_rect().width() - 48.0).max(100.0));
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&notice.text).color(color).size(12.5));
-                            if notice.conflict {
-                                keep = ui
-                                    .button("Keep mine")
-                                    .on_hover_text("Overwrite the file with your edits")
-                                    .clicked();
-                                theirs = ui
-                                    .button("Load theirs")
-                                    .on_hover_text("Discard your unsaved edits and load the file")
-                                    .clicked();
-                            }
-                        });
+                ui.spacing_mut().item_spacing.y = 6.0;
+                if let Some(text) = &conflict {
+                    banner(ui, &mut |ui| {
+                        ui.label(RichText::new(text).color(palette.text).size(12.5));
+                        keep = ui.button("Keep mine").on_hover_text("Overwrite the file with your edits").clicked();
+                        theirs = ui
+                            .button("Load theirs")
+                            .on_hover_text("Discard your unsaved edits and load the file")
+                            .clicked();
                     });
+                }
+                if let Some(notice) = &self.notice {
+                    let color = if notice.error { palette.error } else { palette.text };
+                    banner(ui, &mut |ui| {
+                        ui.label(RichText::new(&notice.text).color(color).size(12.5));
+                    });
+                }
             });
         if keep {
             self.keep_mine();
@@ -1069,8 +1110,7 @@ mod tests {
         let (mut app, _dir, path, generation) = conflicted("conflict");
         assert_eq!(scene_id(&app), generation, "no reload");
         assert_eq!(app.doc.as_ref().unwrap().document.elements()[0].x, 3.0);
-        let notice = app.notice.as_ref().expect("a banner");
-        assert!(notice.conflict && notice.text.contains("changed on disk"), "{}", notice.text);
+        assert!(app.doc.as_ref().unwrap().conflict, "the conflict banner shows");
         // Further edits don't overwrite the outside version.
         nudge(&mut app, 1.0);
         app.autosave(&Context::default());
@@ -1079,11 +1119,23 @@ mod tests {
     }
 
     #[test]
+    fn a_reload_that_lands_after_a_new_edit_keeps_the_edit() {
+        let (mut app, _dir, path) = open_drawing("late-reload");
+        std::fs::write(&path, DRAWING.replace("\"x\":0", "\"x\":500")).unwrap();
+        app.open(&path, false); // the watcher saw the doc clean and started a reload...
+        nudge(&mut app, 3.0); // ...and the user edits before it finishes
+        pump(&mut app, |a| a.loading.is_none());
+        let doc = app.doc.as_ref().unwrap();
+        assert_eq!(doc.document.elements()[0].x, 3.0, "the edit survives");
+        assert!(doc.conflict, "and the user gets to choose");
+    }
+
+    #[test]
     fn keep_mine_overwrites_the_outside_version() {
         let (mut app, _dir, path, _) = conflicted("keep-mine");
         app.keep_mine();
         assert_eq!(file_x(&path), 3.0);
-        assert!(app.notice.is_none() && !app.doc.as_ref().unwrap().conflict);
+        assert!(!app.doc.as_ref().unwrap().conflict);
     }
 
     #[test]
@@ -1102,6 +1154,8 @@ mod tests {
         assert_eq!(file_x(&path), 500.0, "the outside version is untouched");
         let copy = path.with_file_name("edit (my edits).excalidraw");
         assert_eq!(file_x(&copy), 3.0);
+        app.save_now(); // e.g. Cmd+W, then on_exit
+        assert!(!path.with_file_name("edit (my edits 2).excalidraw").exists(), "the copy is written once");
         assert_eq!(conflict_copy_path(&path), path.with_file_name("edit (my edits 2).excalidraw"));
         let md = Path::new("/n/a.excalidraw.md");
         assert_eq!(conflict_copy_path(md), Path::new("/n/a (my edits).excalidraw.md"));

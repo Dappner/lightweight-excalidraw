@@ -38,9 +38,7 @@ pub(crate) fn max_binding_gap(el: &Element, width: f64, height: f64, zoom: f64) 
     16.0_f64.max((0.25 * smaller).min(32.0)).max(HIGHLIGHT_THICKNESS / zoom_value + HIGHLIGHT_OFFSET)
 }
 
-fn is_transparent(color: &str) -> bool {
-    (color.len() == 5 && color.ends_with('0')) || (color.len() == 9 && color.ends_with("00")) || color == "transparent"
-}
+use crate::hit::is_transparent;
 
 /// `isBindingFallthroughEnabled`.
 fn fallthrough_enabled(el: &Element) -> bool {
