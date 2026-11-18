@@ -1,9 +1,24 @@
-//! Parse `.excalidraw` scenes and render them.
+//! Parse `.excalidraw` scenes and render them the way excalidraw.com does.
 //!
-//! This is the public contract the app and `exrender` code against. The bodies are a
-//! placeholder (elements drawn as plain bounding boxes) until the real renderer lands.
+//! Pipeline: file -> [`Scene`] -> geometry ([`display::DisplayList`]: styled paths per element,
+//! hand-drawn shapes from a port of Rough.js, text as glyph outlines) -> a `tiny-skia` raster
+//! backend ([`render`]) or a self-contained SVG writer ([`render_to_svg`]).
+//!
+//! This is the public contract the app and `exrender` code against.
 
+mod arrow;
+pub mod color;
+pub mod display;
+mod freedraw;
+mod image;
+mod linear;
 pub mod model;
+mod obsidian;
+mod raster;
+pub mod rough;
+mod shape;
+mod svg;
+pub mod text;
 
 pub use model::{Element, Scene};
 pub use tiny_skia;
@@ -59,15 +74,26 @@ impl From<serde_json::Error> for Error {
     }
 }
 
-/// Load a `.excalidraw` (JSON) file. Obsidian's `.excalidraw.md` support comes later.
+/// Load a `.excalidraw` (JSON) or Obsidian `.excalidraw.md` file.
 pub fn load(path: &Path) -> Result<Scene, Error> {
     let text = std::fs::read_to_string(path)?;
     load_str(&text)
 }
 
+/// Parse scene text: plain Excalidraw JSON, or an Obsidian markdown file with the drawing in a
+/// `compressed-json` / `json` block.
 pub fn load_str(text: &str) -> Result<Scene, Error> {
-    let mut scene: Scene = serde_json::from_str(text)?;
-    scene.elements.retain(|e| !e.is_deleted);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let owned;
+    let json = if text.trim_start().starts_with('{') {
+        text
+    } else {
+        owned = obsidian::extract_json(text)?;
+        &owned
+    };
+    let mut scene: Scene = serde_json::from_str(json)?;
+    // Like Excalidraw's `restoreElements`: drop deleted, legacy `selection` and invisibly small elements.
+    scene.elements.retain(|e| !e.is_deleted && e.kind != "selection" && !e.is_invisibly_small());
     Ok(scene)
 }
 
@@ -89,43 +115,31 @@ impl Default for ExportOptions {
 }
 
 impl Scene {
-    /// Axis-aligned bounds of all visible elements, or `None` for an empty scene.
+    fn display(&self) -> &display::DisplayList {
+        self.display.get_or_init(|| display::DisplayList::build(self))
+    }
+
+    /// Bounds of all visible elements the way Excalidraw's export computes them
+    /// (`getCommonBounds`: rotation aware, hand-drawn curves for lines), or `None` for an empty
+    /// scene. Stroke widths are not included, same as Excalidraw.
     pub fn bounds(&self) -> Option<Bounds> {
-        self.elements.iter().map(Element::bounds).reduce(|a, b| Bounds {
-            min_x: a.min_x.min(b.min_x),
-            min_y: a.min_y.min(b.min_y),
-            max_x: a.max_x.max(b.max_x),
-            max_y: a.max_y.max(b.max_y),
-        })
+        self.display().export_bounds
     }
 
     /// Background colour from `appState.viewBackgroundColor`, white if absent.
     pub fn background(&self) -> tiny_skia::Color {
-        self.app_state
-            .view_background_color
-            .as_deref()
-            .and_then(model::parse_color)
-            .unwrap_or(tiny_skia::Color::WHITE)
+        self.background_rgba().to_skia()
+    }
+
+    fn background_rgba(&self) -> color::Rgba {
+        self.app_state.view_background_color.as_deref().and_then(color::Rgba::parse).unwrap_or(color::Rgba::WHITE)
     }
 }
 
 /// Draw the scene into `pixmap`. `transform` maps scene units to pixmap pixels, so the viewer
 /// can render just its viewport at the current pan/zoom. Does not clear the pixmap.
 pub fn render(scene: &Scene, pixmap: &mut tiny_skia::PixmapMut<'_>, transform: tiny_skia::Transform) {
-    // Placeholder: stroke each element's bounding box.
-    let mut paint = tiny_skia::Paint::default();
-    paint.anti_alias = true;
-    let stroke = tiny_skia::Stroke { width: 1.0, ..Default::default() };
-    for el in &scene.elements {
-        let b = el.bounds();
-        let Some(rect) = tiny_skia::Rect::from_ltrb(b.min_x, b.min_y, b.max_x.max(b.min_x + 1.0), b.max_y.max(b.min_y + 1.0))
-        else {
-            continue;
-        };
-        paint.set_color(model::parse_color(&el.stroke_color).unwrap_or(tiny_skia::Color::BLACK));
-        let path = tiny_skia::PathBuilder::from_rect(rect);
-        pixmap.stroke_path(&path, &paint, &stroke, transform, None);
-    }
+    raster::draw(scene.display(), pixmap, transform);
 }
 
 /// Render the whole scene to a new pixmap, cropped to its bounds plus padding.
@@ -143,7 +157,19 @@ pub fn render_to_pixmap(scene: &Scene, opts: &ExportOptions) -> Option<tiny_skia
     Some(pixmap)
 }
 
-/// Render the whole scene as a standalone SVG document. Not implemented yet.
-pub fn render_to_svg(_scene: &Scene, _opts: &ExportOptions) -> String {
-    String::from(r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#)
+/// Render the whole scene as a standalone SVG document, cropped to its bounds plus padding.
+pub fn render_to_svg(scene: &Scene, opts: &ExportOptions) -> String {
+    let Some(b) = scene.bounds() else {
+        return String::from(r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#);
+    };
+    let width = b.width() + 2.0 * opts.padding;
+    let height = b.height() + 2.0 * opts.padding;
+    svg::write_svg(
+        scene.display(),
+        width,
+        height,
+        opts.scale,
+        (opts.padding - b.min_x, opts.padding - b.min_y),
+        opts.background.then(|| scene.background_rgba()),
+    )
 }
