@@ -209,7 +209,7 @@ impl Canvas {
                 Cursor::Icon(icon) => icon,
                 Cursor::Eraser => {
                     if let Some(at) = ui.input(|i| i.pointer.hover_pos()) {
-                        overlay::eraser_cursor(painter, at, ui.ctx().style().visuals.dark_mode);
+                        overlay::eraser_cursor(painter, at, false); // drawn on the light canvas
                     }
                     CursorIcon::None
                 }

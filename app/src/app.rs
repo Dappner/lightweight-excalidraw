@@ -155,8 +155,9 @@ struct Doc {
     save_at: Option<Instant>,
     /// Hashes of the bytes we wrote last, so the file watcher can ignore our own writes.
     own_writes: VecDeque<u64>,
-    /// Whether the user was told the file changed on disk under unsaved edits.
-    told_about_conflict: bool,
+    /// The file changed on disk under unsaved edits. Autosave is paused until the user keeps
+    /// their edits or loads the outside version, so neither is lost silently.
+    conflict: bool,
 }
 
 /// A load in flight. Only the newest one counts.
@@ -170,7 +171,7 @@ struct Notice {
     text: String,
     error: bool,
     expires: Option<Instant>,
-    /// The banner about an outside change under unsaved edits: stays until the edits are saved.
+    /// The banner about an outside change under unsaved edits, with Keep mine / Load theirs.
     conflict: bool,
 }
 
@@ -291,7 +292,7 @@ impl App {
             seen_revision,
             save_at: None,
             own_writes: VecDeque::new(),
-            told_about_conflict: false,
+            conflict: false,
         });
         if new_file {
             self.editor = Editor::default();
@@ -455,10 +456,10 @@ impl App {
             return;
         }
         if doc.document.is_dirty() || doc.save_at.is_some() || self.editor.is_busy(&doc.document) {
-            if !doc.told_about_conflict {
-                doc.told_about_conflict = true;
-                let text =
-                    format!("{} changed on disk. Keeping your edits; saving will overwrite it.", file_name(&path));
+            if !doc.conflict {
+                doc.conflict = true;
+                doc.save_at = None;
+                let text = format!("{} changed on disk while you were editing. Autosave is paused.", file_name(&path));
                 self.notice = Some(Notice { text, error: false, expires: None, conflict: true });
             }
             return;
@@ -475,6 +476,10 @@ impl App {
             doc.seen_revision = doc.document.revision();
             doc.save_at = Some(now + AUTOSAVE_DEBOUNCE);
         }
+        if doc.conflict {
+            doc.save_at = None;
+            return;
+        }
         let Some(due) = doc.save_at else { return };
         if now < due {
             ctx.request_repaint_after(due - now);
@@ -486,10 +491,27 @@ impl App {
     }
 
     /// Writes the document if it has unsaved edits. Atomic; remembers the bytes written.
+    /// During a conflict the file on disk is someone else's, so the edits go to a copy next to it.
     fn save_now(&mut self) {
         let Some(doc) = &mut self.doc else { return };
         doc.save_at = None;
         if !doc.document.is_dirty() {
+            return;
+        }
+        if doc.conflict {
+            let copy = conflict_copy_path(&doc.path);
+            let result = doc.document.to_bytes().map_err(|e| e.to_string()).and_then(|bytes| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&copy)
+                    .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes))
+                    .map_err(|e| e.to_string())
+            });
+            match result {
+                Ok(()) => self.notify(format!("Your edits were saved to {}", file_name(&copy)), false),
+                Err(e) => self.notify(format!("Couldn't save your edits to {}: {e}", file_name(&copy)), true),
+            }
             return;
         }
         match doc.document.save(&doc.path) {
@@ -498,7 +520,6 @@ impl App {
                 while doc.own_writes.len() > OWN_WRITES_KEPT {
                     doc.own_writes.pop_front();
                 }
-                doc.told_about_conflict = false;
                 if self.notice.as_ref().is_some_and(|n| n.conflict) {
                     self.notice = None;
                 }
@@ -508,6 +529,24 @@ impl App {
                 self.notify(format!("Couldn't save {name}: {e}"), true);
             }
         }
+    }
+
+    /// Conflict resolved in favour of our edits: overwrite the outside version.
+    fn keep_mine(&mut self) {
+        let Some(doc) = &mut self.doc else { return };
+        doc.conflict = false;
+        self.notice = None;
+        self.save_now();
+    }
+
+    /// Conflict resolved in favour of the file on disk: drop our unsaved edits and reload.
+    fn load_theirs(&mut self) {
+        let Some(doc) = &mut self.doc else { return };
+        doc.conflict = false;
+        doc.save_at = None;
+        self.notice = None;
+        let path = doc.path.clone();
+        self.open(&path, false);
     }
 
     fn update_title(&mut self, ctx: &Context) {
@@ -547,6 +586,7 @@ impl App {
         }
         let Some(notice) = &self.notice else { return };
         let color = if notice.error { palette.error } else { palette.text };
+        let (mut keep, mut theirs) = (false, false);
         egui::Area::new(Id::new("notice"))
             .order(Order::Foreground)
             .anchor(Align2::LEFT_BOTTOM, vec2(12.0, -12.0))
@@ -558,9 +598,26 @@ impl App {
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.set_max_width((ctx.content_rect().width() - 48.0).max(100.0));
-                        ui.label(RichText::new(&notice.text).color(color).size(12.5));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&notice.text).color(color).size(12.5));
+                            if notice.conflict {
+                                keep = ui
+                                    .button("Keep mine")
+                                    .on_hover_text("Overwrite the file with your edits")
+                                    .clicked();
+                                theirs = ui
+                                    .button("Load theirs")
+                                    .on_hover_text("Discard your unsaved edits and load the file")
+                                    .clicked();
+                            }
+                        });
                     });
             });
+        if keep {
+            self.keep_mine();
+        } else if theirs {
+            self.load_theirs();
+        }
     }
 
     fn show_drop_hint(&self, ctx: &Context, palette: &Palette) {
@@ -664,7 +721,9 @@ impl eframe::App for App {
         }
 
         if let Some(doc) = &mut self.doc {
-            let colors = toolbar::Colors::new(ctx.style().visuals.dark_mode);
+            // The toolbar floats on the drawing, which renders in Excalidraw's light theme whatever the
+            // system appearance, so it uses the light theme too.
+            let colors = toolbar::Colors::new(false);
             let hint = tool::hint(&self.editor.hint_context(&doc.document));
             let out = self.toolbar.show(ctx, &colors, self.editor.tool, self.editor.tool_lock, hint.as_deref());
             if let Some(tool) = out.picked {
@@ -692,6 +751,23 @@ impl eframe::App for App {
         self.save_now();
         self.config.save();
     }
+}
+
+/// `drawing.excalidraw` -> `drawing (my edits).excalidraw` (also for `.excalidraw.md`), numbered
+/// if that exists, so a conflict never overwrites anything.
+fn conflict_copy_path(path: &Path) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (stem, ext) = match name.find(".excalidraw") {
+        Some(i) => name.split_at(i),
+        None => (name.as_str(), ""),
+    };
+    (1..)
+        .map(|n| {
+            let suffix = if n == 1 { " (my edits)".to_string() } else { format!(" (my edits {n})") };
+            path.with_file_name(format!("{stem}{suffix}{ext}"))
+        })
+        .find(|p| !p.exists())
+        .expect("a free name")
 }
 
 #[cfg(test)]
@@ -975,9 +1051,9 @@ mod tests {
         assert_eq!(app.doc.as_ref().unwrap().document.elements()[0].x, 321.0);
     }
 
-    #[test]
-    fn an_outside_edit_with_unsaved_changes_keeps_ours_and_says_so() {
-        let (mut app, _dir, path) = open_drawing("conflict");
+    /// Opens a drawing, makes an unsaved edit, and has the file change on disk underneath it.
+    fn conflicted(name: &str) -> (App, TempDir, PathBuf, u64) {
+        let (mut app, dir, path) = open_drawing(name);
         let generation = scene_id(&app);
         nudge(&mut app, 3.0);
         app.autosave(&Context::default());
@@ -985,13 +1061,50 @@ mod tests {
         std::fs::write(&path, DRAWING.replace("\"x\":0", "\"x\":500")).unwrap();
         app.reload_at = Some(Instant::now());
         app.reload_when_due(&Context::default());
+        (app, dir, path, generation)
+    }
+
+    #[test]
+    fn an_outside_edit_under_unsaved_changes_pauses_autosave() {
+        let (mut app, _dir, path, generation) = conflicted("conflict");
         assert_eq!(scene_id(&app), generation, "no reload");
         assert_eq!(app.doc.as_ref().unwrap().document.elements()[0].x, 3.0);
         let notice = app.notice.as_ref().expect("a banner");
-        assert!(notice.text.contains("changed on disk"), "{}", notice.text);
-        // Saving now overwrites the outside version, as the banner says.
-        app.save_now();
+        assert!(notice.conflict && notice.text.contains("changed on disk"), "{}", notice.text);
+        // Further edits don't overwrite the outside version.
+        nudge(&mut app, 1.0);
+        app.autosave(&Context::default());
+        assert!(app.doc.as_ref().unwrap().save_at.is_none(), "autosave is paused");
+        assert_eq!(file_x(&path), 500.0);
+    }
+
+    #[test]
+    fn keep_mine_overwrites_the_outside_version() {
+        let (mut app, _dir, path, _) = conflicted("keep-mine");
+        app.keep_mine();
         assert_eq!(file_x(&path), 3.0);
+        assert!(app.notice.is_none() && !app.doc.as_ref().unwrap().conflict);
+    }
+
+    #[test]
+    fn load_theirs_discards_our_edits() {
+        let (mut app, _dir, path, generation) = conflicted("load-theirs");
+        app.load_theirs();
+        pump(&mut app, |a| scene_id(a) != generation);
+        assert_eq!(app.doc.as_ref().unwrap().document.elements()[0].x, 500.0);
+        assert_eq!(file_x(&path), 500.0);
+    }
+
+    #[test]
+    fn quitting_during_a_conflict_saves_our_edits_to_a_copy() {
+        let (mut app, _dir, path, _) = conflicted("quit-conflict");
+        app.save_now();
+        assert_eq!(file_x(&path), 500.0, "the outside version is untouched");
+        let copy = path.with_file_name("edit (my edits).excalidraw");
+        assert_eq!(file_x(&copy), 3.0);
+        assert_eq!(conflict_copy_path(&path), path.with_file_name("edit (my edits 2).excalidraw"));
+        let md = Path::new("/n/a.excalidraw.md");
+        assert_eq!(conflict_copy_path(md), Path::new("/n/a (my edits).excalidraw.md"));
     }
 
     #[test]
