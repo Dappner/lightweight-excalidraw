@@ -4,6 +4,7 @@
 //! placeholder (elements drawn as plain bounding boxes) until the real renderer lands.
 
 pub mod model;
+pub mod rough;
 
 pub use model::{Element, Scene};
 pub use tiny_skia;
@@ -101,11 +102,7 @@ impl Scene {
 
     /// Background colour from `appState.viewBackgroundColor`, white if absent.
     pub fn background(&self) -> tiny_skia::Color {
-        self.app_state
-            .view_background_color
-            .as_deref()
-            .and_then(model::parse_color)
-            .unwrap_or(tiny_skia::Color::WHITE)
+        self.app_state.view_background_color.as_deref().and_then(model::parse_color).unwrap_or(tiny_skia::Color::WHITE)
     }
 }
 
@@ -118,7 +115,8 @@ pub fn render(scene: &Scene, pixmap: &mut tiny_skia::PixmapMut<'_>, transform: t
     let stroke = tiny_skia::Stroke { width: 1.0, ..Default::default() };
     for el in &scene.elements {
         let b = el.bounds();
-        let Some(rect) = tiny_skia::Rect::from_ltrb(b.min_x, b.min_y, b.max_x.max(b.min_x + 1.0), b.max_y.max(b.min_y + 1.0))
+        let Some(rect) =
+            tiny_skia::Rect::from_ltrb(b.min_x, b.min_y, b.max_x.max(b.min_x + 1.0), b.max_y.max(b.min_y + 1.0))
         else {
             continue;
         };

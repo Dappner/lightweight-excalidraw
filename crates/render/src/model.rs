@@ -58,7 +58,12 @@ impl Element {
                 max_x = max_x.max(*px);
                 max_y = max_y.max(*py);
             }
-            return Bounds { min_x: self.x + min_x, min_y: self.y + min_y, max_x: self.x + max_x, max_y: self.y + max_y };
+            return Bounds {
+                min_x: self.x + min_x,
+                min_y: self.y + min_y,
+                max_x: self.x + max_x,
+                max_y: self.y + max_y,
+            };
         }
         Bounds { min_x: self.x, min_y: self.y, max_x: self.x + self.width, max_y: self.y + self.height }
     }

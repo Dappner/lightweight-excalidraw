@@ -1,0 +1,13 @@
+{
+  "name": "rough-reference",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Captures real Rough.js 4.6.4 operation sequences for the Rust port's unit tests",
+  "scripts": {
+    "generate": "node generate.mjs ../../tests/data/rough_reference.json"
+  },
+  "dependencies": {
+    "roughjs": "4.6.4"
+  }
+}
