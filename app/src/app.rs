@@ -119,6 +119,10 @@ enum Event {
         path: PathBuf,
         result: Result<Scene, String>,
     },
+    /// A file chosen in the Open dialog.
+    Picked(PathBuf),
+    /// Where the Export dialog said to save.
+    ExportTo(PathBuf),
     /// The open file (or its folder) changed on disk.
     FileChanged,
     Exported(Result<PathBuf, String>),
@@ -223,6 +227,8 @@ impl App {
                     let Some(loading) = self.loading.take_if(|l| l.id == id) else { continue };
                     self.loaded(path, result, loading.explicit);
                 }
+                Event::Picked(path) => self.open(&path, true),
+                Event::ExportTo(target) => self.export_to(target),
                 Event::FileChanged => self.reload_at = Some(Instant::now() + RELOAD_DEBOUNCE),
                 Event::Exported(Ok(path)) => self.notify(format!("Exported {}", file_name(&path)), false),
                 Event::Exported(Err(e)) => self.notify(format!("Export failed: {e}"), true),
@@ -284,10 +290,14 @@ impl App {
     fn run(&mut self, ctx: &Context, command: Command) {
         match command {
             Command::Open => {
-                let picked = rfd::FileDialog::new().add_filter("Excalidraw drawing", &["excalidraw", "md"]).pick_file();
-                if let Some(path) = picked {
-                    self.open(&path, true);
-                }
+                let start = self.doc.as_ref().and_then(|d| d.path.parent().map(Path::to_path_buf));
+                self.ask_for_file(
+                    move || {
+                        let dialog = rfd::FileDialog::new().add_filter("Excalidraw drawing", &["excalidraw", "md"]);
+                        start.map_or(dialog.clone(), |dir| dialog.set_directory(dir)).pick_file()
+                    },
+                    Event::Picked,
+                );
             }
             Command::QuickOpen => {
                 self.quick_open = match self.quick_open {
@@ -309,25 +319,53 @@ impl App {
         }
     }
 
-    /// Asks where to save, then exports PNG (at 2×) or SVG, by the chosen extension.
+    /// Asks where to save; the answer comes back as [`Event::ExportTo`].
     fn export(&mut self) {
         let Some(doc) = &self.doc else { return };
+        let (name, start) = (format!("{}.png", display_stem(&doc.path)), doc.path.parent().map(Path::to_path_buf));
+        self.ask_for_file(
+            move || {
+                let dialog = rfd::FileDialog::new()
+                    .set_file_name(name)
+                    .add_filter("PNG image", &["png"])
+                    .add_filter("SVG image", &["svg"]);
+                start.map_or(dialog.clone(), |dir| dialog.set_directory(dir)).save_file()
+            },
+            Event::ExportTo,
+        );
+    }
+
+    /// Exports the open drawing to `target`: SVG or PNG (at 2×), by its extension.
+    fn export_to(&mut self, mut target: PathBuf) {
+        let Some(doc) = &self.doc else { return };
         let scene = doc.scene.clone();
-        let picked = rfd::FileDialog::new()
-            .set_file_name(format!("{}.png", display_stem(&doc.path)))
-            .add_filter("PNG image", &["png"])
-            .add_filter("SVG image", &["svg"])
-            .save_file();
-        let Some(mut target) = picked else { return };
         if target.extension().is_none() {
             target.set_extension("png");
         }
         let (tx, ctx) = (self.events_tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let result = export_to(&scene, &target).map(|()| target);
+            let result = export_file(&scene, &target).map(|()| target);
             let _ = tx.send(Event::Exported(result));
             ctx.request_repaint();
         });
+    }
+
+    /// Shows a file dialog and sends `event` with the file chosen, if any. macOS panels run
+    /// their own modal loop and must be shown from the main thread; elsewhere a dialog would
+    /// freeze the window (and get it reported as not responding), so it runs on its own thread.
+    fn ask_for_file(&self, ask: impl FnOnce() -> Option<PathBuf> + Send + 'static, event: fn(PathBuf) -> Event) {
+        let (tx, ctx) = (self.events_tx.clone(), self.ctx.clone());
+        let answer = move || {
+            if let Some(path) = ask() {
+                let _ = tx.send(event(path));
+                ctx.request_repaint();
+            }
+        };
+        if cfg!(target_os = "macos") {
+            answer();
+        } else {
+            std::thread::spawn(answer);
+        }
     }
 
     fn handle_drops(&mut self, ctx: &Context) {
@@ -367,9 +405,11 @@ impl App {
     fn track_window(&mut self, ctx: &Context) {
         let info = ctx.input(|i| i.viewport().clone());
         let settled = info.minimized != Some(true) && info.fullscreen != Some(true) && info.maximized != Some(true);
-        if let (true, Some(inner)) = (settled, info.inner_rect) {
+        if settled {
+            // Wayland doesn't say where windows are, but the size is always known.
+            let size = info.inner_rect.map_or_else(|| ctx.content_rect().size(), |r| r.size());
             let frame = WindowFrame {
-                size: [inner.width().round(), inner.height().round()],
+                size: [size.x.round(), size.y.round()],
                 position: info.outer_rect.map(|r| [r.min.x.round(), r.min.y.round()]),
             };
             if self.config.window != Some(frame) {
@@ -430,7 +470,7 @@ impl App {
     }
 }
 
-fn export_to(scene: &Scene, target: &Path) -> Result<(), String> {
+fn export_file(scene: &Scene, target: &Path) -> Result<(), String> {
     let opts = ExportOptions { scale: EXPORT_SCALE, ..ExportOptions::default() };
     if target.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         std::fs::write(target, excalidraw_render::render_to_svg(scene, &opts)).map_err(|e| e.to_string())
@@ -501,6 +541,33 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::tests::TempDir;
+
+    const DRAWING: &str = r##"{"elements":[{"id":"a","type":"rectangle","x":0,"y":0,"width":100,"height":50,
+        "strokeColor":"#000000","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":2,
+        "roughness":0,"opacity":100,"angle":0,"seed":1}],"appState":{"viewBackgroundColor":"#ffffff"}}"##;
+
+    fn app_with(files: Vec<PathBuf>) -> App {
+        App::new(&Context::default(), Config::default(), Recents::default(), files)
+    }
+
+    /// Runs the app's event handling until `done` or five seconds pass.
+    fn pump(app: &mut App, done: impl Fn(&App) -> bool) {
+        pump_for(app, Duration::from_secs(5), done);
+    }
+
+    fn pump_for(app: &mut App, limit: Duration, done: impl Fn(&App) -> bool) {
+        let start = Instant::now();
+        while !done(app) && start.elapsed() < limit {
+            app.handle_events();
+            app.reload_when_due(&Context::default());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn scene_id(app: &App) -> u64 {
+        app.doc.as_ref().map_or(0, |d| d.scene_id)
+    }
 
     #[test]
     fn supported_files_are_excalidraw_json_and_obsidian_markdown() {
@@ -517,5 +584,106 @@ mod tests {
         assert_eq!(display_stem(Path::new("/x/Synth Jam.excalidraw")), "Synth Jam");
         assert_eq!(display_stem(Path::new("/x/Notes.excalidraw.md")), "Notes");
         assert_eq!(display_stem(Path::new("/x/plain.json")), "plain");
+    }
+
+    #[test]
+    fn opening_a_file_shows_it_and_remembers_it() {
+        let dir = TempDir::new("open");
+        let path = dir.0.join("one.excalidraw");
+        std::fs::write(&path, DRAWING).unwrap();
+        let mut app = app_with(vec![path.clone()]);
+        pump(&mut app, |a| a.doc.is_some());
+        let doc = app.doc.as_ref().expect("loaded");
+        assert_eq!(doc.path, std::fs::canonicalize(&path).unwrap());
+        assert_eq!(doc.scene.elements.len(), 1);
+        assert_eq!(app.recents.entries().len(), 1);
+        assert_eq!(app.recents.entries()[0].path, doc.path);
+        assert!(app.notice.is_none());
+    }
+
+    #[test]
+    fn a_file_that_fails_to_open_leaves_the_current_drawing_and_says_why() {
+        let dir = TempDir::new("open-bad");
+        let good = dir.0.join("good.excalidraw");
+        std::fs::write(&good, DRAWING).unwrap();
+        let mut app = app_with(vec![good.clone()]);
+        pump(&mut app, |a| a.doc.is_some());
+
+        let bad = dir.0.join("bad.excalidraw");
+        std::fs::write(&bad, "not json").unwrap();
+        app.open(&bad, true);
+        pump(&mut app, |a| a.notice.is_some());
+        assert_eq!(app.doc.as_ref().unwrap().path, std::fs::canonicalize(&good).unwrap());
+        let notice = app.notice.as_ref().unwrap();
+        assert!(notice.error && notice.text.contains("bad.excalidraw"), "{}", notice.text);
+        assert_eq!(app.recents.entries().len(), 1, "a failed open isn't remembered");
+    }
+
+    #[test]
+    fn reload_keeps_the_last_good_scene_on_a_parse_error_and_recovers() {
+        let dir = TempDir::new("reload");
+        let path = dir.0.join("live.excalidraw");
+        std::fs::write(&path, DRAWING).unwrap();
+        let mut app = app_with(vec![path.clone()]);
+        pump(&mut app, |a| a.doc.is_some());
+        let first = scene_id(&app);
+        let view = app.canvas.view;
+
+        std::fs::write(&path, "{ \"elements\": [").unwrap();
+        app.open(&path, false);
+        pump(&mut app, |a| a.notice.is_some());
+        assert_eq!(scene_id(&app), first, "the good scene is kept");
+        assert_eq!(app.doc.as_ref().unwrap().scene.elements.len(), 1);
+        assert!(app.notice.as_ref().unwrap().text.starts_with("Couldn't reload"));
+
+        std::fs::write(&path, DRAWING.replace("\"x\":0", "\"x\":500")).unwrap();
+        app.open(&path, false);
+        pump(&mut app, |a| scene_id(a) != first);
+        assert!(scene_id(&app) > first);
+        assert!(app.notice.is_none(), "a good load clears the error");
+        assert_eq!(app.canvas.view, view, "reloading keeps the view");
+        assert_eq!(app.recents.entries().len(), 1, "a reload isn't a new visit");
+    }
+
+    #[test]
+    fn editing_the_file_reloads_it_by_itself_after_a_debounce() {
+        let dir = TempDir::new("watch");
+        let path = dir.0.join("watched.excalidraw");
+        std::fs::write(&path, DRAWING).unwrap();
+        let mut app = app_with(vec![path.clone()]);
+        pump(&mut app, |a| a.doc.is_some());
+        assert!(app.watcher.is_some());
+        let first = scene_id(&app);
+
+        // Editors save by writing a temporary file and renaming it over the original.
+        let temp = dir.0.join(".watched.excalidraw.swp");
+        std::fs::write(&temp, DRAWING.replace("\"x\":0", "\"x\":900")).unwrap();
+        std::fs::rename(&temp, &path).unwrap();
+        pump(&mut app, |a| scene_id(a) != first);
+        assert!(scene_id(&app) > first, "the change was picked up");
+        assert_eq!(app.doc.as_ref().unwrap().scene.elements[0].x, 900.0);
+
+        // Reading the file doesn't count as a change, so nothing keeps reloading.
+        let settled = scene_id(&app);
+        pump_for(&mut app, Duration::from_millis(700), |_| false);
+        assert_eq!(scene_id(&app), settled);
+    }
+
+    #[test]
+    fn exports_png_and_svg_by_extension() {
+        let dir = TempDir::new("export");
+        let scene = excalidraw_render::load_str(DRAWING).unwrap();
+        let png = dir.0.join("out.png");
+        export_file(&scene, &png).unwrap();
+        let pixmap = tiny_skia::Pixmap::load_png(&png).unwrap();
+        // 100 x 50 plus the default padding, at 2x.
+        assert_eq!((pixmap.width(), pixmap.height()), ((100 + 2 * 10) * 2, (50 + 2 * 10) * 2));
+
+        let svg = dir.0.join("out.SVG");
+        export_file(&scene, &svg).unwrap();
+        assert!(std::fs::read_to_string(&svg).unwrap().contains("<svg"));
+
+        let empty = excalidraw_render::load_str(r#"{"elements":[]}"#).unwrap();
+        assert!(export_file(&empty, &dir.0.join("empty.png")).is_err());
     }
 }
