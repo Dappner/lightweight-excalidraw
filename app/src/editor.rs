@@ -118,6 +118,8 @@ pub struct Editor {
     /// The canvas zoom, set before each batch of events; thresholds scale with it.
     pub zoom: f64,
     last_click: Option<(f64, Point)>,
+    /// The press in progress is the second of a double click: it acts when released as a click.
+    pending_double: bool,
     /// The last pointer position in scene units.
     pub pointer: Option<Point>,
 }
@@ -132,6 +134,7 @@ impl Default for Editor {
             text: None,
             zoom: 1.0,
             last_click: None,
+            pending_double: false,
             pointer: None,
         }
     }
@@ -245,8 +248,12 @@ impl Editor {
         });
         match self.tool {
             Tool::Hand => {}
-            Tool::Selection if double => self.double_click(doc, p),
-            Tool::Selection => self.select_down(doc, p, m),
+            Tool::Selection => {
+                // Like the browser's `dblclick`, it fires on release, so press-and-drag after a click
+                // still drags.
+                self.pending_double = double;
+                self.select_down(doc, p, m);
+            }
             Tool::Text => self.text_tool_down(doc, p),
             Tool::Eraser => {
                 let mut hits = Vec::new();
@@ -318,7 +325,7 @@ impl Editor {
                         let ids = doc.selection().to_vec();
                         doc.duplicate(&ids, Point::new(0.0, 0.0));
                     }
-                    *moved = doc.begin_move(*down);
+                    *moved = doc.begin_move(*down, zoom);
                 }
                 if let Some(g) = moved {
                     doc.move_selection(g, p, m);
@@ -356,7 +363,7 @@ impl Editor {
             Gesture::None => {}
             Gesture::BoxSelect { start, current, .. } => {
                 if start == current {
-                    self.last_click = Some((time, p));
+                    self.clicked(doc, p, time);
                 }
             }
             Gesture::Press { hit, was_selected, shift, moved, .. } => match moved {
@@ -372,14 +379,14 @@ impl Editor {
                             doc.set_selection(&[id]);
                         }
                     }
-                    self.last_click = Some((time, p));
+                    self.clicked(doc, p, time);
                 }
             },
             Gesture::Resize { g, .. } => {
-                doc.finish_resize(g);
+                doc.finish_resize(g, zoom);
             }
             Gesture::Rotate(g) => {
-                doc.finish_rotate(g);
+                doc.finish_rotate(g, zoom);
             }
             Gesture::PointDrag { g, .. } => {
                 doc.finish_point_drag(g, zoom, m);
@@ -395,6 +402,15 @@ impl Editor {
                     doc.delete(&hits);
                 }
             }
+        }
+    }
+
+    /// A press and release without dragging: the second of two quick ones is a double click.
+    fn clicked(&mut self, doc: &mut Document, p: Point, time: f64) {
+        if std::mem::take(&mut self.pending_double) {
+            self.double_click(doc, p);
+        } else {
+            self.last_click = Some((time, p));
         }
     }
 
@@ -654,15 +670,17 @@ mod tests {
         ed: Editor,
         doc: Document,
         time: f64,
+        /// Seconds between presses.
+        step: f64,
     }
 
     impl Rig {
         fn new(xs: &[f64]) -> Self {
-            Self { ed: Editor::default(), doc: drawing(xs), time: 0.0 }
+            Self { ed: Editor::default(), doc: drawing(xs), time: 0.0, step: 1.0 }
         }
 
         fn down(&mut self, p: Point, m: Modifiers) {
-            self.time += 1.0;
+            self.time += self.step;
             self.ed.pointer_down(&mut self.doc, p, m, self.time);
         }
 
@@ -924,6 +942,7 @@ mod tests {
     #[test]
     fn double_click_on_empty_canvas_creates_text_and_on_a_shape_labels_it() {
         let mut r = Rig::new(&[0.0]);
+        r.step = 0.1;
         r.click(at(400.0, 400.0), NONE);
         r.click(at(400.0, 400.0), NONE);
         assert!(r.ed.is_editing_text(), "double click on empty canvas");
@@ -932,6 +951,9 @@ mod tests {
         assert_eq!(r.live().iter().filter(|e| e.kind == "text").count(), 1);
 
         r.ed.command(&mut r.doc, Command::Escape);
+        r.step = 1.0;
+        r.click(at(500.0, 500.0), NONE);
+        r.step = 0.1;
         r.click(at(50.0, 50.0), NONE);
         r.click(at(50.0, 50.0), NONE);
         assert!(r.ed.is_editing_text(), "double click on a shape");

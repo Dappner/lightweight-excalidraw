@@ -25,27 +25,24 @@ fn family_name(family: i64) -> String {
 }
 
 /// Registers the TTF the renderer draws `family` with, once, so the editor shows the same glyphs.
-/// egui picks the font up on the next frame.
+/// egui picks a new font up on the next frame; until then the default font stands in.
 fn ensure_font(ctx: &Context, family: i64) -> FontFamily {
     let name = family_name(family);
-    let known = ctx.data_mut(|d| {
+    let fam = FontFamily::Name(Arc::from(name.as_str()));
+    let requested = ctx.data_mut(|d| {
         let loaded: &mut std::collections::HashSet<i64> = d.get_temp_mut_or_default(Id::new("loaded-fonts"));
         !loaded.insert(family)
     });
-    if !known {
+    if !requested {
         let font = FontData::from_static(excalidraw_render::text::font_bytes(family));
-        let fam = FontFamily::Name(Arc::from(name.as_str()));
         ctx.add_font(FontInsert::new(
             &name,
             font,
-            vec![
-                InsertFontFamily { family: fam.clone(), priority: epaint_priority_highest() },
-                // Glyphs the font lacks fall back to egui's default font.
-            ],
+            vec![InsertFontFamily { family: fam.clone(), priority: epaint_priority_highest() }],
         ));
         ctx.request_repaint();
     }
-    FontFamily::Name(Arc::from(name.as_str()))
+    if ctx.fonts(|f| f.families().contains(&fam)) { fam } else { FontFamily::Proportional }
 }
 
 fn epaint_priority_highest() -> egui::epaint::text::FontPriority {
@@ -140,7 +137,8 @@ pub fn show(ctx: &Context, m: &Mapper, doc: &Document, session: &mut TextSession
         });
 
     let output = response.inner;
-    if session.fresh {
+    // Take the keyboard once the pointer is up: egui drops focus requested during a press.
+    if session.fresh && !ctx.input(|i| i.pointer.any_down()) {
         session.fresh = false;
         output.response.request_focus();
         // Existing text opens fully selected, as in Excalidraw.

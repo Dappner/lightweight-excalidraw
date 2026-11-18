@@ -133,7 +133,7 @@ enum Event {
     Loaded {
         id: u64,
         path: PathBuf,
-        result: Result<Document, String>,
+        result: Result<Box<Document>, String>,
     },
     /// A file chosen in the Open dialog.
     Picked(PathBuf),
@@ -243,7 +243,7 @@ impl App {
         self.loading = Some(Loading { id, explicit });
         let (tx, ctx) = (self.events_tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let result = Document::load(&path).map_err(|e| e.to_string());
+            let result = Document::load(&path).map(Box::new).map_err(|e| e.to_string());
             let _ = tx.send(Event::Loaded { id, path, result });
             ctx.request_repaint();
         });
@@ -270,9 +270,9 @@ impl App {
         }
     }
 
-    fn loaded(&mut self, path: PathBuf, result: Result<Document, String>, explicit: bool) {
+    fn loaded(&mut self, path: PathBuf, result: Result<Box<Document>, String>, explicit: bool) {
         let document = match result {
-            Ok(document) => document,
+            Ok(document) => *document,
             Err(e) => {
                 // Keep showing the last good scene (if any); the next good load clears this.
                 let verb = if explicit { "open" } else { "reload" };

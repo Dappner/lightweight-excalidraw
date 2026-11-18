@@ -266,11 +266,7 @@ impl Canvas {
                         self.captured = false;
                     }
                 }
-                Event::PointerGone => {
-                    if !self.captured {
-                        editor.pointer_left();
-                    }
-                }
+                Event::PointerGone if !self.captured => editor.pointer_left(),
                 _ => {}
             }
         }
@@ -416,6 +412,8 @@ mod tests {
         time: f64,
         size: Vec2,
         modifiers: EguiModifiers,
+        /// A stand-in for the toolbar: a clickable area over the top strip of the canvas.
+        cover: bool,
     }
 
     impl Harness {
@@ -438,6 +436,7 @@ mod tests {
                 time: 0.0,
                 size: vec2(800.0, 600.0),
                 modifiers: EguiModifiers::NONE,
+                cover: false,
             };
             // Two frames: the first lays the canvas out, the second can hit-test against it.
             h.frame(vec![]);
@@ -454,9 +453,17 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let Self { ctx, canvas, doc, editor, .. } = self;
+            let Self { ctx, canvas, doc, editor, cover, .. } = self;
             let _ = ctx.run(raw, |ctx| {
                 CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| canvas.show(ui, doc, editor, 1));
+                if *cover {
+                    eframe::egui::Area::new(eframe::egui::Id::new("cover"))
+                        .fixed_pos(pos2(300.0, 10.0))
+                        .order(eframe::egui::Order::Foreground)
+                        .show(ctx, |ui| {
+                            ui.allocate_exact_size(vec2(200.0, 40.0), Sense::click());
+                        });
+                }
             });
         }
 
@@ -786,25 +793,16 @@ mod tests {
     fn pointer_input_over_other_ui_does_not_reach_the_canvas() {
         // The toolbar sits above the canvas; a press there must not start a box selection.
         let mut h = Harness::new();
-        h.frame(vec![]);
-        let ctx = h.ctx.clone();
-        let raw = eframe::egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, h.size)),
-            events: vec![Event::PointerMoved(pos2(400.0, 30.0))],
-            ..Default::default()
-        };
-        let Harness { canvas, doc, editor, .. } = &mut h;
-        let _ = ctx.run(raw, |ctx| {
-            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| canvas.show(ui, doc, editor, 1));
-            eframe::egui::Area::new(eframe::egui::Id::new("cover"))
-                .fixed_pos(pos2(300.0, 10.0))
-                .order(eframe::egui::Order::Foreground)
-                .show(ctx, |ui| {
-                    ui.allocate_exact_size(vec2(200.0, 40.0), Sense::click());
-                });
-        });
-        h.frame(vec![Event::PointerMoved(pos2(400.0, 30.0))]);
+        h.cover = true;
+        h.frames(2);
+        h.hover(pos2(400.0, 30.0));
         h.press(PointerButton::Primary, pos2(400.0, 30.0), true);
         assert!(!h.editor.is_dragging());
+        h.press(PointerButton::Primary, pos2(400.0, 30.0), false);
+        // Next to it the canvas still takes the press.
+        h.hover(pos2(100.0, 30.0));
+        h.press(PointerButton::Primary, pos2(100.0, 30.0), true);
+        assert!(h.editor.is_dragging());
+        h.press(PointerButton::Primary, pos2(100.0, 30.0), false);
     }
 }
