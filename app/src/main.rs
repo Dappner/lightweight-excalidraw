@@ -1,6 +1,53 @@
-fn main() {
-    // The viewer window is built in sprint 1 (see AGENTS.md).
-    let path = std::env::args().nth(1).expect("usage: lightweight-excalidraw <file.excalidraw>");
-    let scene = excalidraw_render::load(path.as_ref()).expect("load");
-    println!("{} elements", scene.elements.len());
+mod app;
+mod canvas;
+mod config;
+#[cfg(target_os = "macos")]
+mod finder;
+#[cfg(target_os = "macos")]
+mod memory;
+#[cfg(target_os = "macos")]
+mod menu;
+mod picker;
+mod recents;
+mod render;
+mod theme;
+mod view;
+
+use std::path::PathBuf;
+
+use app::{APP_NAME, App};
+use config::Config;
+use recents::Recents;
+
+fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    memory::relaunch();
+    let config = Config::load();
+    let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    #[cfg(target_os = "macos")]
+    finder::install();
+    let frame = config.window.and_then(config::WindowFrame::sanitized);
+    let options = eframe::NativeOptions {
+        viewport: app::window_builder(frame),
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: egui_wgpu::WgpuConfiguration {
+            // Two drawables instead of three: each is a full-window buffer, and frames here
+            // are cheap to draw.
+            desired_maximum_frame_latency: Some(1),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            {
+                finder::set_context(&cc.egui_ctx);
+                menu::install(&cc.egui_ctx);
+            }
+            Ok(Box::new(App::new(&cc.egui_ctx, config, Recents::load(), files)))
+        }),
+    )
 }

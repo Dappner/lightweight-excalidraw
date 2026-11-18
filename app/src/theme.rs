@@ -1,0 +1,37 @@
+use eframe::egui::Color32;
+
+/// Colours for the app's own surfaces (start screen, palette, notices). The drawing itself
+/// always uses the file's background.
+pub struct Palette {
+    pub content: Color32,
+    pub hover: Color32,
+    pub separator: Color32,
+    pub text: Color32,
+    pub text_weak: Color32,
+    pub accent: Color32,
+    pub error: Color32,
+}
+
+pub fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            content: Color32::from_gray(30),
+            hover: Color32::from_gray(40),
+            separator: Color32::from_gray(58),
+            text: Color32::from_gray(225),
+            text_weak: Color32::from_gray(140),
+            accent: Color32::from_rgb(10, 132, 255),
+            error: Color32::from_rgb(255, 105, 97),
+        }
+    } else {
+        Palette {
+            content: Color32::from_gray(246),
+            hover: Color32::from_gray(232),
+            separator: Color32::from_gray(210),
+            text: Color32::from_gray(30),
+            text_weak: Color32::from_gray(110),
+            accent: Color32::from_rgb(0, 122, 255),
+            error: Color32::from_rgb(200, 40, 30),
+        }
+    }
+}
