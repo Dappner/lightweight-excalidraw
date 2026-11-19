@@ -14,15 +14,18 @@ back into a single `TTF` (no outline changes) so the renderer can embed one file
 | `ComicShanns-Regular.ttf` | 8 (Comic Shanns) | Copyright (c) 2018 Shannon Miwa, (c) 2023 Jesus Gonzalez, (c) 2023 Rodrigo Batista de Moraes, (c) 2024 Fini Jastrow, (c) 2024 Kyle Beechly | MIT (text below) |
 | `CascadiaCode-Regular.ttf` | 3 (Cascadia) | Copyright (c) 2019 Microsoft Corporation, https://github.com/microsoft/cascadia-code | SIL OFL 1.1 |
 | `LiberationSans-Regular.ttf` | 9 (Liberation Sans); also stands in for 2 (Helvetica, a system font in browsers) | Digitized data (c) 2007 Ascender Corporation (Liberation 1.05) | GNU GPL v2 with the Liberation font exception (https://github.com/liberationfonts) |
+| `Inter-Regular.ttf` | none (the app's UI font) | Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter), Inter 4.1 `extras/ttf` | SIL OFL 1.1 |
 | `NotoSansSymbols2-Subset.ttf` | none (fallback) | Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols) | SIL OFL 1.1 |
 | `NotoSansMath-Subset.ttf` | none (fallback) | Copyright 2022 Google LLC (Noto Sans Math) | SIL OFL 1.1 |
+
+Inter is not from Excalidraw either: it is the app's own UI font, unmodified from the Inter 4.1 release.
 
 The two Noto files are not from Excalidraw. They are subsets (arrows, math operators, miscellaneous
 technical symbols, geometric shapes, dingbats; no outline changes) of Noto Sans Symbols 2 v2.008 and
 Noto Sans Math v3.000. The renderer uses them, after the element's own font and Liberation Sans, for
 symbol characters such as the media glyphs and arrows that the browser would take from a system font.
 
-## SIL Open Font License 1.1 (Excalifont, Virgil, Nunito, Lilita One, Cascadia, Noto)
+## SIL Open Font License 1.1 (Excalifont, Virgil, Nunito, Lilita One, Cascadia, Noto, Inter)
 
 The license text below is the one embedded in the Excalifont name table; the other OFL fonts are
 covered by the same license text with their own copyright lines above.

@@ -1040,11 +1040,10 @@ fn renamed_path(from: &Path, name: &str) -> Option<PathBuf> {
     Some(from.with_file_name(format!("{stem}{ext}")))
 }
 
-/// The UI font: egui's default is Ubuntu Light, which is faint and soft at 1x. Liberation Sans
-/// (Helvetica's metrics, already bundled for drawings) is a regular weight; egui's fonts stay as
-/// fallbacks for emoji and symbols.
+/// The UI font: Inter, in place of egui's Ubuntu Light, which is faint and soft at 1x. egui's
+/// fonts stay as fallbacks for emoji and symbols.
 fn set_fonts(ctx: &Context) {
-    static UI_FONT: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Regular.ttf");
+    static UI_FONT: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert("ui".into(), egui::FontData::from_static(UI_FONT).into());
     fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui".into());
