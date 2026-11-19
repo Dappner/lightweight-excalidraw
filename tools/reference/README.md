@@ -17,8 +17,7 @@ pnpm only (never npm/npx). First run: `pnpm install` is done automatically by th
 
 ## Reference renders: `scripts/reference.sh [fixture...]`
 
-Renders every `tests/fixtures/**/*.excalidraw` (or just the named fixtures, e.g. `01-perform`,
-`synthetic/arrows`) and writes, mirroring the fixture path:
+Renders every `tests/fixtures/**/*.excalidraw` (or just the named fixtures, e.g. `synthetic/diagram`) and writes, mirroring the fixture path:
 
 - `tests/reference/<name>.svg`: the output of `exportToSvg` at scale 1, fonts embedded as
   `data:font/woff2` `@font-face` rules (subsetted to the characters used). This is the *actual*
@@ -111,4 +110,4 @@ passes per segment, so every edge appears twice with different wobble); dashed
 lines use `stroke-width="2.5"` for an element with strokeWidth 2 (Excalidraw adds 0.5 for dashed/dotted) and
 `stroke-dasharray="8 9"` or `"8 10"` (varies by line; Rough.js dash gap tweaks).
 The whole drawing sits on `<rect width height fill=viewBackgroundColor>`; the svg
-`viewBox` is `0 0 W H` with W = bounds width + 2 x 10 padding (e.g. 1265.76 x 890 for 05-layout-editor).
+`viewBox` is `0 0 W H` with W = bounds width + 2 x 10 padding.

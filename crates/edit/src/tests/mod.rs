@@ -6,7 +6,7 @@ mod roundtrip;
 
 use std::path::{Path, PathBuf};
 
-/// Every `.excalidraw` fixture (the user's drawings and the synthetic ones).
+/// Every `.excalidraw` fixture.
 pub(crate) fn fixtures() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
     let mut out = Vec::new();
@@ -19,7 +19,7 @@ pub(crate) fn fixtures() -> Vec<PathBuf> {
         files.sort();
         out.extend(files);
     }
-    assert!(out.len() >= 12, "fixtures not found");
+    assert!(out.len() >= 7, "fixtures not found");
     out
 }
 

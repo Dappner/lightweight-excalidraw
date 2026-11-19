@@ -1,6 +1,6 @@
 [package]
 name = "lightweight-excalidraw"
-description = "A small, fast, read-only Excalidraw viewer for macOS"
+description = "A small, fast native viewer and editor for .excalidraw files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

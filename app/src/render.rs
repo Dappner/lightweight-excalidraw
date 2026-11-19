@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(full(&settled), full(&exact));
     }
 
-    /// Frame cost while dragging one element of `06-chord-editor`, as the app does it: move, take a
+    /// Frame cost while dragging one element of `synthetic/diagram`, as the app does it: move, take a
     /// snapshot, draw the viewport. Run with
     /// `cargo test --workspace --release -- --ignored --nocapture bench_drag`.
     #[test]
@@ -342,11 +342,11 @@ mod tests {
     fn bench_drag() {
         use excalidraw_edit::{Document, Modifiers, Point};
         let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/06-chord-editor.excalidraw");
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/synthetic/diagram.excalidraw");
         let mut doc = Document::load(&path).unwrap();
-        // The chord pad at (349, 166).
-        doc.set_selection(&["e648".to_string()]);
-        let g = doc.begin_move(Point::new(400.0, 200.0), 0.5).unwrap();
+        // The "Decode" box at (750, 440).
+        doc.set_selection(&["node-2-3".to_string()]);
+        let g = doc.begin_move(Point::new(820.0, 480.0), 0.5).unwrap();
         let scene = doc.snapshot();
         let fit = {
             let b = scene.bounds().unwrap();

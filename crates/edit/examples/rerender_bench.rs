@@ -1,7 +1,7 @@
 //! Re-render benchmark: move one element of a fixture and rebuild + raster the viewport.
 //!
 //! `cargo run --release --example rerender_bench [fixture.excalidraw]` (defaults to
-//! `tests/fixtures/06-chord-editor.excalidraw`). Prints progress and the timings.
+//! `tests/fixtures/synthetic/diagram.excalidraw`). Prints progress and the timings.
 
 use std::time::Instant;
 
@@ -12,7 +12,7 @@ use excalidraw_render::{
 };
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| "tests/fixtures/06-chord-editor.excalidraw".into());
+    let path = std::env::args().nth(1).unwrap_or_else(|| "tests/fixtures/synthetic/diagram.excalidraw".into());
     let mut doc = Document::load(std::path::Path::new(&path)).expect("load");
     println!("{path}: {} elements", doc.elements().len());
 

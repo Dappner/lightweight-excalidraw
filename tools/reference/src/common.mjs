@@ -26,7 +26,7 @@ export function listFixtures(dir = FIXTURES_DIR) {
 }
 
 /**
- * Resolve CLI fixture arguments: a name ("01-perform"), a file name, or a path, with or without
+ * Resolve CLI fixture arguments: a name ("synthetic/diagram"), a file name, or a path, with or without
  * the .excalidraw extension. No arguments means every fixture.
  */
 export function resolveFixtures(args) {

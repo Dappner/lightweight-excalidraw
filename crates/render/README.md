@@ -66,9 +66,9 @@ For pixel-level checks use `scripts/compare.sh` (side-by-side PNGs in `out/compa
 
 ## Synthetic fixtures
 
-`tests/fixtures/synthetic/*.excalidraw` exercise what the user's drawings do not: all fill styles,
+`tests/fixtures/synthetic/*.excalidraw` exercise every renderer feature: all fill styles,
 diamonds, roundness, arrowheads, elbow and curved arrows, labelled arrows, all font families,
-bound text, freedraw, images, frames. They come from
+bound text, freedraw, images, frames, and a busy flowchart (`diagram`) for benchmarks. They come from
 `crates/render/tools/synthetic/gen_synth.py` (fixed seeds, reproducible); references are rendered
 with `scripts/reference.sh synthetic/<name>`.
 

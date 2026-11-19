@@ -54,7 +54,7 @@ fn output_size_matches_excalidraw_reference() {
 #[test]
 fn fixtures_render_something_and_export_svg() {
     let root = repo_root();
-    for name in ["02-control", "synthetic/lines-arrows", "synthetic/text", "synthetic/freedraw"] {
+    for name in ["synthetic/diagram", "synthetic/lines-arrows", "synthetic/text", "synthetic/freedraw"] {
         let scene = load(&root.join(format!("tests/fixtures/{name}.excalidraw"))).unwrap();
         let pixmap = render_to_pixmap(&scene, &ExportOptions::default()).unwrap();
         let dark = pixmap.pixels().iter().filter(|p| p.red() < 128 && p.green() < 128 && p.blue() < 128).count();

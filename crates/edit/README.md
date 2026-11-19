@@ -47,15 +47,15 @@ Everything follows `@excalidraw/excalidraw` 0.18.1 (git tag `v0.18.1`), not gues
 
 ## Benchmark: `cargo run --release --example rerender_bench`
 
-Moves one element of `tests/fixtures/06-chord-editor.excalidraw` (168 elements) and times what the
+Moves one element of `tests/fixtures/synthetic/diagram.excalidraw` (137 elements) and times what the
 app does per frame. Release build, p50:
 
 | viewport | element update + snapshot | display rebuild | full raster | incremental `Renderer` |
 | --- | --- | --- | --- | --- |
-| 1440x900 @1x, medium rectangle | 0.02 ms | 0.05 ms | 15.8 ms | 0.39 ms |
-| 1440x900 @1x, smallest rectangle | 0.02 ms | 0.05 ms | 15.7 ms | 0.17 ms |
-| 2880x1800 @2x, medium rectangle | 0.03 ms | 0.08 ms | 36.4 ms | 0.57 ms |
-| 2880x1800 @2x, smallest rectangle | 0.03 ms | 0.09 ms | 36.6 ms | 0.24 ms |
+| 1440x900 @1x, medium rectangle | 0.04 ms | 0.10 ms | 21.7 ms | 0.89 ms |
+| 1440x900 @1x, smallest rectangle | 0.02 ms | 0.06 ms | 21.7 ms | 0.11 ms |
+| 2880x1800 @2x, medium rectangle | 0.04 ms | 0.13 ms | 53.2 ms | 2.18 ms |
+| 2880x1800 @2x, smallest rectangle | 0.02 ms | 0.08 ms | 53.0 ms | 0.16 ms |
 
 Geometry is cached per element (id + `version`), so a drag rebuilds only the touched elements; the
 raster dominates, which is why `excalidraw_render::Renderer` redraws only the rectangle covering the

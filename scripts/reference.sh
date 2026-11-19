@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Render fixtures with the real @excalidraw/excalidraw (headless Chromium) into tests/reference/.
-# Usage: scripts/reference.sh [fixture...]    e.g. scripts/reference.sh 01-perform
+# Usage: scripts/reference.sh [fixture...]    e.g. scripts/reference.sh synthetic/diagram
 # With no arguments, renders every tests/fixtures/**/*.excalidraw.
 set -euo pipefail
 cd "$(dirname "$0")/../tools/reference"

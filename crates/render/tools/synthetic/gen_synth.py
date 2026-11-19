@@ -2,7 +2,7 @@
 """Generates tests/fixtures/synthetic/*.excalidraw: small drawings that exercise every renderer feature.
 
 Usage: python3 crates/render/tools/synthetic/gen_synth.py tests/fixtures/synthetic
-Then: scripts/reference.sh synthetic/shapes synthetic/lines-arrows synthetic/text synthetic/freedraw synthetic/images synthetic/frames
+Then: scripts/reference.sh synthetic/shapes synthetic/lines-arrows synthetic/text synthetic/freedraw synthetic/images synthetic/frames synthetic/diagram
 (the fixtures use fixed random seeds, so regenerating produces identical files).
 """
 import json, math, os, random, sys
@@ -272,6 +272,102 @@ def frames():
     els.append(rect(260, 190, 120, 80, backgroundColor="#ffec99", strokeColor="#f08c00"))
     return els
 
+# ---------------------------------------------------------------- diagram
+def diagram():
+    """A realistic, busy drawing (~180 elements): a labelled flowchart with bound arrows, arrow labels,
+    sections, notes and a legend. The benchmarks drag `node-2-3` in it."""
+    random.seed(1007)
+    els = []
+    fills = ["#a5d8ff", "#b2f2bb", "#ffec99", "#ffc9c9", "#d0bfff", "#99e9f2"]
+    strokes = ["#1971c2", "#2f9e44", "#f08c00", "#e03131", "#6741d9", "#0c8599"]
+    words = ["Ingest", "Validate", "Parse", "Enrich", "Route", "Queue", "Store", "Index", "Notify", "Render",
+             "Cache", "Retry", "Audit", "Export", "Merge", "Split", "Score", "Review", "Publish", "Archive",
+             "Fetch", "Decode", "Resize", "Upload", "Sync", "Batch", "Sign", "Verify", "Report", "Done"]
+    cols, rows, cw, rh, x0, y0 = 6, 5, 230, 150, 60, 140
+    els.append(text(x0, 40, "Processing pipeline", size=36))
+    els.append(text(x0, 90, "synthetic fixture: shapes, bound labels and arrows, sections, notes", size=16,
+                    strokeColor="#868e96"))
+    # section backgrounds behind each pair of rows
+    for i, (r0, r1, name) in enumerate(((0, 1, "Input"), (2, 3, "Core"), (4, 4, "Output"))):
+        sy = y0 + r0 * rh - 20
+        els.append(rect(x0 - 30, sy, cols * cw + 20, (r1 - r0 + 1) * rh, backgroundColor=["#f8f9fa", "#fff9db", "#ebfbee"][i],
+                        strokeColor="#ced4da", strokeStyle="dashed", strokeWidth=1, roundness={"type": 3}))
+        els.append(text(x0 + cols * cw - 120, sy + 8, name, size=16, strokeColor="#868e96"))
+    shapes_ = {}
+    for r in range(rows):
+        for c in range(cols):
+            sid = f"node-{r}-{c}"
+            kind = (rect, rect, ellipse, rect, diamond, rect)[(r + c) % 6]
+            w, h = (150, 80) if kind is not diamond else (160, 100)
+            x, y = x0 + c * cw, y0 + r * rh + (80 - h) / 2
+            k = (r * cols + c) % 6
+            s = kind(x, y, w, h, id=sid, backgroundColor=fills[k], strokeColor=strokes[k],
+                     fillStyle=("solid", "hachure", "cross-hatch")[(r + 2 * c) % 3],
+                     roundness={"type": 3} if kind is rect else ({"type": 2} if kind is diamond else None))
+            label = words[r * cols + c]
+            tw, th = len(label) * 20 * 0.55, 25
+            t = text(x + (w - tw) / 2, y + (h - th) / 2, label, size=20, container=sid, align="center",
+                     valign="middle", w=tw, h=th, id=sid + "-t")
+            s["boundElements"] = [{"type": "text", "id": t["id"]}]
+            shapes_[(r, c)] = s
+            els += [s, t]
+
+    def connect(a, b, label=None, **kw):
+        sa, sb = shapes_[a], shapes_[b]
+        if a[0] == b[0]:  # same row: right edge to left edge
+            sx, sy = sa["x"] + sa["width"] + 5, sa["y"] + sa["height"] / 2
+            ex, ey = sb["x"] - 5, sb["y"] + sb["height"] / 2
+        else:  # next row: bottom to top
+            sx, sy = sa["x"] + sa["width"] / 2, sa["y"] + sa["height"] + 5
+            ex, ey = sb["x"] + sb["width"] / 2, sb["y"] - 5
+        aid = nid("a")
+        pts = [[0, 0], [ex - sx, ey - sy]]
+        if a[0] != b[0] and a[1] != b[1]:
+            pts = [[0, 0], [0, (ey - sy) / 2], [ex - sx, (ey - sy) / 2], [ex - sx, ey - sy]]
+        arrow = linear("arrow", sx, sy, pts, id=aid, endArrowhead="arrow", roundness={"type": 2},
+                       startBinding={"elementId": sa["id"], "focus": 0, "gap": 5},
+                       endBinding={"elementId": sb["id"], "focus": 0, "gap": 5}, **kw)
+        arrow["x"], arrow["y"] = sx, sy
+        sa["boundElements"].append({"type": "arrow", "id": aid})
+        sb["boundElements"].append({"type": "arrow", "id": aid})
+        els.append(arrow)
+        if label:
+            tw, th = len(label) * 16 * 0.55, 20
+            mx, my = sx + pts[len(pts) // 2 - 1][0] / 2 + pts[len(pts) // 2][0] / 2, sy + pts[len(pts) // 2][1] / 2
+            t = text(mx - tw / 2, my - th / 2, label, size=16, container=aid, align="center", valign="middle",
+                     w=tw, h=th, id=aid + "-t")
+            arrow["boundElements"] = [{"type": "text", "id": t["id"]}]
+            els.append(t)
+
+    labels = iter(["ok", "yes", "no", "retry", "async", "batch", "fail", "next", "done", "skip"])
+    for r in range(rows):
+        for c in range(cols - 1):
+            connect((r, c), (r, c + 1), next(labels, None) if (r + c) % 3 == 0 else None,
+                    strokeStyle=("solid", "dashed", "dotted")[(r + c) % 3])
+        if r < rows - 1:
+            connect((r, cols - 1), (r + 1, 0))
+            connect((r, 2), (r + 1, 3), strokeColor="#868e96")
+    # sticky notes with multi-line text
+    for i in range(6):
+        nx, ny = x0 + cols * cw + 20, y0 + i * 120
+        note = rect(nx, ny, 200, 100, backgroundColor="#fff3bf", strokeColor="#f08c00", roughness=2, roundness={"type": 3})
+        els.append(note)
+        els.append(text(nx + 12, ny + 12, f"Note {i + 1}:\ncheck the {words[i * 5].lower()}\nstep first", size=16))
+    # legend
+    lx, ly = x0, y0 + rows * rh + 20
+    els.append(text(lx, ly, "Legend", size=20))
+    for i, (s, f) in enumerate(zip(strokes, fills)):
+        els.append(rect(lx + i * 140, ly + 36, 30, 30, backgroundColor=f, strokeColor=s))
+        els.append(text(lx + i * 140 + 40, ly + 40, f"stage {i + 1}", size=16))
+    els.append(linear("line", lx, ly + 90, [[0, 0], [cols * cw, 0]], strokeColor="#ced4da", strokeWidth=1))
+    # a few freehand marks and a circled area
+    els.append(freedraw(x0 + 2 * cw - 30, y0 + 2 * rh - 30, [[110 * math.cos(t) + random.uniform(-2, 2) + 110,
+                                                               70 * math.sin(t) + random.uniform(-2, 2) + 70]
+                                                              for t in [i / 50 * 2 * math.pi for i in range(51)]],
+                        strokeColor="#e03131"))
+    els.append(text(x0 + 2 * cw + 200, y0 + 2 * rh - 40, "hot path", size=20, strokeColor="#e03131", angle=-0.2))
+    return els
+
 os.makedirs(OUT, exist_ok=True)
 save("shapes", shapes())
 save("lines-arrows", lines())
@@ -282,4 +378,5 @@ sc = scene(els); sc["files"] = files
 with open(os.path.join(OUT, "images.excalidraw"), "w") as f:
     json.dump(sc, f, indent=1)
 save("frames", frames())
+save("diagram", diagram())
 print("wrote synthetic fixtures to", OUT)
