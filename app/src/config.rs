@@ -15,9 +15,67 @@ pub struct Config {
     pub window: Option<WindowFrame>,
     /// Stroke, fill, font and the other defaults for the next element (`currentItem*`).
     pub style: excalidraw_edit::ItemStyle,
+    /// What the Settings window changes.
+    pub settings: Settings,
+    /// The tabs open when the app last changed them, to reopen on launch.
+    pub session: Session,
     /// Where the settings are saved; `None` keeps them in memory only (tests).
     #[serde(skip)]
     path: Option<PathBuf>,
+}
+
+/// The choices in the Settings window (⌘,).
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    /// Open the window where and as big as it was last time (off: the default size, centred).
+    pub remember_window: bool,
+    /// Reopen the drawings that were open at quit.
+    pub reopen_tabs: bool,
+    /// Where New Drawing puts its drafts; `None` is the `drafts` folder in the support folder.
+    pub drafts_folder: Option<PathBuf>,
+    pub appearance: Appearance,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { remember_window: true, reopen_tabs: true, drafts_folder: None, appearance: Appearance::System }
+    }
+}
+
+/// The app's own screens (start screen, tabs, palette); drawings keep their own background.
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub fn theme(self) -> eframe::egui::ThemePreference {
+        match self {
+            Appearance::System => eframe::egui::ThemePreference::System,
+            Appearance::Light => eframe::egui::ThemePreference::Light,
+            Appearance::Dark => eframe::egui::ThemePreference::Dark,
+        }
+    }
+}
+
+/// The open tabs, in order, and which one was showing.
+#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct Session {
+    pub tabs: Vec<PathBuf>,
+    pub active: usize,
+}
+
+impl Config {
+    /// Where New Drawing puts drafts.
+    pub fn drafts_dir(&self) -> Option<PathBuf> {
+        self.settings.drafts_folder.clone().or_else(|| support_file("drafts"))
+    }
 }
 
 /// The window's content size and, where the platform tells us, its top-left corner, in points.

@@ -57,6 +57,8 @@ pub struct Gallery {
     selected: Option<usize>,
     rename: Option<Rename>,
     search_id: Id,
+    /// The drafts folder, shown as "Drafts" instead of its path.
+    pub drafts: Option<PathBuf>,
 }
 
 impl Gallery {
@@ -69,6 +71,7 @@ impl Gallery {
             selected: None,
             rename: None,
             search_id: Id::new("gallery-search"),
+            drafts: None,
         };
         gallery.refresh(recents);
         gallery
@@ -379,7 +382,11 @@ impl Gallery {
         let age = if missing { "missing".to_string() } else { format_age(self.items[index].opened, now) };
         let age_galley = line(ui, age, 12.0, weak, 100.0);
         let age_pos = pos2(rect.right() - INSET - 2.0 - age_galley.size().x, thumb_rect.bottom() + 33.0);
-        let folder = path.parent().map(|p| tidy(self.home.as_deref(), p)).unwrap_or_default();
+        let folder = match path.parent() {
+            Some(dir) if self.drafts.as_deref() == Some(dir) => "Drafts".to_string(),
+            Some(dir) => tidy(self.home.as_deref(), dir),
+            None => String::new(),
+        };
         let folder_width = age_pos.x - 8.0 - left;
         painter.galley(pos2(left, thumb_rect.bottom() + 33.0), line(ui, folder, 12.0, weak, folder_width), weak);
         painter.galley(age_pos, age_galley, weak);

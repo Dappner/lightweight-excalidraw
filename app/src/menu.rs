@@ -74,6 +74,8 @@ pub fn install(ctx: &egui::Context) {
             vec![
                 System(format!("About {APP_NAME}"), sel!(orderFrontStandardAboutPanel:), "", none),
                 Separator,
+                Item("Settings…", Command::Settings, ",", cmd),
+                Separator,
                 System(format!("Hide {APP_NAME}"), sel!(hide:), "h", cmd),
                 System("Hide Others".into(), sel!(hideOtherApplications:), "h", cmd_option),
                 System("Show All".into(), sel!(unhideAllApplications:), "", none),
@@ -87,6 +89,9 @@ pub fn install(ctx: &egui::Context) {
                 Item("New Drawing…", Command::NewDrawing, "n", cmd),
                 Item("Open…", Command::Open, "o", cmd),
                 Item("Open Recent…", Command::QuickOpen, "k", cmd),
+                Separator,
+                Item("Save", Command::Save, "s", cmd),
+                Item("Save As…", Command::SaveAs, "s", cmd_shift),
                 Separator,
                 Item("Reload", Command::Reload, "r", cmd),
                 Item("Export…", Command::Export, "e", cmd_shift),

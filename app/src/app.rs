@@ -51,6 +51,10 @@ const NEW_FILE_NAME: &str = "Untitled.excalidraw";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
     NewDrawing,
+    /// Writes the drawing now; a draft is named and saved somewhere first (Save As).
+    Save,
+    SaveAs,
+    Settings,
     Open,
     QuickOpen,
     Reload,
@@ -75,6 +79,9 @@ const SHORTCUTS: &[(Command, egui::KeyboardShortcut)] = {
     const CMD_SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::COMMAND };
     &[
         (Command::NewDrawing, Shortcut::new(CMD, Key::N)),
+        (Command::SaveAs, Shortcut::new(CMD_SHIFT, Key::S)),
+        (Command::Save, Shortcut::new(CMD, Key::S)),
+        (Command::Settings, Shortcut::new(CMD, Key::Comma)),
         (Command::Open, Shortcut::new(CMD, Key::O)),
         (Command::QuickOpen, Shortcut::new(CMD, Key::K)),
         (Command::Reload, Shortcut::new(CMD, Key::R)),
@@ -173,8 +180,13 @@ enum Event {
     },
     /// A file chosen in the Open dialog.
     Picked(PathBuf),
-    /// Where the New Drawing dialog said to create the file.
-    Create(PathBuf),
+    /// Where the Save As dialog said to put tab `tab`'s drawing.
+    SaveAs {
+        tab: u64,
+        target: PathBuf,
+    },
+    /// The folder chosen for drafts in Settings.
+    DraftsFolder(PathBuf),
     /// Where the Export dialog said to save the drawing it was opened for.
     ExportTo(PathBuf, Arc<Scene>),
     /// An open file (or its folder) changed on disk.
@@ -268,13 +280,17 @@ pub struct App {
     toolbar: Toolbar,
     style_bar: StyleBar,
     autopilot: Option<Autopilot>,
+    settings_open: bool,
+    /// While reopening last session's tabs: the one to show.
+    restore_active: Option<PathBuf>,
 }
 
 impl App {
     pub fn new(ctx: &Context, config: Config, recents: Recents, files: Vec<PathBuf>) -> Self {
         set_fonts(ctx);
         let (events_tx, events) = channel();
-        let gallery = Gallery::new(ctx, &recents, crate::config::support_file("thumbnails"));
+        let mut gallery = Gallery::new(ctx, &recents, crate::config::support_file("thumbnails"));
+        gallery.drafts = config.drafts_dir().map(|d| canonical(&d));
         let mut app = Self {
             ctx: ctx.clone(),
             config,
@@ -300,7 +316,17 @@ impl App {
             toolbar: Toolbar::default(),
             style_bar: StyleBar::default(),
             autopilot: Autopilot::from_env(),
+            settings_open: false,
+            restore_active: None,
         };
+        ctx.set_theme(app.config.settings.appearance.theme());
+        if files.is_empty() && app.config.settings.reopen_tabs {
+            let session = app.config.session.clone();
+            for path in session.tabs.iter().filter(|p| p.exists()) {
+                app.open(path, true);
+            }
+            app.restore_active = session.tabs.get(session.active).filter(|p| p.exists()).cloned();
+        }
         for path in files {
             app.open(&path, true);
         }
@@ -366,7 +392,11 @@ impl App {
                     self.finished.push((loading, path, result));
                 }
                 Event::Picked(path) => self.open(&path, true),
-                Event::Create(path) => self.create(path),
+                Event::SaveAs { tab, target } => self.save_as(tab, target),
+                Event::DraftsFolder(path) => {
+                    self.config.settings.drafts_folder = Some(path);
+                    self.config.save();
+                }
                 Event::ExportTo(target, scene) => self.export_to(target, scene),
                 Event::FileChanged(path) => {
                     if let Some(i) = self.tab_of(&path) {
@@ -384,6 +414,15 @@ impl App {
             }
             let (loading, path, result) = self.finished.remove(0);
             self.loaded(path, result, loading);
+        }
+        // Reopened tabs: the one that was showing is shown again once it's back.
+        if let Some(path) = self.restore_active.clone() {
+            if let Some(i) = self.tab_of(&path) {
+                self.activate(i);
+            }
+            if self.loading.is_empty() {
+                self.restore_active = None;
+            }
         }
     }
 
@@ -498,6 +537,7 @@ impl App {
             // The notice says why; closing would lose the edits.
             return;
         }
+        self.discard_if_empty_draft(i);
         let closed = self.tabs.remove(i);
         if self.shown == Some(closed.tab) {
             self.shown = None;
@@ -520,22 +560,118 @@ impl App {
         self.active = tab_bar::active_after_move(self.active, from, to);
     }
 
-    /// Writes an empty drawing to `path` (the dialog already asked before replacing a file) and
-    /// opens it.
-    fn create(&mut self, path: PathBuf) {
-        let path = new_drawing_path(path);
-        // The file may be open in a tab already, which would then reload as empty.
-        if let Some(i) = self.tab_of(&canonical(&path)) {
-            self.close_tab(i);
-        }
-        let result = Document::new()
-            .to_bytes()
+    /// Starts a drawing at once, as a draft in the drafts folder (autosaved like any file); Save
+    /// names it and moves it somewhere else.
+    fn new_draft(&mut self) {
+        let Some(dir) = self.config.drafts_dir() else {
+            return self.notify("Couldn't find a folder for drafts".into(), true);
+        };
+        let path = (1..)
+            .map(|n| {
+                dir.join(if n == 1 { "Untitled.excalidraw".to_string() } else { format!("Untitled {n}.excalidraw") })
+            })
+            .find(|p| !p.exists())
+            .expect("a free name");
+        let result = std::fs::create_dir_all(&dir)
             .map_err(|e| e.to_string())
+            .and_then(|()| Document::new().to_bytes().map_err(|e| e.to_string()))
             .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
         match result {
             Ok(()) => self.open(&path, true),
-            Err(e) => self.notify(format!("Couldn't create {}: {e}", file_name(&path)), true),
+            Err(e) => self.notify(format!("Couldn't start a drawing in {}: {e}", dir.display()), true),
         }
+    }
+
+    /// Whether `path` is a draft (in the drafts folder).
+    fn is_draft(&self, path: &Path) -> bool {
+        self.config.drafts_dir().is_some_and(|dir| path.starts_with(canonical(&dir)))
+    }
+
+    /// A draft closed with nothing drawn in it isn't worth keeping.
+    fn discard_if_empty_draft(&mut self, i: usize) {
+        let doc = &self.tabs[i];
+        if !self.is_draft(&doc.path) || doc.document.elements().iter().any(|e| !e.is_deleted) {
+            return;
+        }
+        let path = doc.path.clone();
+        let _ = std::fs::remove_file(&path);
+        self.recents.remove(&path);
+        self.gallery.refresh(&self.recents);
+    }
+
+    /// Asks where to save the active drawing; the answer comes back as [`Event::SaveAs`].
+    fn ask_save_as(&mut self) {
+        let Some(doc) = self.doc() else { return };
+        let tab = doc.tab;
+        let name = format!("{}{}", display_stem(&doc.path), drawing_extension(&doc.path));
+        // A draft's folder is the app's own; start where real drawings live.
+        let start = if self.is_draft(&doc.path) {
+            let drafts = self.config.drafts_dir().map(|d| canonical(&d));
+            self.recents
+                .entries()
+                .iter()
+                .filter_map(|e| e.path.parent())
+                .find(|dir| drafts.as_deref() != Some(*dir) && dir.is_dir())
+                .map(Path::to_path_buf)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents")))
+        } else {
+            self.dialog_folder()
+        };
+        self.ask_for_file(
+            move || {
+                let dialog = rfd::FileDialog::new()
+                    .set_title("Save Drawing")
+                    .set_file_name(name)
+                    .add_filter("Excalidraw drawing", &["excalidraw"]);
+                start.map_or(dialog.clone(), |dir| dialog.set_directory(dir)).save_file()
+            },
+            move |target| Event::SaveAs { tab, target },
+        );
+    }
+
+    /// Puts tab `tab`'s drawing at `target` (the dialog already asked before replacing a file): a
+    /// draft moves there, any other drawing is copied there. The tab then edits the new file.
+    fn save_as(&mut self, tab: u64, target: PathBuf) {
+        let target = new_drawing_path(target);
+        let Some(i) = self.tabs.iter().position(|d| d.tab == tab) else { return };
+        if canonical(&target) == self.tabs[i].path {
+            self.save_now(i);
+            return;
+        }
+        if !self.leave(i) {
+            return;
+        }
+        // Another tab showing the file being replaced would reload it as ours anyway.
+        if let Some(j) = self.tab_of(&canonical(&target)) {
+            self.close_tab(j);
+        }
+        let Some(i) = self.tabs.iter().position(|d| d.tab == tab) else { return };
+        let from = self.tabs[i].path.clone();
+        let draft = self.is_draft(&from);
+        let result = if draft {
+            std::fs::rename(&from, &target).or_else(|_| {
+                // Across disks a rename fails; copy, then drop the draft.
+                std::fs::copy(&from, &target).and_then(|_| std::fs::remove_file(&from))
+            })
+        } else {
+            std::fs::copy(&from, &target).map(|_| ())
+        };
+        if let Err(e) = result {
+            return self.notify(format!("Couldn't save {}: {e}", file_name(&target)), true);
+        }
+        let to = canonical(&target);
+        if draft {
+            self.recents.rename(&from, &to);
+        }
+        self.recents.visit(&to, now_secs());
+        let watcher = self.watch(&to);
+        let doc = &mut self.tabs[i];
+        doc.path = to.clone();
+        doc._watcher = watcher;
+        doc.own_writes.clear();
+        doc.reload_at = None;
+        self.gallery.refresh(&self.recents);
+        self.notify(format!("Saved as {}", file_name(&to)), false);
     }
 
     /// Copies the drawing next to itself as "name copy" and lists the copy first.
@@ -611,19 +747,18 @@ impl App {
 
     fn run(&mut self, ctx: &Context, command: Command) {
         match command {
-            Command::NewDrawing => {
-                let start = self.dialog_folder();
-                self.ask_for_file(
-                    move || {
-                        let dialog = rfd::FileDialog::new()
-                            .set_title("New Drawing")
-                            .set_file_name(NEW_FILE_NAME)
-                            .add_filter("Excalidraw drawing", &["excalidraw"]);
-                        start.map_or(dialog.clone(), |dir| dialog.set_directory(dir)).save_file()
-                    },
-                    Event::Create,
-                );
-            }
+            Command::NewDrawing => self.new_draft(),
+            Command::Save => match self.doc() {
+                Some(doc) if self.is_draft(&doc.path) => self.ask_save_as(),
+                Some(_) => {
+                    let doc = &mut self.tabs[self.active];
+                    doc.editor.finish_text(&mut doc.document);
+                    self.save_now(self.active);
+                }
+                None => {}
+            },
+            Command::SaveAs => self.ask_save_as(),
+            Command::Settings => self.settings_open = true,
             Command::Open => {
                 let start = self.dialog_folder();
                 self.ask_for_file(
@@ -876,6 +1011,9 @@ impl App {
 
     /// Remembers the window's size and position once they settle.
     fn track_window(&mut self, ctx: &Context) {
+        if !self.config.settings.remember_window {
+            return;
+        }
         let info = ctx.input(|i| i.viewport().clone());
         if let Some(frame) = settled_frame(&info, ctx.content_rect().size())
             && self.config.window != Some(frame)
@@ -890,6 +1028,48 @@ impl App {
             } else {
                 ctx.request_repaint_after(SAVE_WINDOW_AFTER - since.elapsed());
             }
+        }
+    }
+
+    fn show_settings(&mut self, ctx: &Context, palette: &Palette) {
+        if !self.settings_open {
+            return;
+        }
+        let drafts = self.config.drafts_dir();
+        let out = crate::settings::show(ctx, palette, &mut self.config.settings, drafts.as_deref());
+        if out.changed {
+            ctx.set_theme(self.config.settings.appearance.theme());
+            self.config.save();
+            self.gallery.drafts = self.config.drafts_dir().map(|d| canonical(&d));
+        }
+        if out.choose_drafts {
+            let start = drafts.filter(|d| d.is_dir());
+            self.ask_for_file(
+                move || {
+                    let dialog = rfd::FileDialog::new().set_title("Folder for Drafts");
+                    start.map_or(dialog.clone(), |dir| dialog.set_directory(dir)).pick_folder()
+                },
+                Event::DraftsFolder,
+            );
+        }
+        if out.close {
+            self.settings_open = false;
+        }
+    }
+
+    /// Keeps the open tabs in the config, to reopen them next launch. Not while loads are in
+    /// flight (reopening the last session, say), when the tabs aren't all there yet.
+    fn remember_session(&mut self) {
+        if !self.loading.is_empty() || !self.finished.is_empty() {
+            return;
+        }
+        let session = crate::config::Session {
+            tabs: self.tabs.iter().map(|d| d.path.clone()).collect(),
+            active: self.active.min(self.tabs.len().saturating_sub(1)),
+        };
+        if session != self.config.session {
+            self.config.session = session;
+            self.config.save();
         }
     }
 
@@ -1250,6 +1430,8 @@ impl eframe::App for App {
             self.config.save();
         }
         self.autosave(ctx);
+        self.show_settings(ctx, &palette);
+        self.remember_session();
         self.show_notice(ctx, &palette);
         self.show_drop_hint(ctx, &palette);
         point_at_buttons(ctx);
@@ -1262,6 +1444,9 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.save_all();
+        for i in (0..self.tabs.len()).rev() {
+            self.discard_if_empty_draft(i);
+        }
         self.config.save();
     }
 }
@@ -1750,39 +1935,81 @@ mod tests {
         assert_eq!(app.active, 1, "the reload doesn't switch tabs");
     }
 
+    /// An app whose drafts go to a folder in `dir`.
+    fn app_with_drafts(dir: &TempDir) -> App {
+        let mut config = Config::default();
+        config.settings.drafts_folder = Some(dir.0.join("drafts"));
+        App::new(&Context::default(), config, Recents::default(), vec![])
+    }
+
     #[test]
-    fn a_new_drawing_is_an_empty_file_opened_in_a_tab() {
-        let dir = TempDir::new("new-drawing");
-        let existing = write_drawing(&dir, "a.excalidraw");
-        let mut app = app_with(vec![existing]);
-        pump(&mut app, |a| a.tabs.len() == 1);
-
-        // The dialog gave a name without the extension.
-        app.events_tx.send(Event::Create(dir.0.join("Sketch"))).unwrap();
+    fn a_new_drawing_opens_at_once_as_a_draft() {
+        let dir = TempDir::new("new-draft");
+        let mut app = app_with_drafts(&dir);
+        app.run(&Context::default(), Command::NewDrawing);
+        app.run(&Context::default(), Command::NewDrawing);
         pump(&mut app, |a| a.tabs.len() == 2);
-        let path = std::fs::canonicalize(dir.0.join("Sketch.excalidraw")).unwrap();
+        assert_eq!(tab_names(&app), ["Untitled.excalidraw", "Untitled 2.excalidraw"]);
         let doc = app.doc().unwrap();
-        assert_eq!(doc.path, path);
+        assert!(app.is_draft(&doc.path));
         assert!(doc.document.elements().is_empty());
-        assert_eq!(app.recents.entries()[0].path, path, "remembered like any opened file");
-        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(json["type"], "excalidraw");
-
         assert_eq!(new_drawing_path(PathBuf::from("/x/n.excalidraw")), Path::new("/x/n.excalidraw"));
         assert_eq!(new_drawing_path(PathBuf::from("/x/n.excalidraw.md")), Path::new("/x/n.excalidraw.md"));
         assert_eq!(new_drawing_path(PathBuf::from("/x/n.json")), Path::new("/x/n.json.excalidraw"));
     }
 
     #[test]
-    fn replacing_an_open_drawing_with_a_new_one_starts_it_empty() {
-        let dir = TempDir::new("new-over-open");
-        let path = write_drawing(&dir, "a.excalidraw");
-        let mut app = app_with(vec![path.clone()]);
+    fn saving_a_draft_moves_it_where_the_dialog_said() {
+        let dir = TempDir::new("save-draft");
+        let mut app = app_with_drafts(&dir);
+        app.run(&Context::default(), Command::NewDrawing);
         pump(&mut app, |a| a.tabs.len() == 1);
-        app.events_tx.send(Event::Create(path.clone())).unwrap();
-        pump(&mut app, |a| a.doc().is_some_and(|d| d.document.elements().is_empty()));
-        assert_eq!(app.tabs.len(), 1);
-        assert!(app.doc().unwrap().document.elements().is_empty());
+        let draft = app.doc().unwrap().path.clone();
+        let Doc { document, editor, .. } = app.doc_mut().unwrap();
+        editor.set_tool(document, crate::tool::Tool::Rectangle);
+        let mods = excalidraw_edit::Modifiers::default();
+        editor.pointer_down(document, excalidraw_edit::Point::new(0.0, 0.0), mods, 1.0);
+        editor.pointer_drag(document, excalidraw_edit::Point::new(50.0, 40.0), mods, None);
+        editor.pointer_up(document, excalidraw_edit::Point::new(50.0, 40.0), mods, 2.0);
+        assert_eq!(app.doc().unwrap().document.elements().len(), 1);
+
+        let tab = app.doc().unwrap().tab;
+        app.events_tx.send(Event::SaveAs { tab, target: dir.0.join("Plan") }).unwrap();
+        pump(&mut app, |a| !a.is_draft(&a.doc().unwrap().path));
+        let saved = std::fs::canonicalize(dir.0.join("Plan.excalidraw")).unwrap();
+        assert_eq!(app.doc().unwrap().path, saved, "the tab now edits the saved file");
+        assert!(!draft.exists(), "the draft moved");
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+        assert_eq!(json["elements"].as_array().unwrap().len(), 1, "with what was drawn");
+        assert_eq!(app.recents.entries()[0].path, saved);
+        assert_eq!(app.recents.entries().len(), 1, "the draft's entry became the saved file's");
+    }
+
+    #[test]
+    fn an_empty_draft_is_deleted_when_closed_but_a_drawn_one_stays() {
+        let dir = TempDir::new("empty-draft");
+        let mut app = app_with_drafts(&dir);
+        app.run(&Context::default(), Command::NewDrawing);
+        pump(&mut app, |a| a.tabs.len() == 1);
+        let empty = app.doc().unwrap().path.clone();
+        app.run(&Context::default(), Command::CloseTab);
+        assert!(!empty.exists());
+        assert!(app.recents.entries().is_empty());
+    }
+
+    #[test]
+    fn the_last_session_s_tabs_reopen_with_the_same_one_showing() {
+        let dir = TempDir::new("session");
+        let (a, b) = (write_drawing(&dir, "a.excalidraw"), write_drawing(&dir, "b.excalidraw"));
+        let mut config = Config::default();
+        config.session =
+            crate::config::Session { tabs: vec![a.clone(), dir.0.join("gone.excalidraw"), b.clone()], active: 0 };
+        let mut app = App::new(&Context::default(), config, Recents::default(), vec![]);
+        pump(&mut app, |a| a.tabs.len() == 2 && a.restore_active.is_none());
+        assert_eq!(tab_names(&app), ["a.excalidraw", "b.excalidraw"], "files that are gone are skipped");
+        assert_eq!(app.doc().unwrap().path, a);
+        app.remember_session();
+        assert_eq!(app.config.session.tabs, [a, b]);
     }
 
     #[test]

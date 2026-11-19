@@ -16,6 +16,7 @@ mod overlay;
 mod picker;
 mod recents;
 mod render;
+mod settings;
 mod style_bar;
 mod tab_bar;
 mod text_editor;
@@ -40,7 +41,7 @@ fn main() -> eframe::Result {
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     #[cfg(target_os = "macos")]
     finder::install();
-    let frame = config.window.and_then(config::WindowFrame::sanitized);
+    let frame = config.window.filter(|_| config.settings.remember_window).and_then(config::WindowFrame::sanitized);
     let options = eframe::NativeOptions {
         viewport: app::window_builder(frame),
         renderer: eframe::Renderer::Wgpu,
