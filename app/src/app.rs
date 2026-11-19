@@ -8,8 +8,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
-    self, Align2, CentralPanel, Color32, Context, CornerRadius, FontId, Frame, IconData, Id, Margin, Order, RichText,
-    Stroke, TopBottomPanel, ViewportBuilder, ViewportCommand, vec2,
+    self, Align2, CentralPanel, Color32, Context, CornerRadius, FontId, Frame, IconData, Id, Order, RichText, Stroke,
+    TopBottomPanel, ViewportBuilder, ViewportCommand, vec2,
 };
 use excalidraw_edit::Document;
 use excalidraw_render::{ExportOptions, Scene};
@@ -26,7 +26,7 @@ use crate::style_bar::StyleBar;
 use crate::tab_bar;
 use crate::theme::{self, Palette};
 use crate::tool;
-use crate::toolbar::{self, Toolbar};
+use crate::toolbar::Toolbar;
 use crate::view::{View, ZOOM_STEP};
 
 pub const APP_NAME: &str = "Lightweight Excalidraw";
@@ -280,15 +280,15 @@ pub struct App {
     toolbar: Toolbar,
     style_bar: StyleBar,
     autopilot: Option<Autopilot>,
-    /// While the Settings window is open: the settings as they were when it opened (for Cancel).
-    settings_before: Option<crate::config::Settings>,
+    settings_open: bool,
     /// While reopening last session's tabs: the one to show.
     restore_active: Option<PathBuf>,
 }
 
 impl App {
     pub fn new(ctx: &Context, config: Config, recents: Recents, files: Vec<PathBuf>) -> Self {
-        set_fonts(ctx);
+        crate::ui::install_fonts(ctx);
+        crate::ui::chrome::style_egui(ctx);
         let (events_tx, events) = channel();
         let mut gallery = Gallery::new(ctx, &recents, crate::config::support_file("thumbnails"));
         gallery.drafts = config.drafts_dir().map(|d| canonical(&d));
@@ -317,7 +317,7 @@ impl App {
             toolbar: Toolbar::default(),
             style_bar: StyleBar::default(),
             autopilot: Autopilot::from_env(),
-            settings_before: None,
+            settings_open: false,
             restore_active: None,
         };
         ctx.set_theme(app.config.settings.appearance.theme());
@@ -760,11 +760,7 @@ impl App {
                 None => {}
             },
             Command::SaveAs => self.ask_save_as(),
-            Command::Settings => {
-                if self.settings_before.is_none() {
-                    self.settings_before = Some(self.config.settings.clone());
-                }
-            }
+            Command::Settings => self.settings_open = true,
             Command::Open => {
                 let start = self.dialog_folder();
                 self.ask_for_file(
@@ -1051,7 +1047,7 @@ impl App {
     }
 
     fn show_settings(&mut self, ctx: &Context, palette: &Palette) {
-        if self.settings_before.is_none() {
+        if !self.settings_open {
             return;
         }
         let drafts = self.config.drafts_dir();
@@ -1069,13 +1065,8 @@ impl App {
                 Event::DraftsFolder,
             );
         }
-        if out.cancel {
-            if let Some(before) = self.settings_before.take() {
-                self.config.settings = before;
-                self.apply_settings(ctx);
-            }
-        } else if out.done {
-            self.settings_before = None;
+        if out.close {
+            self.settings_open = false;
         }
     }
 
@@ -1151,15 +1142,10 @@ impl App {
             return;
         }
         let banner = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
-            Frame::new()
-                .fill(palette.content)
-                .stroke(Stroke::new(1.0_f32, palette.separator))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_max_width((ctx.content_rect().width() - 48.0).max(100.0));
-                    ui.horizontal(|ui| add(ui));
-                });
+            crate::ui::chrome::banner_frame(palette).show(ui, |ui| {
+                ui.set_max_width((ctx.content_rect().width() - 48.0).max(100.0));
+                ui.horizontal(|ui| add(ui));
+            });
         };
         let (mut keep, mut theirs) = (false, false);
         egui::Area::new(Id::new("notice"))
@@ -1170,9 +1156,13 @@ impl App {
                 if let Some(text) = &conflict {
                     banner(ui, &mut |ui| {
                         ui.label(RichText::new(text).color(palette.text).size(12.5));
-                        keep = ui.button("Keep mine").on_hover_text("Overwrite the file with your edits").clicked();
+                        use crate::ui::chrome::Button;
+                        keep = ui
+                            .add(Button::primary("Keep mine"))
+                            .on_hover_text("Overwrite the file with your edits")
+                            .clicked();
                         theirs = ui
-                            .button("Load theirs")
+                            .add(Button::secondary("Load theirs"))
                             .on_hover_text("Discard your unsaved edits and load the file")
                             .clicked();
                     });
@@ -1240,22 +1230,6 @@ fn renamed_path(from: &Path, name: &str) -> Option<PathBuf> {
         return None;
     }
     Some(from.with_file_name(format!("{stem}{ext}")))
-}
-
-/// The UI font: Inter, in place of egui's Ubuntu Light, which is faint and soft at 1x. egui's
-/// fonts stay as fallbacks for emoji and symbols.
-fn set_fonts(ctx: &Context) {
-    static UI_FONT: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
-    static UI_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert("ui".into(), egui::FontData::from_static(UI_FONT).into());
-    fonts.font_data.insert("ui-semibold".into(), egui::FontData::from_static(UI_SEMIBOLD).into());
-    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui".into());
-    // Headings (`settings::semibold`), falling back like the regular face.
-    let mut semibold = vec!["ui-semibold".to_string()];
-    semibold.extend(fonts.families[&egui::FontFamily::Proportional].iter().skip(1).cloned());
-    fonts.families.insert(egui::FontFamily::Name("semibold".into()), semibold);
-    ctx.set_fonts(fonts);
 }
 
 /// Clickable controls get the pointing hand, as on excalidraw.com (egui keeps the arrow, and its
@@ -1407,7 +1381,7 @@ impl eframe::App for App {
         if let Some(doc) = self.tabs.get_mut(self.active) {
             // The toolbar floats on the drawing, which renders in Excalidraw's light theme whatever the
             // system appearance, so it uses the light theme too.
-            let colors = toolbar::Colors::new(false);
+            let colors = crate::ui::island::Colors::new(false);
             let editor = &mut doc.editor;
             let hint = tool::hint(&editor.hint_context(&doc.document));
             self.toolbar.clear_left = self.style_bar.panel_rect.map_or(0.0, |r| r.right());
@@ -2162,33 +2136,27 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_settings_puts_back_what_was_there() {
+    fn settings_apply_at_once_and_closing_keeps_them() {
         let mut app = app_with(vec![]);
         let ctx = Context::default();
-        set_fonts(&ctx);
+        crate::ui::install_fonts(&ctx);
         app.run(&ctx, Command::Settings);
-        let before = app.config.settings.clone();
-        // A change applies at once (here as if the checkbox was clicked)...
-        app.config.settings.ellipse_hooks = !before.ellipse_hooks;
+        let hooks = !app.config.settings.ellipse_hooks;
+        app.config.settings.ellipse_hooks = hooks;
         app.apply_settings(&ctx);
-        assert_eq!(excalidraw_render::ellipse_hooks(), !before.ellipse_hooks);
-        // ...and Escape (like Cancel) undoes it.
         let palette = theme::palette(true);
-        for events in [
-            vec![],
-            vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        ] {
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![], vec![escape]] {
             let raw = egui::RawInput { events, ..Default::default() };
             let _ = ctx.run(raw, |ctx| app.show_settings(ctx, &palette));
         }
-        assert!(app.settings_before.is_none(), "closed");
-        assert_eq!(app.config.settings, before);
-        assert_eq!(excalidraw_render::ellipse_hooks(), before.ellipse_hooks);
+        assert!(!app.settings_open, "Escape closes it");
+        assert_eq!(app.config.settings.ellipse_hooks, hooks, "and keeps the change");
     }
 }

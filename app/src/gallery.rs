@@ -5,14 +5,16 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    Align, Align2, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id, Image, Key, Label, Layout,
-    Margin, Modal, Modifiers, Popup, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
+    Align, Align2, Color32, Context, CornerRadius, CursorIcon, FontId, Id, Image, Key, Label, Layout, Margin, Modal,
+    Modifiers, Popup, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
 
-use crate::picker::{Item, format_age, line, paint_magnifier, ranked_matches, tidy};
+use crate::picker::{Item, format_age, ranked_matches};
 use crate::recents::Recents;
 use crate::theme::Palette;
 use crate::thumbs::{Thumb, Thumbs};
+use crate::ui::chrome::{self, SearchStyle};
+use crate::ui::{CONTROL_HEIGHT, RADIUS_CARD, RADIUS_SMALL, TEXT_BODY, TEXT_HEADING, line, tidy};
 
 const MAX_WIDTH: f32 = 1040.0;
 const GUTTER: f32 = 40.0;
@@ -139,52 +141,29 @@ impl Gallery {
         let subtitle_top = top + title.size().y + 4.0;
         painter.galley(pos2(rect.left(), top), title, palette.text);
         painter.galley(pos2(rect.left(), subtitle_top), subtitle, palette.text_weak);
-        let button = Button::new(RichText::new("+   New Drawing").size(14.0).color(Color32::WHITE))
-            .fill(palette.accent)
-            .corner_radius(CornerRadius::same(8));
-        let size = vec2(148.0, 36.0);
+        let size = vec2(148.0, CONTROL_HEIGHT);
         let at = Rect::from_center_size(pos2(rect.right() - size.x / 2.0, rect.center().y), size);
+        let button = chrome::Button::primary("+  New Drawing").min_width(size.x);
         let clicked = ui.put(at, button).on_hover_text(format!("New Drawing ({})", hints.1)).clicked();
         clicked.then_some(Action::New)
     }
 
     /// The search field. Returns whether it has the keyboard, and whether Enter was pressed in it
     /// (the field takes that key and lets go of the keyboard).
-    fn search(&mut self, ui: &mut Ui, width: f32, palette: &Palette) -> (bool, bool) {
+    fn search(&mut self, ui: &mut Ui, width: f32, _palette: &Palette) -> (bool, bool) {
         let nothing_focused = ui.memory(|m| m.focused().is_none()) && self.rename.is_none();
         if nothing_focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash)) {
             ui.memory_mut(|m| m.request_focus(self.search_id));
         }
-        let focused = ui.memory(|m| m.has_focus(self.search_id));
-        let (rect, background) = ui.allocate_exact_size(vec2(width, SEARCH), Sense::click());
-        // Clicking anywhere in the field types into it.
-        let background = background.on_hover_cursor(CursorIcon::Text);
-        if background.clicked() {
-            ui.memory_mut(|m| m.request_focus(self.search_id));
-        }
-        let fill = if focused { palette.hover } else { palette.hover.gamma_multiply(0.75) };
-        let stroke = if focused { palette.separator } else { Color32::TRANSPARENT };
-        ui.painter().rect(rect, CornerRadius::same(8), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
-        let icon = Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(16.0, 16.0));
-        paint_magnifier(ui, icon, palette.text_weak);
-        let key = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(18.0, 18.0));
-        // One text row, centred on the field (a taller rect would put the text at its top).
-        let font = FontId::proportional(14.0);
-        let row = ui.fonts_mut(|f| f.row_height(&font));
-        let field_rect = Rect::from_min_max(
-            pos2(icon.right() + 10.0, rect.center().y - row / 2.0),
-            pos2(key.left() - 8.0, rect.center().y + row / 2.0),
-        );
-        let field = ui.put(
-            field_rect,
-            TextEdit::singleline(&mut self.query)
-                .id(self.search_id)
-                .frame(false)
-                .hint_text("Search drawings")
-                .font(font)
-                .text_color(palette.text)
-                .margin(Margin::ZERO)
-                .desired_width(field_rect.width()),
+        let (rect, _) = ui.allocate_exact_size(vec2(width, SEARCH), Sense::hover());
+        let field = chrome::search_field(
+            ui,
+            rect,
+            &mut self.query,
+            self.search_id,
+            "Search drawings",
+            SearchStyle::Filled,
+            Some("/"),
         );
         if field.changed() {
             self.selected = None;
@@ -194,16 +173,6 @@ impl Gallery {
         if has_focus && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.query.clear();
             field.surrender_focus();
-        }
-        if !has_focus {
-            let painter = ui.painter();
-            painter.rect_stroke(
-                key,
-                CornerRadius::same(4),
-                Stroke::new(1.0_f32, palette.separator),
-                StrokeKind::Inside,
-            );
-            painter.text(key.center(), Align2::CENTER_CENTER, "/", FontId::proportional(11.0), palette.text_weak);
         }
         (has_focus, submitted)
     }
@@ -340,7 +309,7 @@ impl Gallery {
         } else {
             Stroke::new(1.0_f32, palette.separator)
         };
-        painter.rect(rect, CornerRadius::same(10), palette.card, stroke, StrokeKind::Inside);
+        painter.rect(rect, CornerRadius::same(RADIUS_CARD), palette.card, stroke, StrokeKind::Inside);
 
         // The thumbnail.
         let radius = CornerRadius::same(6);
@@ -394,7 +363,7 @@ impl Gallery {
         // The menu button: three dots.
         let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&menu));
         if menu.hovered() || open {
-            painter.rect_filled(menu_rect, CornerRadius::same(5), palette.hover);
+            painter.rect_filled(menu_rect, CornerRadius::same(RADIUS_SMALL), palette.hover);
         }
         if hovered || open || selected {
             for dx in [-5.0, 0.0, 5.0] {
@@ -443,30 +412,25 @@ impl Gallery {
         let rename = self.rename.as_mut()?;
         let mut confirm = false;
         let mut cancel = false;
-        let frame = Frame::new()
-            .fill(palette.content)
-            .stroke(Stroke::new(1.0_f32, palette.separator))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(16));
-        let modal = Modal::new(Id::new("rename")).frame(frame).show(ctx, |ui| {
-            ui.set_width(340.0);
-            ui.label(RichText::new("Rename drawing").size(15.0).strong().color(palette.text));
-            ui.add_space(10.0);
+        let frame = chrome::dialog_frame(palette, Margin::same(20));
+        let modal = Modal::new(Id::new("rename")).frame(frame).backdrop_color(chrome::BACKDROP).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new("Rename drawing").font(crate::ui::semibold(TEXT_HEADING)).color(palette.text));
+            ui.add_space(12.0);
             let field = ui.add(
                 TextEdit::singleline(&mut rename.name)
-                    .font(FontId::proportional(14.0))
-                    .margin(Margin::symmetric(8, 6))
+                    .font(crate::ui::body(TEXT_BODY))
+                    .margin(Margin::symmetric(10, 9))
                     .desired_width(f32::INFINITY),
             );
             if !field.has_focus() && !field.lost_focus() {
                 field.request_focus();
             }
             confirm = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            ui.add_space(12.0);
+            ui.add_space(16.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ok = Button::new(RichText::new("Rename").color(Color32::WHITE)).fill(palette.accent);
-                confirm |= ui.add(ok).clicked();
-                cancel |= ui.button("Cancel").clicked();
+                confirm |= ui.add(chrome::Button::primary("Rename")).clicked();
+                cancel |= ui.add(chrome::Button::secondary("Cancel")).clicked();
             });
         });
         if modal.should_close() || cancel {
@@ -536,6 +500,7 @@ mod tests {
         recents.visit(&present, 10);
         recents.visit(&missing, 20);
         let ctx = Context::default();
+        crate::ui::install_fonts(&ctx);
         let mut gallery = Gallery::new(&ctx, &recents, None);
         frame(&ctx, &mut gallery, vec![]);
         frame(&ctx, &mut gallery, vec![]);

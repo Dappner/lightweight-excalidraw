@@ -1,0 +1,197 @@
+//! Components for the islands floating on the canvas (toolbar, properties panel, bottom bar and
+//! their popups), drawn like excalidraw.com's. The drawing renders in Excalidraw's light theme
+//! whatever the system appearance, so the islands use the light colours too.
+//!
+//! Sizes and colours come from Excalidraw's `css/theme.scss`, `ToolIcon.scss` and `Island.scss`
+//! (MIT).
+
+use eframe::egui::{
+    Align2, Color32, Context, CornerRadius, Frame, Margin, Pos2, Rect, Response, RichText, Sense, Shadow, Stroke,
+    StrokeKind, Ui, Vec2, vec2,
+};
+
+use super::{RADIUS, body};
+use crate::icons::{Glyph, Icons, icon_rect};
+
+/// Excalidraw's island colours in the light and dark themes.
+#[derive(Clone, Copy)]
+pub struct Colors {
+    pub island: Color32,
+    pub on_surface: Color32,
+    /// `--color-surface-high`: hover background and dividers.
+    pub surface_high: Color32,
+    /// `--color-surface-primary-container`: the selected option's background.
+    pub selected_bg: Color32,
+    /// `--color-on-primary-container`: the selected option's icon and text.
+    pub selected_fg: Color32,
+    pub keybinding: Color32,
+    pub hint: Color32,
+}
+
+impl Colors {
+    pub fn new(dark: bool) -> Self {
+        if dark {
+            Self {
+                island: Color32::from_rgb(0x23, 0x23, 0x29),
+                on_surface: Color32::from_rgb(0xe3, 0xe3, 0xe8),
+                surface_high: Color32::from_rgb(0x2e, 0x2d, 0x39),
+                selected_bg: Color32::from_rgb(0x40, 0x3e, 0x6a),
+                selected_fg: Color32::from_rgb(0xe0, 0xdf, 0xff),
+                keybinding: Color32::from_rgb(0x7a, 0x7a, 0x7a),
+                hint: Color32::from_rgb(0x7a, 0x7a, 0x7a),
+            }
+        } else {
+            Self {
+                island: Color32::WHITE,
+                on_surface: Color32::from_rgb(0x1b, 0x1b, 0x1f),
+                surface_high: Color32::from_rgb(0xf1, 0xf0, 0xff),
+                selected_bg: Color32::from_rgb(0xe0, 0xdf, 0xff),
+                selected_fg: Color32::from_rgb(0x03, 0x00, 0x64),
+                keybinding: Color32::from_rgb(0xb8, 0xb8, 0xb8),
+                hint: Color32::from_rgb(0xb8, 0xb8, 0xb8),
+            }
+        }
+    }
+}
+
+/// Excalidraw's island shadow: a hairline ring and a soft drop shadow.
+pub const SHADOW: Shadow = Shadow { offset: [0, 6], blur: 16, spread: 0, color: Color32::from_black_alpha(16) };
+pub const RING: Stroke = Stroke { width: 1.0, color: Color32::from_black_alpha(22) };
+/// Section labels in panels and menus.
+pub const LABEL: f32 = 12.5;
+pub const LABEL_COLOR: Color32 = Color32::from_rgb(0x5b, 0x5b, 0x66);
+
+/// An island's frame, with `padding` inside.
+pub fn frame(colors: &Colors, padding: i8) -> Frame {
+    Frame::new()
+        .fill(colors.island)
+        .corner_radius(CornerRadius::same(RADIUS))
+        .inner_margin(Margin::same(padding))
+        .shadow(SHADOW)
+        .stroke(RING)
+}
+
+/// A panel section's label.
+pub fn section_label(ui: &mut Ui, text: &str) {
+    if !text.is_empty() {
+        ui.label(RichText::new(text).size(LABEL).color(LABEL_COLOR));
+    }
+}
+
+/// Room for an option button `width` wide and `height` tall, filled as selected or not; draw its
+/// content into the returned rect.
+pub fn option_rect(ui: &mut Ui, colors: &Colors, selected: bool, size: Vec2) -> (Rect, Response) {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if selected { colors.selected_bg } else { colors.surface_high };
+    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), fill);
+    (rect, response)
+}
+
+/// An option button with a text label.
+pub fn text_button(ui: &mut Ui, colors: &Colors, label: &str, size: Vec2, selected: bool, tip: &str) -> bool {
+    let (rect, response) = option_rect(ui, colors, selected, size);
+    let response = response.on_hover_text(tip);
+    let color = if selected { colors.selected_fg } else { colors.on_surface };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, body(13.0), color);
+    response.clicked()
+}
+
+/// A square button showing an icon: highlighted while hovered and when `selected`; dimmed when
+/// not `enabled`. Toolbar tools also fill the icon when selected and show their number key.
+pub struct IconButton<'a> {
+    glyph: Glyph,
+    size: f32,
+    selected: bool,
+    enabled: bool,
+    filled: bool,
+    number: Option<char>,
+    tip: &'a str,
+}
+
+impl<'a> IconButton<'a> {
+    pub fn new(glyph: Glyph, size: f32, tip: &'a str) -> Self {
+        Self { glyph, size, selected: false, enabled: true, filled: false, number: None, tip }
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Fill the icon when selected (fillable tools, as on excalidraw.com).
+    pub fn filled(mut self, filled: bool) -> Self {
+        self.filled = filled;
+        self
+    }
+
+    /// The keyboard number shown in the corner.
+    pub fn number(mut self, number: Option<char>) -> Self {
+        self.number = number;
+        self
+    }
+
+    /// Returns whether it was clicked (never while disabled).
+    pub fn show(self, ui: &mut Ui, ctx: &Context, icons: &mut Icons, colors: &Colors) -> bool {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(self.size), Sense::click());
+        let response = response.on_hover_text(self.tip);
+        let radius = CornerRadius::same(RADIUS);
+        if self.selected {
+            ui.painter().rect_filled(rect, radius, colors.selected_bg);
+        } else if response.hovered() && self.enabled {
+            ui.painter().rect_filled(rect, radius, colors.surface_high);
+        }
+        let mut color = if self.selected { colors.selected_fg } else { colors.on_surface };
+        if !self.enabled {
+            color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 70);
+        }
+        let texture = icons.get(ctx, self.glyph, self.selected && self.filled, color);
+        let icon = icon_rect(ctx, rect.center());
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        ui.painter().image(texture.id(), icon, uv, Color32::WHITE);
+        if let Some(n) = self.number {
+            let ink = if self.selected { colors.selected_fg } else { colors.keybinding };
+            ui.painter().text(rect.right_bottom() - vec2(4.0, 3.0), Align2::RIGHT_BOTTOM, n, body(10.0), ink);
+        }
+        if response.has_focus() {
+            ui.painter().rect_stroke(rect, radius, Stroke::new(2.0_f32, colors.selected_fg), StrokeKind::Inside);
+        }
+        response.clicked() && self.enabled
+    }
+}
+
+/// A row in an island menu: a label, and a shortcut on the right.
+pub fn menu_row(ui: &mut Ui, colors: &Colors, label: &str, shortcut: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(220.0, 32.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(super::RADIUS_SMALL), colors.surface_high);
+    }
+    let painter = ui.painter();
+    painter.text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, label, body(13.5), colors.on_surface);
+    if !shortcut.is_empty() {
+        painter.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, shortcut, body(12.0), LABEL_COLOR);
+    }
+    response.clicked()
+}
+
+/// Light controls for egui widgets inside an island (text fields, sliders), whatever the system
+/// appearance.
+pub fn light_controls(ui: &mut Ui, colors: &Colors) {
+    let visuals = ui.visuals_mut();
+    visuals.extreme_bg_color = Color32::WHITE;
+    visuals.selection.bg_fill = Color32::from_rgb(0xc5, 0xc1, 0xff);
+    visuals.selection.stroke.color = colors.selected_fg;
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.fg_stroke.color = colors.on_surface;
+        widget.bg_fill = Color32::WHITE;
+    }
+}

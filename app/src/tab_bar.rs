@@ -9,12 +9,13 @@
 use std::path::PathBuf;
 
 use eframe::egui::{
-    Button, CornerRadius, CursorIcon, FontId, Painter, Popup, Rect, Response, Sense, Stroke, Ui, ViewportCommand, pos2,
+    Button, CornerRadius, FontId, Painter, Popup, Rect, Response, Sense, Stroke, Ui, ViewportCommand, pos2,
     text::LayoutJob, vec2,
 };
 
 use crate::app::Command;
 use crate::theme::Palette;
+use crate::ui::chrome;
 
 pub const HEIGHT: f32 = 30.0;
 /// Room for the traffic-light window buttons, which sit over the strip on macOS.
@@ -177,18 +178,15 @@ pub fn show(ui: &mut Ui, tabs: &[Label], active: usize, scroll: &mut f32, palett
 
     let plus_center = pos2((area.left() - scroll + total).min(area.right()) + PLUS_WIDTH / 2.0, area.center().y);
     let plus = Rect::from_center_size(plus_center, vec2(24.0, 24.0));
-    let plus_response = ui
-        .interact(plus, ui.id().with("new"), Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("New or open a drawing");
-    let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&plus_response));
-    let painter = ui.painter();
-    if plus_response.hovered() || open {
-        painter.rect_filled(plus, CornerRadius::same(6), palette.hover);
-    }
-    let stroke = Stroke::new(1.4_f32, palette.text_weak);
-    painter.line_segment([plus_center - vec2(5.0, 0.0), plus_center + vec2(5.0, 0.0)], stroke);
-    painter.line_segment([plus_center - vec2(0.0, 5.0), plus_center + vec2(0.0, 5.0)], stroke);
+    let plus_id = ui.id().with("new");
+    // The button stays highlighted while its menu is open.
+    let open = Popup::is_id_open(ui.ctx(), plus_id.with("popup"));
+    let plus_response = chrome::icon_button(ui, plus, plus_id, open, |painter, rect, color| {
+        let (c, stroke) = (rect.center(), Stroke::new(1.4_f32, color));
+        painter.line_segment([c - vec2(5.0, 0.0), c + vec2(5.0, 0.0)], stroke);
+        painter.line_segment([c - vec2(0.0, 5.0), c + vec2(0.0, 5.0)], stroke);
+    })
+    .on_hover_text("New or open a drawing");
     let cmd = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
     Popup::menu(&plus_response).width(190.0).show(|ui| {
         for (label, key, command) in [
@@ -264,8 +262,7 @@ fn paint_tab(
             painter.rect_filled(close, CornerRadius::same(4), palette.separator);
         }
         let c = close.center();
-        let d = 3.5;
-        let stroke = Stroke::new(1.3_f32, palette.text_weak);
+        let (d, stroke) = (3.5, Stroke::new(1.3_f32, palette.text_weak));
         painter.line_segment([c + vec2(-d, -d), c + vec2(d, d)], stroke);
         painter.line_segment([c + vec2(d, -d), c + vec2(-d, d)], stroke);
     }

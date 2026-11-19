@@ -47,6 +47,10 @@ collaboration.
 
 - Rust: `cargo build/test/clippy --workspace` always (never `-p`; stale feature mixes bloat
   target/). No ad-hoc RUSTFLAGS. `cargo fmt` (rustfmt.toml: width 120).
+- UI consistency: build screens from the components in `app/src/ui/` (`chrome` for the app's own
+  surfaces, following the system theme; `island` for the canvas islands, always Excalidraw-light)
+  and its tokens (radii, control height, text sizes, `semibold`). Don't hand-draw buttons, fields,
+  checkboxes or dialog frames in a screen, or hard-code radii; add or extend a component instead.
 - JS: pnpm only, never npm/npx.
 - Pin exact dependency versions you've verified exist.
 - No backwards compatibility shims; there are no deployed versions.

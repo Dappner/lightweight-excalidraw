@@ -26,6 +26,7 @@ mod thumbs;
 mod titlebar;
 mod tool;
 mod toolbar;
+mod ui;
 mod view;
 
 use std::path::PathBuf;

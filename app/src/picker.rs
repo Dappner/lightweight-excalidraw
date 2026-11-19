@@ -5,15 +5,16 @@
 //! scattered letters of the name); within a group, files keep their most-recent-first order.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use eframe::egui::{
-    Align2, Color32, Context, CornerRadius, FontId, Frame, Galley, Id, Key, Margin, Modal, Modifiers, Rect, RichText,
-    ScrollArea, Sense, Shadow, Stroke, TextEdit, Ui, pos2, text::LayoutJob, vec2,
+    Align2, Context, CornerRadius, FontId, Id, Key, Margin, Modal, Modifiers, Rect, RichText, ScrollArea, Sense,
+    Stroke, Ui, pos2, vec2,
 };
 
 use crate::recents::Recents;
 use crate::theme::Palette;
+use crate::ui::RADIUS;
+use crate::ui::chrome::{self, SearchStyle};
 
 const ID: &str = "quick_open";
 const WIDTH: f32 = 560.0;
@@ -74,16 +75,11 @@ impl Picker {
     pub fn palette(&mut self, ctx: &Context, palette: &Palette, now: u64) -> Option<Action> {
         let width = WIDTH.min(ctx.content_rect().width() - 32.0);
         let area = Modal::default_area(Id::new(ID)).anchor(Align2::CENTER_TOP, vec2(0.0, TOP));
-        let frame = Frame::new()
-            .fill(palette.content)
-            .stroke(Stroke::new(1.0_f32, palette.separator))
-            .corner_radius(CornerRadius::same(12))
-            .shadow(Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(60) })
-            .inner_margin(Margin { left: 6, right: 6, top: 0, bottom: 6 });
+        let frame = chrome::dialog_frame(palette, Margin { left: 6, right: 6, top: 0, bottom: 6 });
         let modal = Modal::new(Id::new(ID))
             .area(area)
             .frame(frame)
-            .backdrop_color(Color32::from_black_alpha(40))
+            .backdrop_color(chrome::BACKDROP)
             .show(ctx, |ui| self.list(ui, width, Some(MAX_PALETTE_ROWS), palette, now));
         if modal.should_close() {
             return Some(Action::Dismiss);
@@ -109,31 +105,21 @@ impl Picker {
             )
         });
 
-        // A quiet search row: magnifier, borderless field, and a hairline under it.
         let (row, _) = ui.allocate_exact_size(vec2(width, SEARCH_HEIGHT), Sense::hover());
-        let icon = Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), vec2(16.0, 16.0));
-        paint_magnifier(ui, icon, palette.text_weak);
-        let font = FontId::proportional(15.0);
-        let text_height = ui.fonts_mut(|f| f.row_height(&font));
-        let field_rect = Rect::from_min_max(
-            pos2(icon.right() + 10.0, row.center().y - text_height / 2.0),
-            pos2(row.right() - 10.0, row.center().y + text_height / 2.0),
-        );
-        let field = ui.put(
-            field_rect,
-            TextEdit::singleline(&mut self.query)
-                .frame(false)
-                .hint_text("Search recent drawings")
-                .font(font)
-                .text_color(palette.text)
-                .margin(Margin::ZERO)
-                .desired_width(field_rect.width()),
+        let row = row.expand2(vec2(6.0, 0.0));
+        let field = chrome::search_field(
+            ui,
+            row,
+            &mut self.query,
+            Id::new("quick-open-search"),
+            "Search recent drawings",
+            SearchStyle::Bare,
+            None,
         );
         field.request_focus();
         if field.changed() {
             self.selected = 0;
         }
-        ui.painter().hline(row.left() - 6.0..=row.right() + 6.0, row.bottom(), Stroke::new(1.0_f32, palette.separator));
         ui.add_space(6.0);
 
         let matches: Vec<usize> = ranked_matches(&self.items, &self.query).collect();
@@ -217,7 +203,7 @@ impl Picker {
     ) {
         let painter = ui.painter();
         if selected {
-            painter.rect_filled(rect, CornerRadius::same(8), palette.hover);
+            painter.rect_filled(rect, CornerRadius::same(RADIUS), palette.hover);
         }
         let (text, weak) = if item.missing {
             (palette.text_weak.gamma_multiply(0.7), palette.text_weak.gamma_multiply(0.5))
@@ -227,10 +213,10 @@ impl Picker {
         let text_width = rect.width() - 20.0 - AGE_WIDTH - REMOVE_SIZE;
         let name =
             item.path.file_name().map_or_else(|| item.path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let folder = item.path.parent().map(|p| tidy(self.home.as_deref(), p)).unwrap_or_default();
+        let folder = item.path.parent().map(|p| crate::ui::tidy(self.home.as_deref(), p)).unwrap_or_default();
         let left = rect.left() + 10.0;
-        painter.galley(pos2(left, rect.top() + 5.0), line(ui, name, 13.5, text, text_width), text);
-        painter.galley(pos2(left, rect.top() + 22.0), line(ui, folder, 11.0, weak, text_width), weak);
+        painter.galley(pos2(left, rect.top() + 5.0), crate::ui::line(ui, name, 13.5, text, text_width), text);
+        painter.galley(pos2(left, rect.top() + 22.0), crate::ui::line(ui, folder, 11.0, weak, text_width), weak);
         let age = if item.missing { "missing".to_string() } else { format_age(item.opened, now) };
         painter.text(
             pos2(rect.right() - 12.0 - REMOVE_SIZE, rect.center().y),
@@ -249,32 +235,6 @@ impl Picker {
             painter.line_segment([c + vec2(-r, r), c + vec2(r, -r)], ink);
         }
     }
-}
-
-/// `folder` with `~` in place of the home folder.
-pub(crate) fn tidy(home: Option<&Path>, folder: &Path) -> String {
-    match home.and_then(|home| folder.strip_prefix(home).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => folder.display().to_string(),
-    }
-}
-
-/// A magnifying glass in `rect`, for search fields.
-pub(crate) fn paint_magnifier(ui: &Ui, rect: Rect, color: Color32) {
-    let stroke = Stroke::new(1.5_f32, color);
-    let c = rect.center() - vec2(1.5, 1.5);
-    ui.painter().circle_stroke(c, 5.0, stroke);
-    ui.painter().line_segment([c + vec2(3.6, 3.6), c + vec2(7.0, 7.0)], stroke);
-}
-
-/// One line of text, cut off with `…` past `width`.
-pub(crate) fn line(ui: &Ui, text: String, size: f32, color: Color32, width: f32) -> Arc<Galley> {
-    let mut job = LayoutJob::simple_singleline(text, FontId::proportional(size), color);
-    job.wrap.max_width = width;
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    ui.painter().layout_job(job)
 }
 
 /// Indexes of the items matching `query`, best first.

@@ -5,24 +5,21 @@
 //! rasterised the same way as the toolbar.
 
 use eframe::egui::{
-    self, Align2, Area, Color32, Context, CornerRadius, FontId, Frame, Id, Margin, Order, Pos2, Rect, RichText,
-    ScrollArea, Sense, Shadow, Stroke, TextEdit, Ui, vec2,
+    self, Align2, Area, Color32, Context, CornerRadius, FontId, Id, Order, Pos2, Rect, RichText, ScrollArea, Sense,
+    Stroke, TextEdit, Ui, vec2,
 };
 use excalidraw_edit::{ArrowType, Document, ItemStyle, PanelModel, Prop, StyleChange, StyleSubject, ZOrder};
 use excalidraw_render::text::{
     CASCADIA, COMIC_SHANNS, EXCALIFONT, HELVETICA, LIBERATION_SANS, LILITA_ONE, NUNITO, VIRGIL,
 };
 
-use crate::icons::{Glyph, Icons, icon_rect};
+use crate::icons::{Glyph, Icons};
 use crate::tool::Tool;
-use crate::toolbar::Colors;
+use crate::ui::island::{self, Colors, IconButton, LABEL, LABEL_COLOR};
 
 const GAP: f32 = 6.0;
 const BTN: f32 = 36.0;
-const RADIUS: u8 = 8;
 const MARGIN: f32 = 12.0;
-const LABEL: f32 = 12.5;
-const LABEL_COLOR: Color32 = Color32::from_rgb(0x5b, 0x5b, 0x66);
 const RING: Color32 = Color32::from_rgb(0x4a, 0x47, 0xb5);
 
 const STROKE_PICKS: [&str; 5] = ["#1e1e1e", "#e03131", "#2f9e44", "#1971c2", "#f08c00"];
@@ -241,68 +238,56 @@ impl StyleBar {
             .order(Order::Foreground)
             .anchor(Align2::LEFT_BOTTOM, vec2(MARGIN, -MARGIN))
             .show(ctx, |ui| {
-                chrome(ui, colors, |ui| {
+                island::frame(colors, PAD_I8).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                     ui.horizontal(|ui| {
                         // A button whose menu or panel is open stays highlighted, so it's clear what
                         // belongs to what.
-                        if icon_button(ui, ctx, &mut self.icons, colors, Glyph::Menu, self.menu, true, "Menu") {
+                        if IconButton::new(Glyph::Menu, BTN, "Menu").selected(self.menu).enabled(true).show(
+                            ui,
+                            ctx,
+                            &mut self.icons,
+                            colors,
+                        ) {
                             toggle_menu = true;
                         }
                         if styling
-                            && icon_button(
-                                ui,
-                                ctx,
-                                &mut self.icons,
-                                colors,
-                                Glyph::Palette,
-                                self.panel_open,
-                                true,
-                                "Properties",
-                            )
+                            && IconButton::new(Glyph::Palette, BTN, "Properties")
+                                .selected(self.panel_open)
+                                .enabled(true)
+                                .show(ui, ctx, &mut self.icons, colors)
                         {
                             toggle_panel = true;
                         }
                         if selected {
-                            if icon_button(
+                            if IconButton::new(Glyph::Duplicate, BTN, &format!("Duplicate — {CMD}D"))
+                                .selected(false)
+                                .enabled(true)
+                                .show(ui, ctx, &mut self.icons, colors)
+                            {
+                                doc.duplicate_selection();
+                            }
+                            if IconButton::new(Glyph::Trash, BTN, "Delete — ⌫").selected(false).enabled(true).show(
                                 ui,
                                 ctx,
                                 &mut self.icons,
                                 colors,
-                                Glyph::Duplicate,
-                                false,
-                                true,
-                                &format!("Duplicate — {CMD}D"),
                             ) {
-                                doc.duplicate_selection();
-                            }
-                            if icon_button(ui, ctx, &mut self.icons, colors, Glyph::Trash, false, true, "Delete — ⌫")
-                            {
                                 doc.delete_selection();
                             }
                         }
-                        if icon_button(
-                            ui,
-                            ctx,
-                            &mut self.icons,
-                            colors,
-                            Glyph::Undo,
-                            false,
-                            doc.can_undo(),
-                            &format!("Undo — {CMD}Z"),
-                        ) {
+                        if IconButton::new(Glyph::Undo, BTN, &format!("Undo — {CMD}Z"))
+                            .selected(false)
+                            .enabled(doc.can_undo())
+                            .show(ui, ctx, &mut self.icons, colors)
+                        {
                             doc.undo();
                         }
-                        if icon_button(
-                            ui,
-                            ctx,
-                            &mut self.icons,
-                            colors,
-                            Glyph::Redo,
-                            false,
-                            doc.can_redo(),
-                            &format!("Redo — {CMD}{SHIFT}Z"),
-                        ) {
+                        if IconButton::new(Glyph::Redo, BTN, &format!("Redo — {CMD}{SHIFT}Z"))
+                            .selected(false)
+                            .enabled(doc.can_redo())
+                            .show(ui, ctx, &mut self.icons, colors)
+                        {
                             doc.redo();
                         }
                     });
@@ -313,35 +298,32 @@ impl StyleBar {
             .order(Order::Foreground)
             .fixed_pos(Pos2::new(bar.right() + 8.0, bar.top()))
             .show(ctx, |ui| {
-                chrome(ui, colors, |ui| {
+                island::frame(colors, PAD_I8).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
                     ui.horizontal(|ui| {
-                        if icon_button(
-                            ui,
-                            ctx,
-                            &mut self.icons,
-                            colors,
-                            Glyph::ZoomOut,
-                            false,
-                            true,
-                            &format!("Zoom out — {CMD}−"),
-                        ) {
+                        if IconButton::new(Glyph::ZoomOut, BTN, &format!("Zoom out — {CMD}−"))
+                            .selected(false)
+                            .enabled(true)
+                            .show(ui, ctx, &mut self.icons, colors)
+                        {
                             out.zoom_out = true;
                         }
                         let label = format!("{}%", (zoom * 100.0).round() as i32);
-                        if text_button(ui, colors, &label, 58.0, false, &format!("Zoom to 100% — {CMD}1")) {
+                        if island::text_button(
+                            ui,
+                            colors,
+                            &label,
+                            vec2(58.0, BTN),
+                            false,
+                            &format!("Zoom to 100% — {CMD}1"),
+                        ) {
                             out.zoom_reset = true;
                         }
-                        if icon_button(
-                            ui,
-                            ctx,
-                            &mut self.icons,
-                            colors,
-                            Glyph::ZoomIn,
-                            false,
-                            true,
-                            &format!("Zoom in — {CMD}+"),
-                        ) {
+                        if IconButton::new(Glyph::ZoomIn, BTN, &format!("Zoom in — {CMD}+"))
+                            .selected(false)
+                            .enabled(true)
+                            .show(ui, ctx, &mut self.icons, colors)
+                        {
                             out.zoom_in = true;
                         }
                     });
@@ -396,7 +378,7 @@ impl StyleBar {
         // The panel sits just above the bottom bar, as tall as its content (last frame), and scrolls
         // only when the window can't fit it.
         // The frame's inner margin and its outline, top and bottom.
-        let pad = 2.0 * (f32::from(PAD_I8) + ISLAND_RING.width);
+        let pad = 2.0 * (f32::from(PAD_I8) + island::RING.width);
         let floor = bar.top() - 8.0;
         let room = (floor - ceiling - pad).max(120.0);
         let wanted = self.panel_content_h.unwrap_or(room).min(room);
@@ -417,7 +399,7 @@ impl StyleBar {
                 // An Area lays its content out within its own size from the frame before (400
                 // points tall at first): without this, the scroll area could never grow past it.
                 ui.set_max_height(wanted + pad);
-                chrome(ui, colors, |ui| {
+                island::frame(colors, PAD_I8).show(ui, |ui| {
                     ui.set_max_width(PANEL_WIDTH);
                     ui.set_min_width(232.0);
                     ui.set_max_height(wanted);
@@ -443,7 +425,7 @@ impl StyleBar {
                                 &mut open_bg,
                             );
                             if !matches!(model.fill_style, Prop::Hidden) {
-                                section_label(ui, "Fill");
+                                island::section_label(ui, "Fill");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for (value, tip) in
@@ -457,7 +439,7 @@ impl StyleBar {
                                 });
                             }
                             if !matches!(model.stroke_width, Prop::Hidden) {
-                                section_label(ui, "Stroke width");
+                                island::section_label(ui, "Stroke width");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for slot in 0..5 {
@@ -469,7 +451,7 @@ impl StyleBar {
                                 });
                             }
                             if !matches!(model.stroke_style, Prop::Hidden) {
-                                section_label(ui, "Stroke style");
+                                island::section_label(ui, "Stroke style");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for style_name in ["solid", "dashed", "dotted"] {
@@ -481,7 +463,7 @@ impl StyleBar {
                                 });
                             }
                             if !matches!(model.roughness, Prop::Hidden) {
-                                section_label(ui, "Sloppiness");
+                                island::section_label(ui, "Sloppiness");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for (value, waves) in [(0.0, 0.0), (1.0, 1.0), (2.0, 2.2)] {
@@ -493,21 +475,26 @@ impl StyleBar {
                                 });
                             }
                             if !matches!(model.edges_round, Prop::Hidden) {
-                                section_label(ui, "Edges");
+                                island::section_label(ui, "Edges");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for (round, glyph, tip) in
                                         [(false, Glyph::EdgeSharp, "Sharp"), (true, Glyph::EdgeRound, "Round")]
                                     {
                                         let on = model.edges_round.value() == Some(&round);
-                                        if icon_button(ui, ctx, &mut self.icons, colors, glyph, on, true, tip) {
+                                        if IconButton::new(glyph, BTN, tip).selected(on).enabled(true).show(
+                                            ui,
+                                            ctx,
+                                            &mut self.icons,
+                                            colors,
+                                        ) {
                                             change = Some(StyleChange::EdgesRound(round));
                                         }
                                     }
                                 });
                             }
                             if !matches!(model.arrow_type, Prop::Hidden) {
-                                section_label(ui, "Arrow type");
+                                island::section_label(ui, "Arrow type");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for (kind, label) in [
@@ -516,30 +503,44 @@ impl StyleBar {
                                         (ArrowType::Elbow, "Elbow"),
                                     ] {
                                         let on = model.arrow_type.value() == Some(&kind);
-                                        if text_button(ui, colors, label, 64.0, on, label) {
+                                        if island::text_button(ui, colors, label, vec2(64.0, BTN), on, label) {
                                             change = Some(StyleChange::ArrowType(kind));
                                         }
                                     }
                                 });
                             }
                             if !matches!(model.start_arrowhead, Prop::Hidden) {
-                                section_label(ui, "Arrowheads");
+                                island::section_label(ui, "Arrowheads");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     let start = model.start_arrowhead.value().and_then(|v| v.as_deref()).unwrap_or("");
                                     let end = model.end_arrowhead.value().and_then(|v| v.as_deref()).unwrap_or("");
-                                    if text_button(ui, colors, &head_label(start), 96.0, false, "Start arrowhead") {
+                                    if island::text_button(
+                                        ui,
+                                        colors,
+                                        &head_label(start),
+                                        vec2(96.0, BTN),
+                                        false,
+                                        "Start arrowhead",
+                                    ) {
                                         self.arrowheads = Some(true);
                                         self.opened_popup = true;
                                     }
-                                    if text_button(ui, colors, &head_label(end), 96.0, false, "End arrowhead") {
+                                    if island::text_button(
+                                        ui,
+                                        colors,
+                                        &head_label(end),
+                                        vec2(96.0, BTN),
+                                        false,
+                                        "End arrowhead",
+                                    ) {
                                         self.arrowheads = Some(false);
                                         self.opened_popup = true;
                                     }
                                 });
                             }
                             if !matches!(model.font_family, Prop::Hidden) {
-                                section_label(ui, "Font family");
+                                island::section_label(ui, "Font family");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     let current = model.font_family.value().copied();
@@ -551,24 +552,24 @@ impl StyleBar {
                                             LILITA_ONE => "B",
                                             _ => "A",
                                         };
-                                        if text_button(ui, colors, face, BTN, on, label) {
+                                        if island::text_button(ui, colors, face, vec2(BTN, BTN), on, label) {
                                             change = Some(StyleChange::FontFamily(family));
                                         }
                                     }
                                     let extra = current.is_some_and(|f| !MAIN_FONTS.iter().any(|(id, _)| *id == f));
-                                    if text_button(ui, colors, "A", BTN, extra, "More fonts") {
+                                    if island::text_button(ui, colors, "A", vec2(BTN, BTN), extra, "More fonts") {
                                         self.fonts = !self.fonts;
                                         self.opened_popup = true;
                                     }
                                 });
                             }
                             if !matches!(model.font_size, Prop::Hidden) {
-                                section_label(ui, "Font size");
+                                island::section_label(ui, "Font size");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for (label, size) in FONT_SIZES {
                                         let on = model.font_size.value().is_some_and(|v| (*v - size).abs() < 0.01);
-                                        if text_button(ui, colors, label, BTN, on, label) {
+                                        if island::text_button(ui, colors, label, vec2(BTN, BTN), on, label) {
                                             change = Some(StyleChange::FontSize(size));
                                         }
                                     }
@@ -600,7 +601,7 @@ impl StyleBar {
                                 opacity_done |= done;
                             }
                             if model.layers {
-                                section_label(ui, "Layers");
+                                island::section_label(ui, "Layers");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     let buttons = [
@@ -610,7 +611,12 @@ impl StyleBar {
                                         (Glyph::LayerFront, ZOrder::BringToFront, "Bring to front"),
                                     ];
                                     for (glyph, order, tip) in buttons {
-                                        if icon_button(ui, ctx, &mut self.icons, colors, glyph, false, true, tip) {
+                                        if IconButton::new(glyph, BTN, tip).selected(false).enabled(true).show(
+                                            ui,
+                                            ctx,
+                                            &mut self.icons,
+                                            colors,
+                                        ) {
                                             doc.change_z_order(order);
                                         }
                                     }
@@ -661,25 +667,25 @@ impl StyleBar {
             .fixed_pos(Pos2::new(x, y - 8.0))
             .pivot(Align2::LEFT_BOTTOM)
             .show(ctx, |ui| {
-                chrome(ui, colors, |ui| {
+                island::frame(colors, PAD_I8).show(ui, |ui| {
                     ui.set_min_width(220.0);
                     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                    if menu_row(ui, colors, "Open…", &format!("{cmd}O")) {
+                    if island::menu_row(ui, colors, "Open…", &format!("{cmd}O")) {
                         out.open = true;
                         self.menu = false;
                     }
-                    if menu_row(ui, colors, "Recent files", &format!("{cmd}K")) {
+                    if island::menu_row(ui, colors, "Recent files", &format!("{cmd}K")) {
                         out.recent = true;
                         self.menu = false;
                     }
-                    if menu_row(ui, colors, "Export image…", &format!("{cmd}Shift+E")) {
+                    if island::menu_row(ui, colors, "Export image…", &format!("{cmd}Shift+E")) {
                         out.export = true;
                         self.menu = false;
                     }
-                    if menu_row(ui, colors, "Canvas background", "") {
+                    if island::menu_row(ui, colors, "Canvas background", "") {
                         self.open_picker(PickerKind::Canvas, "#ffffff");
                     }
-                    if menu_row(ui, colors, "Keyboard shortcuts", "") {
+                    if island::menu_row(ui, colors, "Keyboard shortcuts", "") {
                         self.shortcuts = true;
                         self.menu = false;
                         self.opened_popup = true;
@@ -707,14 +713,14 @@ impl StyleBar {
             .fixed_pos(Pos2::new(bar.left() + 260.0, bar.top() - 8.0))
             .pivot(Align2::LEFT_BOTTOM)
             .show(ctx, |ui| {
-                chrome(ui, colors, |ui| {
+                island::frame(colors, PAD_I8).show(ui, |ui| {
                     ui.set_width(196.0);
                     let title = match kind {
                         PickerKind::Stroke => "Stroke",
                         PickerKind::Background => "Background",
                         PickerKind::Canvas => "Canvas background",
                     };
-                    section_label(ui, title);
+                    island::section_label(ui, title);
                     if kind == PickerKind::Canvas {
                         swatch_row(ui, &CANVAS_PICKS, "", &mut chosen);
                     }
@@ -723,7 +729,7 @@ impl StyleBar {
                         swatch_row(ui, row, "", &mut chosen);
                     }
                     ui.add_space(6.0);
-                    light_controls(ui, colors);
+                    island::light_controls(ui, colors);
                     let response =
                         ui.add(TextEdit::singleline(&mut self.hex).hint_text("#rrggbb").desired_width(160.0));
                     if response.changed()
@@ -764,10 +770,10 @@ impl StyleBar {
             .fixed_pos(Pos2::new(bar.left() + 260.0, bar.top() - 8.0))
             .pivot(Align2::LEFT_BOTTOM)
             .show(ctx, |ui| {
-                chrome(ui, colors, |ui| {
-                    section_label(ui, if start { "Start" } else { "End" });
+                island::frame(colors, PAD_I8).show(ui, |ui| {
+                    island::section_label(ui, if start { "Start" } else { "End" });
                     for (value, label) in ARROWHEADS {
-                        if menu_row(ui, colors, label, "") {
+                        if island::menu_row(ui, colors, label, "") {
                             chosen = Some((!value.is_empty()).then(|| (*value).to_string()));
                         }
                     }
@@ -799,10 +805,10 @@ impl StyleBar {
             .fixed_pos(Pos2::new(bar.left() + 260.0, bar.top() - 8.0))
             .pivot(Align2::LEFT_BOTTOM)
             .show(ctx, |ui| {
-                chrome(ui, colors, |ui| {
-                    section_label(ui, "Font");
+                island::frame(colors, PAD_I8).show(ui, |ui| {
+                    island::section_label(ui, "Font");
                     for (family, label) in MAIN_FONTS.into_iter().chain(MORE_FONTS) {
-                        if menu_row(ui, colors, label, "") {
+                        if island::menu_row(ui, colors, label, "") {
                             chosen = Some(family);
                         }
                     }
@@ -848,9 +854,9 @@ impl StyleBar {
             .order(Order::Foreground)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
-                chrome(ui, colors, |ui| {
+                island::frame(colors, PAD_I8).show(ui, |ui| {
                     ui.set_min_width(360.0);
-                    section_label(ui, "Keyboard shortcuts");
+                    island::section_label(ui, "Keyboard shortcuts");
                     ui.add_space(4.0);
                     for (keys, action) in &lines {
                         ui.horizontal(|ui| {
@@ -900,41 +906,11 @@ fn head_label(value: &str) -> String {
     ARROWHEADS.iter().find(|(v, _)| *v == value).map(|(_, label)| (*label).to_string()).unwrap_or_else(|| "None".into())
 }
 
-fn chrome(ui: &mut Ui, colors: &Colors, body: impl FnOnce(&mut Ui)) {
-    Frame::new()
-        .fill(colors.island)
-        .corner_radius(CornerRadius::same(RADIUS))
-        .inner_margin(Margin::same(PAD_I8))
-        .shadow(ISLAND_SHADOW)
-        .stroke(ISLAND_RING)
-        .show(ui, body);
-}
-
 const PAD_I8: i8 = 10;
-/// Excalidraw's island shadow: a hairline ring and a soft drop shadow.
-pub const ISLAND_SHADOW: Shadow = Shadow { offset: [0, 6], blur: 16, spread: 0, color: Color32::from_black_alpha(16) };
-pub const ISLAND_RING: Stroke = Stroke { width: 1.0, color: Color32::from_black_alpha(22) };
 /// How the command and shift keys are written in tooltips on this platform.
 const CMD: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
 const SHIFT: &str = if cfg!(target_os = "macos") { "⇧" } else { "Shift+" };
 const PANEL_WIDTH: f32 = 248.0;
-
-/// The islands are always light, even when the desktop theme is dark.
-fn light_controls(ui: &mut Ui, colors: &Colors) {
-    let visuals = ui.visuals_mut();
-    visuals.extreme_bg_color = Color32::WHITE;
-    visuals.selection.bg_fill = Color32::from_rgb(0xc5, 0xc1, 0xff);
-    visuals.selection.stroke.color = colors.selected_fg;
-    for widget in [
-        &mut visuals.widgets.inactive,
-        &mut visuals.widgets.hovered,
-        &mut visuals.widgets.active,
-        &mut visuals.widgets.open,
-    ] {
-        widget.fg_stroke.color = colors.on_surface;
-        widget.bg_fill = Color32::WHITE;
-    }
-}
 
 /// "Opacity" with its value on the right, and a slider under it: a filled track and a round
 /// thumb, like Excalidraw's range input. Returns whether the value changed, and whether the
@@ -978,13 +954,6 @@ fn opacity_slider(ui: &mut Ui, colors: &Colors, value: &mut f64) -> (bool, bool)
 /// Excalidraw's primary purple.
 const SLIDER_FILL: Color32 = Color32::from_rgb(0x69, 0x65, 0xdb);
 
-fn section_label(ui: &mut Ui, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    ui.label(RichText::new(text).size(LABEL).color(LABEL_COLOR));
-}
-
 fn color_section(
     ui: &mut Ui,
     title: &str,
@@ -996,7 +965,7 @@ fn color_section(
     if matches!(prop, Prop::Hidden) {
         return;
     }
-    section_label(ui, title);
+    island::section_label(ui, title);
     let current = prop.value().map(String::as_str).unwrap_or("");
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
@@ -1074,7 +1043,7 @@ fn align_row(
     if matches!(prop, Prop::Hidden) {
         return;
     }
-    section_label(ui, title);
+    island::section_label(ui, title);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
         for (value, label) in options {
@@ -1088,7 +1057,7 @@ fn align_row(
 
 /// Three bars, packed left, centre or right (or top to bottom), like Excalidraw's align icons.
 fn align_button(ui: &mut Ui, colors: &Colors, value: &str, selected: bool, tip: &str) -> bool {
-    let (rect, response) = option_rect(ui, colors, selected, BTN);
+    let (rect, response) = island::option_rect(ui, colors, selected, vec2(BTN, BTN));
     let response = response.on_hover_text(tip);
     let color = if selected { colors.selected_fg } else { colors.on_surface };
     let vertical = matches!(value, "top" | "middle" | "bottom");
@@ -1118,7 +1087,7 @@ fn align_button(ui: &mut Ui, colors: &Colors, value: &str, selected: bool, tip: 
 }
 
 fn stroke_width_button(ui: &mut Ui, colors: &Colors, slot: usize, selected: bool) -> bool {
-    let (rect, response) = option_rect(ui, colors, selected, BTN);
+    let (rect, response) = island::option_rect(ui, colors, selected, vec2(BTN, BTN));
     let width = [1.0_f32, 1.6, 2.4, 3.6, 5.2][slot];
     let color = if selected { colors.selected_fg } else { colors.on_surface };
     let y = rect.center().y;
@@ -1129,7 +1098,7 @@ fn stroke_width_button(ui: &mut Ui, colors: &Colors, slot: usize, selected: bool
 
 /// A square swatch filled the way the fill style fills: diagonal lines, crossed lines, or solid.
 fn fill_button(ui: &mut Ui, colors: &Colors, style: &str, selected: bool, tip: &str) -> bool {
-    let (rect, response) = option_rect(ui, colors, selected, BTN);
+    let (rect, response) = island::option_rect(ui, colors, selected, vec2(BTN, BTN));
     let response = response.on_hover_text(tip);
     let color = if selected { colors.selected_fg } else { colors.on_surface };
     let ppp = ui.ctx().pixels_per_point();
@@ -1165,7 +1134,7 @@ fn fill_button(ui: &mut Ui, colors: &Colors, style: &str, selected: bool, tip: &
 }
 
 fn dash_button(ui: &mut Ui, colors: &Colors, style: &str, selected: bool) -> bool {
-    let (rect, response) = option_rect(ui, colors, selected, BTN);
+    let (rect, response) = island::option_rect(ui, colors, selected, vec2(BTN, BTN));
     let color = if selected { colors.selected_fg } else { colors.on_surface };
     let y = rect.center().y;
     let painter = ui.painter();
@@ -1194,7 +1163,7 @@ fn dash_button(ui: &mut Ui, colors: &Colors, style: &str, selected: bool) -> boo
 }
 
 fn wave_button(ui: &mut Ui, colors: &Colors, amplitude: f32, selected: bool) -> bool {
-    let (rect, response) = option_rect(ui, colors, selected, BTN);
+    let (rect, response) = island::option_rect(ui, colors, selected, vec2(BTN, BTN));
     let color = if selected { colors.selected_fg } else { colors.on_surface };
     let painter = ui.painter();
     let left = rect.left() + 7.0;
@@ -1210,73 +1179,6 @@ fn wave_button(ui: &mut Ui, colors: &Colors, amplitude: f32, selected: bool) -> 
     }
     for pair in points.windows(2) {
         painter.line_segment([pair[0], pair[1]], Stroke::new(1.4_f32, color));
-    }
-    response.clicked()
-}
-
-fn option_rect(ui: &mut Ui, colors: &Colors, selected: bool, width: f32) -> (Rect, egui::Response) {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, BTN), Sense::click());
-    let fill = if selected { colors.selected_bg } else { colors.surface_high };
-    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), fill);
-    (rect, response)
-}
-
-fn text_button(ui: &mut Ui, colors: &Colors, label: &str, width: f32, selected: bool, tip: &str) -> bool {
-    let (rect, response) = option_rect(ui, colors, selected, width);
-    let response = response.on_hover_text(tip);
-    let color = if selected { colors.selected_fg } else { colors.on_surface };
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(13.0), color);
-    response.clicked()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn icon_button(
-    ui: &mut Ui,
-    ctx: &Context,
-    icons: &mut Icons,
-    colors: &Colors,
-    glyph: Glyph,
-    selected: bool,
-    enabled: bool,
-    tip: &str,
-) -> bool {
-    let (rect, response) = ui.allocate_exact_size(square(BTN), Sense::click());
-    let response = response.on_hover_text(tip);
-    if selected {
-        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), colors.selected_bg);
-    } else if response.hovered() && enabled {
-        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), colors.surface_high);
-    }
-    let mut color = if selected { colors.selected_fg } else { colors.on_surface };
-    if !enabled {
-        color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 70);
-    }
-    let texture = icons.get(ctx, glyph, false, color);
-    let icon = icon_rect(ctx, rect.center());
-    ui.painter().image(texture.id(), icon, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-    response.clicked() && enabled
-}
-
-fn menu_row(ui: &mut Ui, colors: &Colors, label: &str, shortcut: &str) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(220.0, 32.0), Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), colors.surface_high);
-    }
-    ui.painter().text(
-        rect.left_center() + vec2(8.0, 0.0),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(13.5),
-        colors.on_surface,
-    );
-    if !shortcut.is_empty() {
-        ui.painter().text(
-            rect.right_center() - vec2(8.0, 0.0),
-            Align2::RIGHT_CENTER,
-            shortcut,
-            FontId::proportional(12.0),
-            LABEL_COLOR,
-        );
     }
     response.clicked()
 }
@@ -1351,7 +1253,7 @@ mod panel_tests {
     fn the_panel_fits_its_content_just_above_the_bottom_bar_when_there_is_room() {
         let (panel, content, bottom_bar) = panel_in(1000.0);
         assert!(content > 400.0, "the content is taller than egui's default area ({content})");
-        let pad = 2.0 * (f32::from(PAD_I8) + ISLAND_RING.width);
+        let pad = 2.0 * (f32::from(PAD_I8) + island::RING.width);
         assert!((panel.height() - (content + pad)).abs() < 1.5, "no scrolling: {panel:?} for {content}");
         assert!((bottom_bar - 8.0 - panel.bottom()).abs() < 1.5, "attached: {panel:?}, bar at {bottom_bar}");
     }
