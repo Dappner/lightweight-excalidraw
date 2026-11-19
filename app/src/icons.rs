@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
+use eframe::egui::{Color32, ColorImage, Context, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 use crate::tool::Tool;
@@ -205,21 +205,37 @@ impl Icons {
         let key = (glyph, fill, color.to_array(), ppp.to_bits());
         self.textures.entry(key).or_insert_with(|| {
             let px = (ICON_SIZE * ppp).round().max(1.0) as u32;
-            let image = rasterise(glyph.icon(), px, fill, color);
+            // A browser's hinting keeps thin strokes dark at 1x; tiny-skia doesn't, so on a low
+            // density screen the strokes are drawn a little heavier to look the same.
+            let weight = if ppp < 1.5 { 1.3 } else { 1.0 };
+            let image = rasterise(glyph.icon(), px, fill, color, weight);
             ctx.load_texture(format!("icon-{glyph:?}"), image, TextureOptions::LINEAR)
         })
     }
 }
 
-fn rasterise(icon: &Icon, px: u32, fill: bool, color: Color32) -> ColorImage {
+/// Where to draw an icon centred on `center`: on whole pixels, so the texture isn't resampled
+/// (and blurred) between them.
+pub fn icon_rect(ctx: &Context, center: Pos2) -> Rect {
+    let ppp = ctx.pixels_per_point();
+    let min = center - Vec2::splat(ICON_SIZE / 2.0);
+    let min = Pos2::new((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp);
+    Rect::from_min_size(min, Vec2::splat(ICON_SIZE))
+}
+
+fn rasterise(icon: &Icon, px: u32, fill: bool, color: Color32, weight: f32) -> ColorImage {
     let mut pixmap = Pixmap::new(px, px).expect("icon size");
     let mut paint = Paint::default();
     paint.set_color_rgba8(color.r(), color.g(), color.b(), color.a());
     paint.anti_alias = true;
     let scale = px as f32 / icon.view;
     let transform = Transform::from_scale(scale, scale);
-    let stroke =
-        Stroke { width: icon.stroke, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+    let stroke = Stroke {
+        width: icon.stroke * weight,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
     for d in icon.paths {
         let Some(path) = parse_path(d) else { continue };
         if fill {
@@ -529,7 +545,7 @@ mod tests {
     #[test]
     fn an_icon_draws_pixels_and_a_filled_one_draws_more() {
         let ink = |fill| {
-            let image = rasterise(&RECTANGLE, 32, fill, Color32::BLACK);
+            let image = rasterise(&RECTANGLE, 32, fill, Color32::BLACK, 1.0);
             image.pixels.iter().filter(|p| p.a() > 0).count()
         };
         let (outline, filled) = (ink(false), ink(true));

@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -37,6 +38,8 @@ const SAVE_WINDOW_AFTER: Duration = Duration::from_millis(500);
 const NOTICE_LIFETIME: Duration = Duration::from_secs(4);
 /// An edit is written to the file this long after the last change (and the pointer is up).
 const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(300);
+/// A save that failed is tried again this long after.
+const SAVE_RETRY: Duration = Duration::from_secs(3);
 /// How many of our own writes are remembered, to recognise them when the file watcher reports them.
 const OWN_WRITES_KEPT: usize = 8;
 /// PNG exports are drawn at this many pixels per scene unit.
@@ -172,8 +175,8 @@ enum Event {
     Picked(PathBuf),
     /// Where the New Drawing dialog said to create the file.
     Create(PathBuf),
-    /// Where the Export dialog said to save.
-    ExportTo(PathBuf),
+    /// Where the Export dialog said to save the drawing it was opened for.
+    ExportTo(PathBuf, Arc<Scene>),
     /// An open file (or its folder) changed on disk.
     FileChanged(PathBuf),
     Exported(Result<PathBuf, String>),
@@ -223,6 +226,8 @@ struct Loading {
     explicit: bool,
     /// Replace the open document even if it has unsaved edits (Load theirs, Reload).
     discard_edits: bool,
+    /// The open tab's document revision when the load started, if the file is open.
+    revision: Option<u64>,
 }
 
 struct Notice {
@@ -267,6 +272,7 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &Context, config: Config, recents: Recents, files: Vec<PathBuf>) -> Self {
+        set_fonts(ctx);
         let (events_tx, events) = channel();
         let gallery = Gallery::new(ctx, &recents, crate::config::support_file("thumbnails"));
         let mut app = Self {
@@ -335,7 +341,9 @@ impl App {
         self.next_load += 1;
         let id = self.next_load;
         self.loading.retain(|l| l.path != path);
-        self.loading.push(Loading { id, path: path.clone(), explicit, discard_edits });
+        self.finished.retain(|(l, ..)| l.path != path);
+        let revision = self.tabs.iter().find(|d| d.path == path).map(|d| d.document.revision());
+        self.loading.push(Loading { id, path: path.clone(), explicit, discard_edits, revision });
         let (tx, ctx) = (self.events_tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let result = Document::load(&path).map(Box::new).map_err(|e| e.to_string());
@@ -359,7 +367,7 @@ impl App {
                 }
                 Event::Picked(path) => self.open(&path, true),
                 Event::Create(path) => self.create(path),
-                Event::ExportTo(target) => self.export_to(target),
+                Event::ExportTo(target, scene) => self.export_to(target, scene),
                 Event::FileChanged(path) => {
                     if let Some(i) = self.tab_of(&path) {
                         self.tabs[i].reload_at = Some(Instant::now() + RELOAD_DEBOUNCE);
@@ -394,12 +402,19 @@ impl App {
         let generation = self.next_scene_id;
         let seen_revision = document.revision();
         match self.tab_of(&path) {
+            // Opened again while open (two opens raced): show it, don't replace what's being edited.
+            Some(i) if explicit && !loading.discard_edits => self.activate(i),
             Some(i) => {
                 let doc = &mut self.tabs[i];
-                // A reload that finishes after the user started editing again must not drop those edits.
-                if !explicit && !loading.discard_edits && doc.has_unsaved_edits() {
-                    doc.conflict = true;
-                    doc.save_at = None;
+                // A reload that finishes after the user edited again (even if autosave already wrote
+                // the edit) must not drop it: look at the file again instead.
+                if !loading.discard_edits && Some(doc.document.revision()) != loading.revision {
+                    if doc.has_unsaved_edits() {
+                        doc.conflict = true;
+                        doc.save_at = None;
+                    } else {
+                        doc.reload_at = Some(Instant::now());
+                    }
                     return;
                 }
                 doc.document = document;
@@ -456,25 +471,33 @@ impl App {
         }
         if let Some(prev) = self.shown.and_then(|s| self.tabs.iter().position(|d| d.tab == s)) {
             self.leave(prev);
-            self.tabs[prev].view = Some(self.canvas.view);
+            // A tab opened and left before any frame was drawn still needs fitting.
+            self.tabs[prev].view = self.canvas.settled_view();
         }
         self.shown = Some(id);
         self.canvas.switch_to(self.tabs[i].view.take());
     }
 
-    /// A tab goes to the background or closes: text still being typed counts (and an empty new
-    /// text is dropped, not saved), and its edits are written now.
-    fn leave(&mut self, i: usize) {
+    /// A tab goes to the background or closes: a drag in progress is cancelled, text still being
+    /// typed counts (and an empty new text is dropped, not saved), and its edits are written now.
+    /// Returns whether everything is on disk.
+    fn leave(&mut self, i: usize) -> bool {
         let doc = &mut self.tabs[i];
+        if doc.editor.is_dragging() {
+            doc.editor.cancel(&mut doc.document);
+        }
         doc.editor.finish_text(&mut doc.document);
-        self.save_now(i);
+        self.save_now(i)
     }
 
     fn close_tab(&mut self, i: usize) {
         if i >= self.tabs.len() {
             return;
         }
-        self.leave(i);
+        if !self.leave(i) {
+            // The notice says why; closing would lose the edits.
+            return;
+        }
         let closed = self.tabs.remove(i);
         if self.shown == Some(closed.tab) {
             self.shown = None;
@@ -637,23 +660,29 @@ impl App {
             Command::NextTab | Command::PreviousTab => {}
             Command::CloseTab if !self.tabs.is_empty() => self.close_tab(self.active),
             Command::CloseTab | Command::CloseWindow | Command::Quit => {
-                self.save_all();
-                ctx.send_viewport_cmd(ViewportCommand::Close);
+                // Stay open if something couldn't be saved; the notice says what.
+                if self.save_all() {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
             }
         }
     }
 
-    /// Finishes text being typed and writes every tab's edits.
-    fn save_all(&mut self) {
+    /// Finishes text being typed and writes every tab's edits. Returns whether all were written.
+    fn save_all(&mut self) -> bool {
+        let mut saved = true;
         for i in 0..self.tabs.len() {
-            self.leave(i);
+            saved &= self.leave(i);
         }
+        saved
     }
 
     /// Asks where to save; the answer comes back as [`Event::ExportTo`].
     fn export(&mut self) {
         let Some(doc) = self.doc() else { return };
         let (name, start) = (format!("{}.png", display_stem(&doc.path)), doc.path.parent().map(Path::to_path_buf));
+        // The drawing as it is now: the answer may come back after a tab switch (off macOS).
+        let scene = doc.document.snapshot();
         self.ask_for_file(
             move || {
                 let dialog = rfd::FileDialog::new()
@@ -662,14 +691,12 @@ impl App {
                     .add_filter("SVG image", &["svg"]);
                 start.map_or(dialog.clone(), |dir| dialog.set_directory(dir)).save_file()
             },
-            Event::ExportTo,
+            move |target| Event::ExportTo(target, scene),
         );
     }
 
-    /// Exports the open drawing to `target`: SVG or PNG (at 2×), by its extension.
-    fn export_to(&mut self, mut target: PathBuf) {
-        let Some(doc) = self.doc() else { return };
-        let scene = doc.document.snapshot();
+    /// Exports `scene` to `target`: SVG or PNG (at 2×), by its extension.
+    fn export_to(&mut self, mut target: PathBuf, scene: Arc<Scene>) {
         if target.extension().is_none() {
             target.set_extension("png");
         }
@@ -684,7 +711,11 @@ impl App {
     /// Shows a file dialog and sends `event` with the file chosen, if any. macOS panels run
     /// their own modal loop and must be shown from the main thread; elsewhere a dialog would
     /// freeze the window (and get it reported as not responding), so it runs on its own thread.
-    fn ask_for_file(&self, ask: impl FnOnce() -> Option<PathBuf> + Send + 'static, event: fn(PathBuf) -> Event) {
+    fn ask_for_file(
+        &self,
+        ask: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+        event: impl FnOnce(PathBuf) -> Event + Send + 'static,
+    ) {
         let (tx, ctx) = (self.events_tx.clone(), self.ctx.clone());
         let answer = move || {
             if let Some(path) = ask() {
@@ -769,15 +800,16 @@ impl App {
 
     /// Writes tab `i`'s document if it has unsaved edits. Atomic; remembers the bytes written.
     /// During a conflict the file on disk is someone else's, so the edits go to a copy next to it.
-    fn save_now(&mut self, i: usize) {
-        let Some(doc) = self.tabs.get_mut(i) else { return };
+    /// Returns whether the edits are safe on disk; a failed write is tried again later.
+    fn save_now(&mut self, i: usize) -> bool {
+        let Some(doc) = self.tabs.get_mut(i) else { return true };
         doc.save_at = None;
         if !doc.document.is_dirty() {
-            return;
+            return true;
         }
         if doc.conflict {
             if doc.copied_revision == Some(doc.document.revision()) {
-                return;
+                return true;
             }
             doc.copied_revision = Some(doc.document.revision());
             let copy = conflict_copy_path(&doc.path);
@@ -789,11 +821,17 @@ impl App {
                     .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes))
                     .map_err(|e| e.to_string())
             });
-            match result {
-                Ok(()) => self.notify(format!("Your edits were saved to {}", file_name(&copy)), false),
-                Err(e) => self.notify(format!("Couldn't save your edits to {}: {e}", file_name(&copy)), true),
-            }
-            return;
+            return match result {
+                Ok(()) => {
+                    self.notify(format!("Your edits were saved to {}", file_name(&copy)), false);
+                    true
+                }
+                Err(e) => {
+                    doc.copied_revision = None;
+                    self.notify(format!("Couldn't save your edits to {}: {e}", file_name(&copy)), true);
+                    false
+                }
+            };
         }
         match doc.document.save(&doc.path) {
             Ok(bytes) => {
@@ -801,10 +839,13 @@ impl App {
                 while doc.own_writes.len() > OWN_WRITES_KEPT {
                     doc.own_writes.pop_front();
                 }
+                true
             }
             Err(e) => {
+                doc.save_at = Some(Instant::now() + SAVE_RETRY);
                 let name = file_name(&doc.path);
                 self.notify(format!("Couldn't save {name}: {e}"), true);
+                false
             }
         }
     }
@@ -882,7 +923,11 @@ impl App {
                     reveal(&doc.path);
                 }
             }
-            Some(tab_bar::Action::Move { from, to }) => self.move_tab(from, to),
+            // Dragging a tab selects it, as in browsers.
+            Some(tab_bar::Action::Move { from, to }) => {
+                self.move_tab(from, to);
+                self.activate(to);
+            }
             Some(tab_bar::Action::Run(command)) => self.run(ctx, command),
             None => {}
         }
@@ -993,6 +1038,17 @@ fn renamed_path(from: &Path, name: &str) -> Option<PathBuf> {
         return None;
     }
     Some(from.with_file_name(format!("{stem}{ext}")))
+}
+
+/// The UI font: egui's default is Ubuntu Light, which is faint and soft at 1x. Liberation Sans
+/// (Helvetica's metrics, already bundled for drawings) is a regular weight; egui's fonts stay as
+/// fallbacks for emoji and symbols.
+fn set_fonts(ctx: &Context) {
+    static UI_FONT: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Regular.ttf");
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("ui".into(), egui::FontData::from_static(UI_FONT).into());
+    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui".into());
+    ctx.set_fonts(fonts);
 }
 
 /// Shows `path` in Finder (selected), or opens its folder elsewhere.
@@ -1131,6 +1187,8 @@ impl eframe::App for App {
             let editor = &mut doc.editor;
             let hint = tool::hint(&editor.hint_context(&doc.document));
             let out = self.toolbar.show(ctx, &colors, editor.tool, editor.tool_lock, hint.as_deref());
+            self.style_bar.canvas_top = canvas_top;
+            self.style_bar.toolbar = out.rect;
             if let Some(tool) = out.picked {
                 editor.set_tool(&mut doc.document, tool);
             }
@@ -1406,7 +1464,8 @@ mod tests {
         pump(&mut app, |a| a.doc().is_some());
 
         // No extension: PNG is the default.
-        app.events_tx.send(Event::ExportTo(dir.0.join("shot"))).unwrap();
+        let scene = app.doc().unwrap().document.snapshot();
+        app.events_tx.send(Event::ExportTo(dir.0.join("shot"), scene)).unwrap();
         pump(&mut app, |a| a.notice.is_some());
         assert_eq!(app.notice.as_ref().map(|n| (n.error, n.text.as_str())), Some((false, "Exported shot.png")));
         assert!(tiny_skia::Pixmap::load_png(dir.0.join("shot.png")).is_ok());
@@ -1751,5 +1810,49 @@ mod tests {
         let listed: Vec<&Path> = app.recents.entries().iter().map(|e| e.path.as_path()).collect();
         assert_eq!(listed, [second.as_path(), copy.as_path()]);
         assert_eq!(duplicate_path(Path::new("/n/a.excalidraw.md")), Path::new("/n/a copy.excalidraw.md"));
+    }
+
+    #[test]
+    fn tabs_opened_together_are_each_fitted_when_first_shown() {
+        let dir = TempDir::new("tabs-fit");
+        let (a, b) = (write_drawing(&dir, "a.excalidraw"), write_drawing(&dir, "b.excalidraw"));
+        let mut app = app_with(vec![a, b]);
+        pump(&mut app, |a| a.tabs.len() == 2);
+        // Both loads landed before any frame: the first tab was never drawn, so it keeps no view.
+        assert_eq!(app.tabs[0].view, None, "fitted when first shown, not stuck at a default view");
+    }
+
+    #[test]
+    fn a_tab_whose_edits_cant_be_saved_stays_open() {
+        let dir = TempDir::new("tab-save-fails");
+        let sub = dir.0.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let path = sub.join("a.excalidraw");
+        std::fs::write(&path, DRAWING).unwrap();
+        let mut app = app_with(vec![path]);
+        pump(&mut app, |a| a.tabs.len() == 1);
+        nudge(&mut app, 1.0);
+        std::fs::remove_dir_all(&sub).unwrap();
+        app.run(&Context::default(), Command::CloseTab);
+        assert_eq!(app.tabs.len(), 1, "closing would lose the edit");
+        assert!(app.notice.as_ref().is_some_and(|n| n.error));
+        assert!(app.doc().unwrap().save_at.is_some(), "and it's tried again");
+    }
+
+    #[test]
+    fn leaving_a_tab_mid_drag_cancels_the_drag() {
+        let dir = TempDir::new("tab-leave-drag");
+        let (a, b) = (write_drawing(&dir, "a.excalidraw"), write_drawing(&dir, "b.excalidraw"));
+        let mut app = app_with(vec![a, b.clone()]);
+        pump(&mut app, |a| a.tabs.len() == 2);
+        let Doc { document, editor, .. } = app.doc_mut().unwrap();
+        let mods = excalidraw_edit::Modifiers::default();
+        editor.pointer_down(document, excalidraw_edit::Point::new(0.0, 25.0), mods, 1.0);
+        editor.pointer_drag(document, excalidraw_edit::Point::new(40.0, 25.0), mods, None);
+        app.run(&Context::default(), Command::NextTab);
+        let left = &app.tabs[1];
+        assert!(!left.editor.is_dragging());
+        assert_eq!(left.document.elements()[0].x, 0.0, "the half-done move is undone");
+        assert_eq!(file_x(&b), 0.0);
     }
 }

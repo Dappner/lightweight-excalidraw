@@ -13,7 +13,7 @@ use excalidraw_render::text::{
     CASCADIA, COMIC_SHANNS, EXCALIFONT, HELVETICA, LIBERATION_SANS, LILITA_ONE, NUNITO, VIRGIL,
 };
 
-use crate::icons::{Glyph, ICON_SIZE, Icons};
+use crate::icons::{Glyph, Icons, icon_rect};
 use crate::tool::Tool;
 use crate::toolbar::Colors;
 
@@ -98,6 +98,10 @@ pub struct StyleBar {
     fonts: bool,
     /// A popup was opened by this frame's click, so that click must not close it.
     opened_popup: bool,
+    /// Where the canvas starts (below the tab strip), and the toolbar's rect: the style panel
+    /// grows up to whichever it would run into.
+    pub canvas_top: f32,
+    pub toolbar: Rect,
 }
 
 impl Default for StyleBar {
@@ -112,6 +116,8 @@ impl Default for StyleBar {
             arrowheads: None,
             fonts: false,
             opened_popup: false,
+            canvas_top: 0.0,
+            toolbar: Rect::NOTHING,
         }
     }
 }
@@ -325,7 +331,11 @@ impl StyleBar {
         bar: Rect,
         out: &mut Output,
     ) -> Rect {
-        let max_h = (bar.top() - 72.0).max(160.0);
+        // The panel grows up from the bottom bar to the toolbar if it's above the panel, else to
+        // the top of the canvas.
+        let under_toolbar = self.toolbar.is_positive() && self.toolbar.left() < bar.left() + PANEL_WIDTH + 12.0;
+        let ceiling = if under_toolbar { self.toolbar.bottom() + 12.0 } else { self.canvas_top + 12.0 };
+        let max_h = (bar.top() - 8.0 - 2.0 * f32::from(PAD_I8) - ceiling).max(160.0);
         let mut picked_stroke = None;
         let mut picked_bg = None;
         let mut open_stroke = false;
@@ -340,10 +350,10 @@ impl StyleBar {
             .pivot(Align2::LEFT_BOTTOM)
             .show(ctx, |ui| {
                 chrome(ui, colors, |ui| {
-                    ui.set_max_width(248.0);
+                    ui.set_max_width(PANEL_WIDTH);
                     ui.set_min_width(232.0);
                     ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = vec2(GAP, 8.0);
+                        ui.spacing_mut().item_spacing = vec2(GAP, 6.0);
                         color_section(
                             ui,
                             "Stroke",
@@ -823,6 +833,7 @@ fn chrome(ui: &mut Ui, colors: &Colors, body: impl FnOnce(&mut Ui)) {
 }
 
 const PAD_I8: i8 = 10;
+const PANEL_WIDTH: f32 = 248.0;
 
 /// The islands are always light, even when the desktop theme is dark.
 fn light_controls(ui: &mut Ui, colors: &Colors) {
@@ -1101,7 +1112,7 @@ fn icon_button(
         color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 70);
     }
     let texture = icons.get(ctx, glyph, false, color);
-    let icon = Rect::from_center_size(rect.center(), square(ICON_SIZE));
+    let icon = icon_rect(ctx, rect.center());
     ui.painter().image(texture.id(), icon, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     response.clicked() && enabled
 }

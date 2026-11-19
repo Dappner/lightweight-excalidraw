@@ -8,7 +8,7 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2, vec2,
 };
 
-use crate::icons::{Glyph, ICON_SIZE, Icons};
+use crate::icons::{Glyph, Icons, icon_rect};
 use crate::tool::{TOOLS, Tool};
 
 /// `--default-button-size`: 2rem.
@@ -175,7 +175,7 @@ fn button(
     let color = if selected { colors.selected_fg } else { colors.on_surface };
     // A selected fillable tool's icon is filled in, as on excalidraw.com.
     let texture = icons.get(ctx, glyph, selected && fill, color);
-    let icon = Rect::from_center_size(rect.center(), Vec2::splat(ICON_SIZE));
+    let icon = icon_rect(ctx, rect.center());
     ui.painter().image(texture.id(), icon, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     if let Some(n) = number {
         let keybinding = if selected { colors.selected_fg } else { colors.keybinding };

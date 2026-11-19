@@ -16,6 +16,8 @@ use excalidraw_render::ExportOptions;
 
 /// The largest thumbnail, in pixels: a 16:10 card at 2x.
 pub const SIZE: [u32; 2] = [640, 400];
+/// Bump when thumbnails would look different (size, renderer), so cached ones are redrawn.
+const CACHE_VERSION: u32 = 1;
 /// Small drawings aren't blown up past this many pixels per scene unit.
 const MAX_SCALE: f32 = 2.0;
 
@@ -48,7 +50,7 @@ impl Key {
     }
 
     fn cache_name(&self) -> String {
-        format!("{:016x}-{}.png", self.path_hash(), self.modified)
+        format!("{:016x}-{}-v{CACHE_VERSION}.png", self.path_hash(), self.modified)
     }
 }
 

@@ -9,8 +9,8 @@ pub const MIN_ZOOM: f32 = 0.02;
 pub const MAX_ZOOM: f32 = 32.0;
 /// How much ⌘+ and ⌘− change the zoom.
 pub const ZOOM_STEP: f32 = 1.25;
-/// Fitting a small drawing doesn't blow it up past this.
-const MAX_FIT_ZOOM: f32 = 2.0;
+/// Fitting a small drawing doesn't blow it up past actual size.
+const MAX_FIT_ZOOM: f32 = 1.0;
 /// Breathing room around a fitted drawing, in points.
 const FIT_PADDING: f32 = 40.0;
 

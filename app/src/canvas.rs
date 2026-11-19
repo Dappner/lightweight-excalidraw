@@ -102,6 +102,12 @@ impl Canvas {
         }
     }
 
+    /// The view, once the drawing has been fitted (or a view restored); `None` before the first
+    /// frame of a newly shown drawing, which still needs fitting.
+    pub fn settled_view(&self) -> Option<View> {
+        (!self.pending_fit).then_some(self.view)
+    }
+
     /// Drops what's on screen so the next scene starts clean.
     pub fn forget_frames(&mut self) {
         self.texture = None;
