@@ -104,6 +104,8 @@ pub struct StyleBar {
     pub toolbar: Rect,
     /// The style panel's rect last frame, if it was showing (the toolbar keeps clear of it).
     pub panel_rect: Option<Rect>,
+    /// The panel content's height last frame, to place the panel by its top edge.
+    panel_content_h: Option<f32>,
 }
 
 impl Default for StyleBar {
@@ -121,6 +123,7 @@ impl Default for StyleBar {
             canvas_top: 0.0,
             toolbar: Rect::NOTHING,
             panel_rect: None,
+            panel_content_h: None,
         }
     }
 }
@@ -241,11 +244,22 @@ impl StyleBar {
                 chrome(ui, colors, |ui| {
                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                     ui.horizontal(|ui| {
-                        if icon_button(ui, ctx, &mut self.icons, colors, Glyph::Menu, false, true, "Menu") {
+                        // A button whose menu or panel is open stays highlighted, so it's clear what
+                        // belongs to what.
+                        if icon_button(ui, ctx, &mut self.icons, colors, Glyph::Menu, self.menu, true, "Menu") {
                             toggle_menu = true;
                         }
                         if styling
-                            && icon_button(ui, ctx, &mut self.icons, colors, Glyph::Palette, false, true, "Properties")
+                            && icon_button(
+                                ui,
+                                ctx,
+                                &mut self.icons,
+                                colors,
+                                Glyph::Palette,
+                                self.panel_open,
+                                true,
+                                "Properties",
+                            )
                         {
                             toggle_panel = true;
                         }
@@ -258,11 +272,12 @@ impl StyleBar {
                                 Glyph::Duplicate,
                                 false,
                                 true,
-                                "Duplicate — Ctrl+D",
+                                &format!("Duplicate — {CMD}D"),
                             ) {
                                 doc.duplicate_selection();
                             }
-                            if icon_button(ui, ctx, &mut self.icons, colors, Glyph::Trash, false, true, "Delete") {
+                            if icon_button(ui, ctx, &mut self.icons, colors, Glyph::Trash, false, true, "Delete — ⌫")
+                            {
                                 doc.delete_selection();
                             }
                         }
@@ -274,7 +289,7 @@ impl StyleBar {
                             Glyph::Undo,
                             false,
                             doc.can_undo(),
-                            "Undo — Ctrl+Z",
+                            &format!("Undo — {CMD}Z"),
                         ) {
                             doc.undo();
                         }
@@ -286,7 +301,7 @@ impl StyleBar {
                             Glyph::Redo,
                             false,
                             doc.can_redo(),
-                            "Redo — Ctrl+Shift+Z",
+                            &format!("Redo — {CMD}{SHIFT}Z"),
                         ) {
                             doc.redo();
                         }
@@ -301,28 +316,63 @@ impl StyleBar {
                 chrome(ui, colors, |ui| {
                     ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
                     ui.horizontal(|ui| {
-                        if icon_button(ui, ctx, &mut self.icons, colors, Glyph::ZoomOut, false, true, "Zoom out") {
+                        if icon_button(
+                            ui,
+                            ctx,
+                            &mut self.icons,
+                            colors,
+                            Glyph::ZoomOut,
+                            false,
+                            true,
+                            &format!("Zoom out — {CMD}−"),
+                        ) {
                             out.zoom_out = true;
                         }
                         let label = format!("{}%", (zoom * 100.0).round() as i32);
-                        if text_button(ui, colors, &label, 58.0, false, "Zoom to 100%") {
+                        if text_button(ui, colors, &label, 58.0, false, &format!("Zoom to 100% — {CMD}1")) {
                             out.zoom_reset = true;
                         }
-                        if icon_button(ui, ctx, &mut self.icons, colors, Glyph::ZoomIn, false, true, "Zoom in") {
+                        if icon_button(
+                            ui,
+                            ctx,
+                            &mut self.icons,
+                            colors,
+                            Glyph::ZoomIn,
+                            false,
+                            true,
+                            &format!("Zoom in — {CMD}+"),
+                        ) {
                             out.zoom_in = true;
                         }
                     });
                 });
             });
+        // One menu at a time: the main menu and the properties panel replace each other.
         if toggle_menu {
             self.menu = !self.menu;
             self.opened_popup = true;
-            self.picker = None;
+            if self.menu {
+                self.close_panel_popups();
+                self.panel_open = false;
+            }
         }
         if toggle_panel {
             self.panel_open = !self.panel_open;
+            if self.panel_open {
+                self.menu = false;
+                self.shortcuts = false;
+            } else {
+                self.close_panel_popups();
+            }
         }
         bar.union(zoom_island.response.rect)
+    }
+
+    /// Closes the popups that hang off the properties panel (colour picker, arrowheads, fonts).
+    fn close_panel_popups(&mut self) {
+        self.picker = None;
+        self.arrowheads = None;
+        self.fonts = false;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -341,7 +391,17 @@ impl StyleBar {
         // the top of the canvas.
         let under_toolbar = self.toolbar.is_positive() && self.toolbar.left() < bar.left() + PANEL_WIDTH + 12.0;
         let ceiling = if under_toolbar { self.toolbar.bottom() + 12.0 } else { self.canvas_top + 12.0 };
-        let max_h = (bar.top() - 8.0 - 2.0 * f32::from(PAD_I8) - ceiling).max(160.0);
+        // Placed by its top edge: pivoting an egui Area at its bottom lays it out with only the room
+        // below the pivot on the first frame, so the scroll area came out short and stayed short.
+        // The panel sits just above the bottom bar, as tall as its content (last frame), and scrolls
+        // only when the window can't fit it.
+        let pad = 2.0 * f32::from(PAD_I8);
+        let floor = bar.top() - 8.0;
+        let room = (floor - ceiling - pad).max(120.0);
+        let wanted = self.panel_content_h.unwrap_or(room).min(room);
+        let top = floor - pad - wanted;
+        let max_h = room;
+        let mut content_h = wanted;
         let mut picked_stroke = None;
         let mut picked_bg = None;
         let mut open_stroke = false;
@@ -352,203 +412,215 @@ impl StyleBar {
         let mut opacity_done = false;
         let shown = Area::new(Id::new("style-panel"))
             .order(Order::Foreground)
-            .fixed_pos(Pos2::new(bar.left(), bar.top() - 8.0))
-            .pivot(Align2::LEFT_BOTTOM)
+            .fixed_pos(Pos2::new(bar.left(), top))
             .show(ctx, |ui| {
                 chrome(ui, colors, |ui| {
                     ui.set_max_width(PANEL_WIDTH);
                     ui.set_min_width(232.0);
-                    ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = vec2(GAP, 6.0);
-                        color_section(
-                            ui,
-                            "Stroke",
-                            &model.stroke_color,
-                            &STROKE_PICKS,
-                            &mut picked_stroke,
-                            &mut open_stroke,
-                        );
-                        color_section(
-                            ui,
-                            "Background",
-                            &model.background_color,
-                            &BACKGROUND_PICKS,
-                            &mut picked_bg,
-                            &mut open_bg,
-                        );
-                        labeled_choices(
-                            ui,
-                            colors,
-                            "Fill",
-                            &model.fill_style,
-                            &[("hachure", "Hachure"), ("cross-hatch", "Cross"), ("solid", "Solid")],
-                            |v| {
-                                change = Some(StyleChange::FillStyle(v.to_string()));
-                            },
-                        );
-                        if !matches!(model.stroke_width, Prop::Hidden) {
-                            section_label(ui, "Stroke width");
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
-                                for slot in 0..5 {
-                                    let on = model.stroke_width.value() == Some(&slot);
-                                    if stroke_width_button(ui, colors, slot, on) {
-                                        change = Some(StyleChange::StrokeWidth(slot));
+                    content_h = ScrollArea::vertical()
+                        .max_height(max_h)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(GAP, 6.0);
+                            color_section(
+                                ui,
+                                "Stroke",
+                                &model.stroke_color,
+                                &STROKE_PICKS,
+                                &mut picked_stroke,
+                                &mut open_stroke,
+                            );
+                            color_section(
+                                ui,
+                                "Background",
+                                &model.background_color,
+                                &BACKGROUND_PICKS,
+                                &mut picked_bg,
+                                &mut open_bg,
+                            );
+                            if !matches!(model.fill_style, Prop::Hidden) {
+                                section_label(ui, "Fill");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+                                    for (value, tip) in
+                                        [("hachure", "Hachure"), ("cross-hatch", "Cross-hatch"), ("solid", "Solid")]
+                                    {
+                                        let on = model.fill_style.value().is_some_and(|v| v == value);
+                                        if fill_button(ui, colors, value, on, tip) {
+                                            change = Some(StyleChange::FillStyle(value.to_string()));
+                                        }
                                     }
-                                }
-                            });
-                        }
-                        if !matches!(model.stroke_style, Prop::Hidden) {
-                            section_label(ui, "Stroke style");
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
-                                for style_name in ["solid", "dashed", "dotted"] {
-                                    let on = model.stroke_style.value().is_some_and(|v| v == style_name);
-                                    if dash_button(ui, colors, style_name, on) {
-                                        change = Some(StyleChange::StrokeStyle(style_name.to_string()));
+                                });
+                            }
+                            if !matches!(model.stroke_width, Prop::Hidden) {
+                                section_label(ui, "Stroke width");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+                                    for slot in 0..5 {
+                                        let on = model.stroke_width.value() == Some(&slot);
+                                        if stroke_width_button(ui, colors, slot, on) {
+                                            change = Some(StyleChange::StrokeWidth(slot));
+                                        }
                                     }
-                                }
-                            });
-                        }
-                        if !matches!(model.roughness, Prop::Hidden) {
-                            section_label(ui, "Sloppiness");
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
-                                for (value, waves) in [(0.0, 0.0), (1.0, 1.0), (2.0, 2.2)] {
-                                    let on = model.roughness.value().is_some_and(|v| (*v - value).abs() < 0.01);
-                                    if wave_button(ui, colors, waves, on) {
-                                        change = Some(StyleChange::Roughness(value));
+                                });
+                            }
+                            if !matches!(model.stroke_style, Prop::Hidden) {
+                                section_label(ui, "Stroke style");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+                                    for style_name in ["solid", "dashed", "dotted"] {
+                                        let on = model.stroke_style.value().is_some_and(|v| v == style_name);
+                                        if dash_button(ui, colors, style_name, on) {
+                                            change = Some(StyleChange::StrokeStyle(style_name.to_string()));
+                                        }
                                     }
-                                }
-                            });
-                        }
-                        if !matches!(model.edges_round, Prop::Hidden) {
-                            section_label(ui, "Edges");
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
-                                for (round, glyph, tip) in
-                                    [(false, Glyph::EdgeSharp, "Sharp"), (true, Glyph::EdgeRound, "Round")]
-                                {
-                                    let on = model.edges_round.value() == Some(&round);
-                                    if icon_button(ui, ctx, &mut self.icons, colors, glyph, on, true, tip) {
-                                        change = Some(StyleChange::EdgesRound(round));
+                                });
+                            }
+                            if !matches!(model.roughness, Prop::Hidden) {
+                                section_label(ui, "Sloppiness");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+                                    for (value, waves) in [(0.0, 0.0), (1.0, 1.0), (2.0, 2.2)] {
+                                        let on = model.roughness.value().is_some_and(|v| (*v - value).abs() < 0.01);
+                                        if wave_button(ui, colors, waves, on) {
+                                            change = Some(StyleChange::Roughness(value));
+                                        }
                                     }
-                                }
-                            });
-                        }
-                        if !matches!(model.arrow_type, Prop::Hidden) {
-                            section_label(ui, "Arrow type");
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
-                                for (kind, label) in [
-                                    (ArrowType::Sharp, "Sharp"),
-                                    (ArrowType::Round, "Curved"),
-                                    (ArrowType::Elbow, "Elbow"),
-                                ] {
-                                    let on = model.arrow_type.value() == Some(&kind);
-                                    if text_button(ui, colors, label, 64.0, on, label) {
-                                        change = Some(StyleChange::ArrowType(kind));
+                                });
+                            }
+                            if !matches!(model.edges_round, Prop::Hidden) {
+                                section_label(ui, "Edges");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+                                    for (round, glyph, tip) in
+                                        [(false, Glyph::EdgeSharp, "Sharp"), (true, Glyph::EdgeRound, "Round")]
+                                    {
+                                        let on = model.edges_round.value() == Some(&round);
+                                        if icon_button(ui, ctx, &mut self.icons, colors, glyph, on, true, tip) {
+                                            change = Some(StyleChange::EdgesRound(round));
+                                        }
                                     }
-                                }
-                            });
-                        }
-                        if !matches!(model.start_arrowhead, Prop::Hidden) {
-                            section_label(ui, "Arrowheads");
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
-                                let start = model.start_arrowhead.value().and_then(|v| v.as_deref()).unwrap_or("");
-                                let end = model.end_arrowhead.value().and_then(|v| v.as_deref()).unwrap_or("");
-                                if text_button(ui, colors, &head_label(start), 96.0, false, "Start arrowhead") {
-                                    self.arrowheads = Some(true);
-                                    self.opened_popup = true;
-                                }
-                                if text_button(ui, colors, &head_label(end), 96.0, false, "End arrowhead") {
-                                    self.arrowheads = Some(false);
-                                    self.opened_popup = true;
-                                }
-                            });
-                        }
-                        if !matches!(model.font_family, Prop::Hidden) {
-                            section_label(ui, "Font family");
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
-                                let current = model.font_family.value().copied();
-                                for (family, label) in MAIN_FONTS {
-                                    let on = current == Some(family);
-                                    let face = match family {
-                                        EXCALIFONT => "Aa",
-                                        COMIC_SHANNS => "</>",
-                                        LILITA_ONE => "B",
-                                        _ => "A",
-                                    };
-                                    if text_button(ui, colors, face, BTN, on, label) {
-                                        change = Some(StyleChange::FontFamily(family));
+                                });
+                            }
+                            if !matches!(model.arrow_type, Prop::Hidden) {
+                                section_label(ui, "Arrow type");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+                                    for (kind, label) in [
+                                        (ArrowType::Sharp, "Sharp"),
+                                        (ArrowType::Round, "Curved"),
+                                        (ArrowType::Elbow, "Elbow"),
+                                    ] {
+                                        let on = model.arrow_type.value() == Some(&kind);
+                                        if text_button(ui, colors, label, 64.0, on, label) {
+                                            change = Some(StyleChange::ArrowType(kind));
+                                        }
                                     }
-                                }
-                                let extra = current.is_some_and(|f| !MAIN_FONTS.iter().any(|(id, _)| *id == f));
-                                if text_button(ui, colors, "A", BTN, extra, "More fonts") {
-                                    self.fonts = !self.fonts;
-                                    self.opened_popup = true;
-                                }
-                            });
-                        }
-                        if !matches!(model.font_size, Prop::Hidden) {
-                            section_label(ui, "Font size");
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
-                                for (label, size) in FONT_SIZES {
-                                    let on = model.font_size.value().is_some_and(|v| (*v - size).abs() < 0.01);
-                                    if text_button(ui, colors, label, BTN, on, label) {
-                                        change = Some(StyleChange::FontSize(size));
+                                });
+                            }
+                            if !matches!(model.start_arrowhead, Prop::Hidden) {
+                                section_label(ui, "Arrowheads");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+                                    let start = model.start_arrowhead.value().and_then(|v| v.as_deref()).unwrap_or("");
+                                    let end = model.end_arrowhead.value().and_then(|v| v.as_deref()).unwrap_or("");
+                                    if text_button(ui, colors, &head_label(start), 96.0, false, "Start arrowhead") {
+                                        self.arrowheads = Some(true);
+                                        self.opened_popup = true;
                                     }
-                                }
-                            });
-                        }
-                        align_row(
-                            ui,
-                            colors,
-                            "Text align",
-                            &model.text_align,
-                            &[("left", "Left"), ("center", "Center"), ("right", "Right")],
-                            |v| {
-                                change = Some(StyleChange::TextAlign(v.to_string()));
-                            },
-                        );
-                        align_row(
-                            ui,
-                            colors,
-                            "",
-                            &model.vertical_align,
-                            &[("top", "Top"), ("middle", "Middle"), ("bottom", "Bottom")],
-                            |v| {
-                                change = Some(StyleChange::VerticalAlign(v.to_string()));
-                            },
-                        );
-                        if !matches!(model.opacity, Prop::Hidden) {
-                            let (changed, done) = opacity_slider(ui, colors, &mut opacity);
-                            opacity_changed |= changed;
-                            opacity_done |= done;
-                        }
-                        if model.layers {
-                            section_label(ui, "Layers");
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
-                                let buttons = [
-                                    (Glyph::LayerBack, ZOrder::SendToBack, "Send to back"),
-                                    (Glyph::LayerBackward, ZOrder::SendBackward, "Send backward"),
-                                    (Glyph::LayerForward, ZOrder::BringForward, "Bring forward"),
-                                    (Glyph::LayerFront, ZOrder::BringToFront, "Bring to front"),
-                                ];
-                                for (glyph, order, tip) in buttons {
-                                    if icon_button(ui, ctx, &mut self.icons, colors, glyph, false, true, tip) {
-                                        doc.change_z_order(order);
+                                    if text_button(ui, colors, &head_label(end), 96.0, false, "End arrowhead") {
+                                        self.arrowheads = Some(false);
+                                        self.opened_popup = true;
                                     }
-                                }
-                            });
-                        }
-                    });
+                                });
+                            }
+                            if !matches!(model.font_family, Prop::Hidden) {
+                                section_label(ui, "Font family");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+                                    let current = model.font_family.value().copied();
+                                    for (family, label) in MAIN_FONTS {
+                                        let on = current == Some(family);
+                                        let face = match family {
+                                            EXCALIFONT => "Aa",
+                                            COMIC_SHANNS => "</>",
+                                            LILITA_ONE => "B",
+                                            _ => "A",
+                                        };
+                                        if text_button(ui, colors, face, BTN, on, label) {
+                                            change = Some(StyleChange::FontFamily(family));
+                                        }
+                                    }
+                                    let extra = current.is_some_and(|f| !MAIN_FONTS.iter().any(|(id, _)| *id == f));
+                                    if text_button(ui, colors, "A", BTN, extra, "More fonts") {
+                                        self.fonts = !self.fonts;
+                                        self.opened_popup = true;
+                                    }
+                                });
+                            }
+                            if !matches!(model.font_size, Prop::Hidden) {
+                                section_label(ui, "Font size");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+                                    for (label, size) in FONT_SIZES {
+                                        let on = model.font_size.value().is_some_and(|v| (*v - size).abs() < 0.01);
+                                        if text_button(ui, colors, label, BTN, on, label) {
+                                            change = Some(StyleChange::FontSize(size));
+                                        }
+                                    }
+                                });
+                            }
+                            align_row(
+                                ui,
+                                colors,
+                                "Text align",
+                                &model.text_align,
+                                &[("left", "Left"), ("center", "Center"), ("right", "Right")],
+                                |v| {
+                                    change = Some(StyleChange::TextAlign(v.to_string()));
+                                },
+                            );
+                            align_row(
+                                ui,
+                                colors,
+                                "",
+                                &model.vertical_align,
+                                &[("top", "Top"), ("middle", "Middle"), ("bottom", "Bottom")],
+                                |v| {
+                                    change = Some(StyleChange::VerticalAlign(v.to_string()));
+                                },
+                            );
+                            if !matches!(model.opacity, Prop::Hidden) {
+                                let (changed, done) = opacity_slider(ui, colors, &mut opacity);
+                                opacity_changed |= changed;
+                                opacity_done |= done;
+                            }
+                            if model.layers {
+                                section_label(ui, "Layers");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+                                    let buttons = [
+                                        (Glyph::LayerBack, ZOrder::SendToBack, "Send to back"),
+                                        (Glyph::LayerBackward, ZOrder::SendBackward, "Send backward"),
+                                        (Glyph::LayerForward, ZOrder::BringForward, "Bring forward"),
+                                        (Glyph::LayerFront, ZOrder::BringToFront, "Bring to front"),
+                                    ];
+                                    for (glyph, order, tip) in buttons {
+                                        if icon_button(ui, ctx, &mut self.icons, colors, glyph, false, true, tip) {
+                                            doc.change_z_order(order);
+                                        }
+                                    }
+                                });
+                            }
+                        })
+                        .content_size
+                        .y;
                 });
             });
+        if self.panel_content_h != Some(content_h) {
+            // The content changed height (another kind of element selected): place it again.
+            self.panel_content_h = Some(content_h);
+            ctx.request_repaint();
+        }
         if let Some(color) = picked_stroke {
             change = Some(StyleChange::StrokeColor(color));
         }
@@ -828,12 +900,18 @@ fn chrome(ui: &mut Ui, colors: &Colors, body: impl FnOnce(&mut Ui)) {
         .fill(colors.island)
         .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(Margin::same(PAD_I8))
-        .shadow(Shadow { offset: [0, 3], blur: 9, spread: 0, color: Color32::from_black_alpha(34) })
-        .stroke(Stroke::new(0.5_f32, Color32::from_black_alpha(20)))
+        .shadow(ISLAND_SHADOW)
+        .stroke(ISLAND_RING)
         .show(ui, body);
 }
 
 const PAD_I8: i8 = 10;
+/// Excalidraw's island shadow: a hairline ring and a soft drop shadow.
+pub const ISLAND_SHADOW: Shadow = Shadow { offset: [0, 6], blur: 16, spread: 0, color: Color32::from_black_alpha(16) };
+pub const ISLAND_RING: Stroke = Stroke { width: 1.0, color: Color32::from_black_alpha(22) };
+/// How the command and shift keys are written in tooltips on this platform.
+const CMD: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+const SHIFT: &str = if cfg!(target_os = "macos") { "⇧" } else { "Shift+" };
 const PANEL_WIDTH: f32 = 248.0;
 
 /// The islands are always light, even when the desktop theme is dark.
@@ -980,29 +1058,6 @@ fn checker(painter: &egui::Painter, rect: Rect) {
     }
 }
 
-fn labeled_choices(
-    ui: &mut Ui,
-    colors: &Colors,
-    title: &str,
-    prop: &Prop<String>,
-    options: &[(&str, &str)],
-    mut on: impl FnMut(&str),
-) {
-    if matches!(prop, Prop::Hidden) {
-        return;
-    }
-    section_label(ui, title);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
-        for (value, label) in options {
-            let selected = prop.value().is_some_and(|v| v == value);
-            if text_button(ui, colors, label, 70.0, selected, label) {
-                on(value);
-            }
-        }
-    });
-}
-
 fn align_row(
     ui: &mut Ui,
     colors: &Colors,
@@ -1064,6 +1119,43 @@ fn stroke_width_button(ui: &mut Ui, colors: &Colors, slot: usize, selected: bool
     let y = rect.center().y;
     ui.painter()
         .line_segment([Pos2::new(rect.left() + 8.0, y), Pos2::new(rect.right() - 8.0, y)], Stroke::new(width, color));
+    response.clicked()
+}
+
+/// A square swatch filled the way the fill style fills: diagonal lines, crossed lines, or solid.
+fn fill_button(ui: &mut Ui, colors: &Colors, style: &str, selected: bool, tip: &str) -> bool {
+    let (rect, response) = option_rect(ui, colors, selected, BTN);
+    let response = response.on_hover_text(tip);
+    let color = if selected { colors.selected_fg } else { colors.on_surface };
+    let ppp = ui.ctx().pixels_per_point();
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let c = Pos2::new(snap(rect.center().x), snap(rect.center().y));
+    let square = Rect::from_center_size(c, square(14.0));
+    let painter = ui.painter();
+    let stroke = Stroke::new(1.25_f32, color);
+    match style {
+        "solid" => {
+            painter.rect_filled(square, CornerRadius::same(3), color);
+        }
+        _ => {
+            let clip = painter.with_clip_rect(square.shrink(0.5));
+            let mut lines = vec![-1.0_f32];
+            if style == "cross-hatch" {
+                lines.push(1.0);
+            }
+            for dir in lines {
+                for k in [-8.0_f32, -4.0, 0.0, 4.0, 8.0] {
+                    let (a, b) = if dir < 0.0 {
+                        (Pos2::new(square.left() + k, square.bottom()), Pos2::new(square.right() + k, square.top()))
+                    } else {
+                        (Pos2::new(square.left() + k, square.top()), Pos2::new(square.right() + k, square.bottom()))
+                    };
+                    clip.line_segment([a, b], Stroke::new(1.0_f32, color));
+                }
+            }
+        }
+    }
+    painter.rect_stroke(square, CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
     response.clicked()
 }
 

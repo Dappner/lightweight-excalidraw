@@ -4,8 +4,8 @@
 //! `HintViewer.scss` (MIT).
 
 use eframe::egui::{
-    self, Align2, Area, Color32, Context, CornerRadius, FontId, Frame, Id, Margin, Order, Pos2, Rect, Sense, Shadow,
-    Stroke, StrokeKind, Vec2, vec2,
+    self, Align2, Area, Color32, Context, CornerRadius, FontId, Frame, Id, Margin, Order, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Vec2, vec2,
 };
 
 use crate::icons::{Glyph, Icons, icon_rect};
@@ -99,8 +99,8 @@ impl Toolbar {
                     .fill(colors.island)
                     .corner_radius(CornerRadius::same(RADIUS))
                     .inner_margin(Margin::same(PADDING))
-                    .shadow(Shadow { offset: [0, 3], blur: 9, spread: 0, color: Color32::from_black_alpha(34) })
-                    .stroke(Stroke::new(0.5_f32, Color32::from_black_alpha(20)))
+                    .shadow(crate::style_bar::ISLAND_SHADOW)
+                    .stroke(crate::style_bar::ISLAND_RING)
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                         ui.horizontal(|ui| {
