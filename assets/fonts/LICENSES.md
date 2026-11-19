@@ -14,7 +14,7 @@ back into a single `TTF` (no outline changes) so the renderer can embed one file
 | `ComicShanns-Regular.ttf` | 8 (Comic Shanns) | Copyright (c) 2018 Shannon Miwa, (c) 2023 Jesus Gonzalez, (c) 2023 Rodrigo Batista de Moraes, (c) 2024 Fini Jastrow, (c) 2024 Kyle Beechly | MIT (text below) |
 | `CascadiaCode-Regular.ttf` | 3 (Cascadia) | Copyright (c) 2019 Microsoft Corporation, https://github.com/microsoft/cascadia-code | SIL OFL 1.1 |
 | `LiberationSans-Regular.ttf` | 9 (Liberation Sans); also stands in for 2 (Helvetica, a system font in browsers) | Digitized data (c) 2007 Ascender Corporation (Liberation 1.05) | GNU GPL v2 with the Liberation font exception (https://github.com/liberationfonts) |
-| `Inter-Regular.ttf` | none (the app's UI font) | Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter), Inter 4.1 `extras/ttf` | SIL OFL 1.1 |
+| `Inter-Regular.ttf`, `Inter-SemiBold.ttf` | none (the app's UI font) | Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter), Inter 4.1 `extras/ttf` | SIL OFL 1.1 |
 | `NotoSansSymbols2-Subset.ttf` | none (fallback) | Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols) | SIL OFL 1.1 |
 | `NotoSansMath-Subset.ttf` | none (fallback) | Copyright 2022 Google LLC (Noto Sans Math) | SIL OFL 1.1 |
 

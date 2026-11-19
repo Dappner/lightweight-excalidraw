@@ -280,7 +280,8 @@ pub struct App {
     toolbar: Toolbar,
     style_bar: StyleBar,
     autopilot: Option<Autopilot>,
-    settings_open: bool,
+    /// While the Settings window is open: the settings as they were when it opened (for Cancel).
+    settings_before: Option<crate::config::Settings>,
     /// While reopening last session's tabs: the one to show.
     restore_active: Option<PathBuf>,
 }
@@ -316,7 +317,7 @@ impl App {
             toolbar: Toolbar::default(),
             style_bar: StyleBar::default(),
             autopilot: Autopilot::from_env(),
-            settings_open: false,
+            settings_before: None,
             restore_active: None,
         };
         ctx.set_theme(app.config.settings.appearance.theme());
@@ -396,7 +397,7 @@ impl App {
                 Event::SaveAs { tab, target } => self.save_as(tab, target),
                 Event::DraftsFolder(path) => {
                     self.config.settings.drafts_folder = Some(path);
-                    self.config.save();
+                    self.apply_settings(&self.ctx.clone());
                 }
                 Event::ExportTo(target, scene) => self.export_to(target, scene),
                 Event::FileChanged(path) => {
@@ -759,7 +760,11 @@ impl App {
                 None => {}
             },
             Command::SaveAs => self.ask_save_as(),
-            Command::Settings => self.settings_open = true,
+            Command::Settings => {
+                if self.settings_before.is_none() {
+                    self.settings_before = Some(self.config.settings.clone());
+                }
+            }
             Command::Open => {
                 let start = self.dialog_folder();
                 self.ask_for_file(
@@ -1032,22 +1037,27 @@ impl App {
         }
     }
 
+    /// Puts the settings into effect: theme, ellipse ends (redrawing what showed them), drafts label.
+    fn apply_settings(&mut self, ctx: &Context) {
+        ctx.set_theme(self.config.settings.appearance.theme());
+        if excalidraw_render::ellipse_hooks() != self.config.settings.ellipse_hooks {
+            excalidraw_render::set_ellipse_hooks(self.config.settings.ellipse_hooks);
+            // Draw the open drawing again, and the thumbnails (their cache name carries it).
+            self.canvas.forget_frames();
+            self.gallery.refresh(&self.recents);
+        }
+        self.gallery.drafts = self.config.drafts_dir().map(|d| canonical(&d));
+        self.config.save();
+    }
+
     fn show_settings(&mut self, ctx: &Context, palette: &Palette) {
-        if !self.settings_open {
+        if self.settings_before.is_none() {
             return;
         }
         let drafts = self.config.drafts_dir();
         let out = crate::settings::show(ctx, palette, &mut self.config.settings, drafts.as_deref());
         if out.changed {
-            ctx.set_theme(self.config.settings.appearance.theme());
-            if excalidraw_render::ellipse_hooks() != self.config.settings.ellipse_hooks {
-                excalidraw_render::set_ellipse_hooks(self.config.settings.ellipse_hooks);
-                // Draw the open drawing again, and the thumbnails (their cache name carries it).
-                self.canvas.forget_frames();
-                self.gallery.refresh(&self.recents);
-            }
-            self.config.save();
-            self.gallery.drafts = self.config.drafts_dir().map(|d| canonical(&d));
+            self.apply_settings(ctx);
         }
         if out.choose_drafts {
             let start = drafts.filter(|d| d.is_dir());
@@ -1059,8 +1069,13 @@ impl App {
                 Event::DraftsFolder,
             );
         }
-        if out.close {
-            self.settings_open = false;
+        if out.cancel {
+            if let Some(before) = self.settings_before.take() {
+                self.config.settings = before;
+                self.apply_settings(ctx);
+            }
+        } else if out.done {
+            self.settings_before = None;
         }
     }
 
@@ -1231,9 +1246,15 @@ fn renamed_path(from: &Path, name: &str) -> Option<PathBuf> {
 /// fonts stay as fallbacks for emoji and symbols.
 fn set_fonts(ctx: &Context) {
     static UI_FONT: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+    static UI_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert("ui".into(), egui::FontData::from_static(UI_FONT).into());
+    fonts.font_data.insert("ui-semibold".into(), egui::FontData::from_static(UI_SEMIBOLD).into());
     fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui".into());
+    // Headings (`settings::semibold`), falling back like the regular face.
+    let mut semibold = vec!["ui-semibold".to_string()];
+    semibold.extend(fonts.families[&egui::FontFamily::Proportional].iter().skip(1).cloned());
+    fonts.families.insert(egui::FontFamily::Name("semibold".into()), semibold);
     ctx.set_fonts(fonts);
 }
 
@@ -2138,5 +2159,36 @@ mod tests {
         assert_eq!(cursor_at(egui::pos2(40.0, 25.0)), egui::CursorIcon::PointingHand);
         assert_eq!(cursor_at(egui::pos2(100.0, 150.0)), egui::CursorIcon::Default);
         assert_eq!(cursor_at(egui::pos2(300.0, 25.0)), egui::CursorIcon::Default);
+    }
+
+    #[test]
+    fn cancelling_settings_puts_back_what_was_there() {
+        let mut app = app_with(vec![]);
+        let ctx = Context::default();
+        set_fonts(&ctx);
+        app.run(&ctx, Command::Settings);
+        let before = app.config.settings.clone();
+        // A change applies at once (here as if the checkbox was clicked)...
+        app.config.settings.ellipse_hooks = !before.ellipse_hooks;
+        app.apply_settings(&ctx);
+        assert_eq!(excalidraw_render::ellipse_hooks(), !before.ellipse_hooks);
+        // ...and Escape (like Cancel) undoes it.
+        let palette = theme::palette(true);
+        for events in [
+            vec![],
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let raw = egui::RawInput { events, ..Default::default() };
+            let _ = ctx.run(raw, |ctx| app.show_settings(ctx, &palette));
+        }
+        assert!(app.settings_before.is_none(), "closed");
+        assert_eq!(app.config.settings, before);
+        assert_eq!(excalidraw_render::ellipse_hooks(), before.ellipse_hooks);
     }
 }
