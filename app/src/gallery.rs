@@ -1,13 +1,12 @@
 //! The start screen: recent drawings as a grid of thumbnail cards, a quiet search field (`/` to
-//! focus), and a New Drawing card. Each card's ⋯ button or right-click opens its menu: reveal,
+//! focus), and a New Drawing button. Each card's ⋯ button or right-click opens its menu: reveal,
 //! rename, duplicate, remove from recents.
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
     Align, Align2, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id, Image, Key, Label, Layout,
-    Margin, Modal, Modifiers, Popup, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit,
-    Ui, pos2, vec2,
+    Margin, Modal, Modifiers, Popup, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
 
 use crate::picker::{Item, format_age, line, ranked_matches, tidy};
@@ -15,15 +14,17 @@ use crate::recents::Recents;
 use crate::theme::Palette;
 use crate::thumbs::{Thumb, Thumbs};
 
-const MAX_WIDTH: f32 = 1120.0;
-const GUTTER: f32 = 32.0;
-const MIN_CARD: f32 = 230.0;
-const GAP: f32 = 18.0;
+const MAX_WIDTH: f32 = 1040.0;
+const GUTTER: f32 = 40.0;
+const MIN_CARD: f32 = 240.0;
+const GAP: f32 = 20.0;
+const HEADER: f32 = 56.0;
+const SEARCH: f32 = 40.0;
 /// Thumbnail height per unit of width (16:10, like [`crate::thumbs::SIZE`]).
 const THUMB_RATIO: f32 = 0.625;
-const INSET: f32 = 6.0;
+const INSET: f32 = 8.0;
 /// The name, folder and age under the thumbnail.
-const CAPTION: f32 = 50.0;
+const CAPTION: f32 = 58.0;
 const MENU_BUTTON: f32 = 22.0;
 
 pub enum Action {
@@ -95,17 +96,17 @@ impl Gallery {
                 ui.add_space(left);
                 ui.vertical(|ui| {
                     ui.set_width(width);
-                    ui.add_space(28.0);
-                    if let Some(a) = self.header(ui, palette, hints) {
+                    ui.add_space(36.0);
+                    if let Some(a) = self.header(ui, width, palette, hints) {
                         action = Some(a);
                     }
-                    ui.add_space(18.0);
-                    let (searching, submitted) = self.search(ui, palette);
-                    ui.add_space(22.0);
+                    ui.add_space(24.0);
+                    let (searching, submitted) = self.search(ui, width, palette);
+                    ui.add_space(28.0);
                     if let Some(a) = self.grid(ui, width, searching, submitted, palette, now) {
                         action = Some(a);
                     }
-                    ui.add_space(28.0);
+                    ui.add_space(36.0);
                     let hint = format!("Open an existing file with {}, or drop a .excalidraw file anywhere", hints.0);
                     ui.vertical_centered(|ui| {
                         let footer = ui
@@ -125,82 +126,80 @@ impl Gallery {
         action
     }
 
-    fn header(&mut self, ui: &mut Ui, palette: &Palette, hints: (&str, &str)) -> Option<Action> {
-        let mut action = None;
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new("Recent drawings").size(26.0).strong().color(palette.text));
-                ui.add_space(2.0);
-                ui.label(RichText::new("Pick up where you left off.").size(13.5).color(palette.text_weak));
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let button = Button::new(RichText::new("+  New Drawing").size(14.0).color(Color32::WHITE))
-                    .fill(palette.accent)
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(vec2(0.0, 34.0));
-                if ui.add(button).on_hover_text(format!("New Drawing ({})", hints.1)).clicked() {
-                    action = Some(Action::New);
-                }
-            });
-        });
-        action
+    /// The title and subtitle on the left, New Drawing on the right, centred on them.
+    fn header(&mut self, ui: &mut Ui, width: f32, palette: &Palette, hints: (&str, &str)) -> Option<Action> {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, HEADER), Sense::hover());
+        let painter = ui.painter();
+        let title = line(ui, "Recent drawings".into(), 26.0, palette.text, width - 200.0);
+        let subtitle = line(ui, "Pick up where you left off.".into(), 13.5, palette.text_weak, width - 200.0);
+        let top = rect.center().y - (title.size().y + 4.0 + subtitle.size().y) / 2.0;
+        let subtitle_top = top + title.size().y + 4.0;
+        painter.galley(pos2(rect.left(), top), title, palette.text);
+        painter.galley(pos2(rect.left(), subtitle_top), subtitle, palette.text_weak);
+        let button = Button::new(RichText::new("+   New Drawing").size(14.0).color(Color32::WHITE))
+            .fill(palette.accent)
+            .corner_radius(CornerRadius::same(8));
+        let size = vec2(148.0, 36.0);
+        let at = Rect::from_center_size(pos2(rect.right() - size.x / 2.0, rect.center().y), size);
+        let clicked = ui.put(at, button).on_hover_text(format!("New Drawing ({})", hints.1)).clicked();
+        clicked.then_some(Action::New)
     }
 
     /// The search field. Returns whether it has the keyboard, and whether Enter was pressed in it
     /// (the field takes that key and lets go of the keyboard).
-    fn search(&mut self, ui: &mut Ui, palette: &Palette) -> (bool, bool) {
-        let focused = ui.memory(|m| m.has_focus(self.search_id));
+    fn search(&mut self, ui: &mut Ui, width: f32, palette: &Palette) -> (bool, bool) {
         let nothing_focused = ui.memory(|m| m.focused().is_none()) && self.rename.is_none();
         if nothing_focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash)) {
             ui.memory_mut(|m| m.request_focus(self.search_id));
         }
-        let fill = if focused { palette.hover } else { palette.hover.gamma_multiply(0.7) };
-        let mut has_focus = focused;
-        let mut submitted = false;
-        Frame::new().fill(fill).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(10, 4)).show(
-            ui,
-            |ui| {
-                ui.horizontal(|ui| {
-                    let (icon, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                    paint_magnifier(ui, icon, palette.text_weak);
-                    let field = ui.add(
-                        TextEdit::singleline(&mut self.query)
-                            .id(self.search_id)
-                            .frame(false)
-                            .hint_text("Search drawings")
-                            .font(FontId::proportional(14.0))
-                            .text_color(palette.text)
-                            .margin(Margin::symmetric(4, 6))
-                            .desired_width(ui.available_width() - 28.0),
-                    );
-                    if field.changed() {
-                        self.selected = None;
-                    }
-                    has_focus = field.has_focus();
-                    submitted = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if has_focus && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-                        self.query.clear();
-                        field.surrender_focus();
-                    }
-                    if !has_focus {
-                        let (key, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                        ui.painter().rect_stroke(
-                            key,
-                            CornerRadius::same(4),
-                            Stroke::new(1.0_f32, palette.separator),
-                            StrokeKind::Inside,
-                        );
-                        ui.painter().text(
-                            key.center(),
-                            Align2::CENTER_CENTER,
-                            "/",
-                            FontId::proportional(11.0),
-                            palette.text_weak,
-                        );
-                    }
-                });
-            },
+        let focused = ui.memory(|m| m.has_focus(self.search_id));
+        let (rect, background) = ui.allocate_exact_size(vec2(width, SEARCH), Sense::click());
+        if background.clicked() {
+            ui.memory_mut(|m| m.request_focus(self.search_id));
+        }
+        let fill = if focused { palette.hover } else { palette.hover.gamma_multiply(0.75) };
+        let stroke = if focused { palette.separator } else { Color32::TRANSPARENT };
+        ui.painter().rect(rect, CornerRadius::same(8), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+        let icon = Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(16.0, 16.0));
+        paint_magnifier(ui, icon, palette.text_weak);
+        let key = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(18.0, 18.0));
+        // One text row, centred on the field (a taller rect would put the text at its top).
+        let font = FontId::proportional(14.0);
+        let row = ui.fonts_mut(|f| f.row_height(&font));
+        let field_rect = Rect::from_min_max(
+            pos2(icon.right() + 10.0, rect.center().y - row / 2.0),
+            pos2(key.left() - 8.0, rect.center().y + row / 2.0),
         );
+        let field = ui.put(
+            field_rect,
+            TextEdit::singleline(&mut self.query)
+                .id(self.search_id)
+                .frame(false)
+                .hint_text("Search drawings")
+                .font(font)
+                .text_color(palette.text)
+                .margin(Margin::ZERO)
+                .desired_width(field_rect.width()),
+        );
+        if field.changed() {
+            self.selected = None;
+        }
+        let has_focus = field.has_focus();
+        let submitted = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if has_focus && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.query.clear();
+            field.surrender_focus();
+        }
+        if !has_focus {
+            let painter = ui.painter();
+            painter.rect_stroke(
+                key,
+                CornerRadius::same(4),
+                Stroke::new(1.0_f32, palette.separator),
+                StrokeKind::Inside,
+            );
+            painter.text(key.center(), Align2::CENTER_CENTER, "/", FontId::proportional(11.0), palette.text_weak);
+        }
         (has_focus, submitted)
     }
 
@@ -215,12 +214,18 @@ impl Gallery {
         now: u64,
     ) -> Option<Action> {
         let matches: Vec<usize> = ranked_matches(&self.items, &self.query).collect();
-        let with_new = self.query.trim().is_empty();
-        if matches.is_empty() && !with_new {
-            ui.label(RichText::new("No matching drawings").size(13.0).color(palette.text_weak));
+        if matches.is_empty() {
+            let text = if self.items.is_empty() {
+                "Drawings you open or create will appear here."
+            } else {
+                "No matching drawings"
+            };
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| ui.label(RichText::new(text).size(13.5).color(palette.text_weak)));
+            ui.add_space(24.0);
             return None;
         }
-        let count = matches.len() + usize::from(with_new);
+        let count = matches.len();
         let columns = (((width + GAP) / (MIN_CARD + GAP)).floor() as usize).max(1);
         let card_w = (width - GAP * (columns - 1) as f32) / columns as f32;
         let card_h = INSET + card_w * THUMB_RATIO + CAPTION;
@@ -291,13 +296,6 @@ impl Gallery {
                 action = Some(Action::Open(self.items[index].path.clone()));
             }
         }
-        if with_new {
-            let slot = matches.len();
-            let selected = self.selected == Some(slot);
-            if new_card(ui, card_rect(slot), selected, palette).clicked() || (open_selected && selected) {
-                action = Some(Action::New);
-            }
-        }
         action
     }
 
@@ -320,7 +318,7 @@ impl Gallery {
             vec2(rect.width() - 2.0 * INSET, (rect.width() - 2.0 * INSET) * THUMB_RATIO),
         );
         let menu_rect = Rect::from_center_size(
-            pos2(rect.right() - 8.0 - MENU_BUTTON / 2.0, thumb_rect.bottom() + 8.0 + MENU_BUTTON / 2.0),
+            pos2(rect.right() - 8.0 - MENU_BUTTON / 2.0, thumb_rect.bottom() + 20.0),
             vec2(MENU_BUTTON, MENU_BUTTON),
         );
         let menu = ui
@@ -372,16 +370,16 @@ impl Gallery {
         let painter = ui.painter();
         let (text, weak) =
             if missing { (palette.text_weak, palette.text_weak) } else { (palette.text, palette.text_weak) };
-        let left = rect.left() + INSET + 4.0;
+        let left = rect.left() + INSET + 2.0;
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
         let name_width = menu_rect.left() - 6.0 - left;
-        painter.galley(pos2(left, thumb_rect.bottom() + 10.0), line(ui, name, 13.5, text, name_width), text);
+        painter.galley(pos2(left, thumb_rect.bottom() + 12.0), line(ui, name, 14.0, text, name_width), text);
         let age = if missing { "missing".to_string() } else { format_age(self.items[index].opened, now) };
-        let age_galley = line(ui, age, 11.5, weak, 100.0);
-        let age_pos = pos2(rect.right() - 12.0 - age_galley.size().x, thumb_rect.bottom() + 29.0);
+        let age_galley = line(ui, age, 12.0, weak, 100.0);
+        let age_pos = pos2(rect.right() - INSET - 2.0 - age_galley.size().x, thumb_rect.bottom() + 33.0);
         let folder = path.parent().map(|p| tidy(self.home.as_deref(), p)).unwrap_or_default();
         let folder_width = age_pos.x - 8.0 - left;
-        painter.galley(pos2(left, thumb_rect.bottom() + 29.0), line(ui, folder, 11.5, weak, folder_width), weak);
+        painter.galley(pos2(left, thumb_rect.bottom() + 33.0), line(ui, folder, 12.0, weak, folder_width), weak);
         painter.galley(age_pos, age_galley, weak);
 
         // The menu button: three dots.
@@ -475,42 +473,6 @@ impl Gallery {
     }
 }
 
-/// The last card: a dashed outline with a plus.
-fn new_card(ui: &mut Ui, rect: Rect, selected: bool, palette: &Palette) -> Response {
-    let response = ui.interact(rect, Id::new("new-card"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(10), palette.hover.gamma_multiply(0.5));
-    }
-    let color = if selected { palette.accent } else { palette.text_weak.gamma_multiply(0.7) };
-    let r = rect.shrink(1.0);
-    let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-    let outline = Shape::dashed_line(&corners, Stroke::new(1.2_f32, color), 6.0, 4.0);
-    painter.extend(outline);
-
-    let c = rect.center() - vec2(0.0, 18.0);
-    let tile = Rect::from_center_size(c, vec2(36.0, 36.0));
-    painter.rect_filled(tile, CornerRadius::same(8), palette.hover);
-    let ink = Stroke::new(1.6_f32, palette.text);
-    painter.line_segment([c - vec2(7.0, 0.0), c + vec2(7.0, 0.0)], ink);
-    painter.line_segment([c - vec2(0.0, 7.0), c + vec2(0.0, 7.0)], ink);
-    painter.text(
-        tile.center_bottom() + vec2(0.0, 14.0),
-        Align2::CENTER_TOP,
-        "New Drawing",
-        FontId::proportional(14.0),
-        palette.text,
-    );
-    painter.text(
-        tile.center_bottom() + vec2(0.0, 34.0),
-        Align2::CENTER_TOP,
-        "Start with a blank canvas",
-        FontId::proportional(11.5),
-        palette.text_weak,
-    );
-    response
-}
-
 fn paint_magnifier(ui: &Ui, rect: Rect, color: Color32) {
     let stroke = Stroke::new(1.5_f32, color);
     let c = rect.center() - vec2(1.5, 1.5);
@@ -589,13 +551,6 @@ mod tests {
     }
 
     #[test]
-    fn the_new_drawing_card_and_button_start_one() {
-        let (_dir, _, _, mut gallery, ctx) = setup("gallery-new");
-        let card = ctx.read_response(Id::new("new-card")).expect("the new drawing card").rect;
-        assert!(matches!(click_and_settle(&ctx, &mut gallery, card.center()), Some(Action::New)));
-    }
-
-    #[test]
     fn searching_filters_and_enter_opens_the_best_match() {
         let (_dir, present, missing, mut gallery, ctx) = setup("gallery-search");
         frame(&ctx, &mut gallery, key(Key::Slash));
@@ -618,7 +573,6 @@ mod tests {
         let opened = frame(&ctx, &mut gallery, key(Key::Enter));
         assert!(matches!(&opened, Some(Action::Open(p)) if *p == present));
         frame(&ctx, &mut gallery, key(Key::ArrowRight));
-        frame(&ctx, &mut gallery, key(Key::ArrowRight));
-        assert_eq!(gallery.selected, Some(2), "the new drawing card, and no further");
+        assert_eq!(gallery.selected, Some(1), "no further than the last card");
     }
 }
