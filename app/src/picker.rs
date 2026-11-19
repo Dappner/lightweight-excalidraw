@@ -90,7 +90,7 @@ impl Picker {
         modal.inner
     }
 
-    /// The start screen, filling `ui`. `open_hint` names the shortcut for Open.
+    /// The start screen, filling `ui`.
     /// `hints`: how the Open and New shortcuts are written on this platform.
     pub fn start_screen(&mut self, ui: &mut Ui, palette: &Palette, now: u64, hints: (&str, &str)) -> Option<Action> {
         let width = (ui.available_width() - 48.0).clamp(280.0, 620.0);
@@ -113,7 +113,8 @@ impl Picker {
             }
             ui.add_space(12.0);
             ui.allocate_ui_with_layout(vec2(width, ui.available_height()), Layout::top_down(Align::Min), |ui| {
-                action = self.list(ui, width, None, palette, now);
+                // The list runs after the button; don't let it drop the button's click.
+                action = self.list(ui, width, None, palette, now).or(action.take());
             });
         });
         action
