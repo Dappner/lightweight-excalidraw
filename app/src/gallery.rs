@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    Align, Align2, Color32, Context, CornerRadius, CursorIcon, FontId, Id, Image, Key, Label, Layout, Margin, Modal,
-    Modifiers, Popup, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
+    self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, FontId, Id, Image, Key, Label, Layout, Margin,
+    Modal, Modifiers, Popup, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
 
 use crate::picker::{Item, format_age, ranked_matches};
@@ -151,9 +151,20 @@ impl Gallery {
     /// The search field. Returns whether it has the keyboard, and whether Enter was pressed in it
     /// (the field takes that key and lets go of the keyboard).
     fn search(&mut self, ui: &mut Ui, width: f32, _palette: &Palette) -> (bool, bool) {
+        // Typing anywhere on the start screen searches (`/` too, without typing a slash).
         let nothing_focused = ui.memory(|m| m.focused().is_none()) && self.rename.is_none();
-        if nothing_focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash)) {
-            ui.memory_mut(|m| m.request_focus(self.search_id));
+        if nothing_focused {
+            let typed = ui.input_mut(|i| {
+                let slash = i.consume_key(Modifiers::NONE, Key::Slash);
+                if slash {
+                    i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t == "/"));
+                }
+                let text = i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if !t.trim().is_empty()));
+                slash || (text && !i.modifiers.command && !i.modifiers.ctrl)
+            });
+            if typed {
+                ui.memory_mut(|m| m.request_focus(self.search_id));
+            }
         }
         let (rect, _) = ui.allocate_exact_size(vec2(width, SEARCH), Sense::hover());
         let field = chrome::search_field(
@@ -163,7 +174,7 @@ impl Gallery {
             self.search_id,
             "Search drawings",
             SearchStyle::Filled,
-            Some("/"),
+            None,
         );
         if field.changed() {
             self.selected = None;
@@ -520,7 +531,7 @@ mod tests {
     #[test]
     fn searching_filters_and_enter_opens_the_best_match() {
         let (_dir, present, missing, mut gallery, ctx) = setup("gallery-search");
-        frame(&ctx, &mut gallery, key(Key::Slash));
+        // Typing anywhere searches, no click needed.
         frame(&ctx, &mut gallery, vec![eframe::egui::Event::Text("pres".into())]);
         assert_eq!(gallery.query, "pres");
         let found: Vec<&Path> =
@@ -541,5 +552,15 @@ mod tests {
         assert!(matches!(&opened, Some(Action::Open(p)) if *p == present));
         frame(&ctx, &mut gallery, key(Key::ArrowRight));
         assert_eq!(gallery.selected, Some(1), "no further than the last card");
+    }
+
+    #[test]
+    fn slash_focuses_the_search_without_typing_a_slash() {
+        let (_dir, _, _, mut gallery, ctx) = setup("gallery-slash");
+        let mut events = key(Key::Slash);
+        events.push(eframe::egui::Event::Text("/".into()));
+        frame(&ctx, &mut gallery, events);
+        assert!(ctx.memory(|m| m.has_focus(gallery.search_id)));
+        assert_eq!(gallery.query, "");
     }
 }

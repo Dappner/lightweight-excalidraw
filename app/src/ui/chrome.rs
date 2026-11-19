@@ -364,6 +364,8 @@ pub fn style_egui(ctx: &egui::Context) {
             widget.corner_radius = CornerRadius::same(super::RADIUS_ROW);
         }
         visuals.menu_corner_radius = CornerRadius::same(RADIUS_DIALOG);
+        // Tooltips and menus: the soft shadow the islands have, not egui's heavy default.
+        visuals.popup_shadow = Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(28) };
         visuals.window_corner_radius = CornerRadius::same(RADIUS_DIALOG);
         style.spacing.button_padding = vec2(10.0, 5.0);
         style.spacing.menu_margin = Margin::same(padding as i8);
