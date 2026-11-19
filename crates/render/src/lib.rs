@@ -28,6 +28,21 @@ pub use shape::{corner_radius, linear_label_position};
 pub use tiny_skia;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Draw the end of a rough ellipse's outline the way Rough.js does: it finishes on points 2% and
+/// 10% inside the outline, so each stroke ends in a small inward hook. On by default (that's what
+/// excalidraw.com draws); off ends the strokes on the outline, with the same wobble otherwise.
+static ELLIPSE_HOOKS: AtomicBool = AtomicBool::new(true);
+
+/// See [`ELLIPSE_HOOKS`]. Elements drawn before the change are redrawn (it's part of the cache key).
+pub fn set_ellipse_hooks(on: bool) {
+    ELLIPSE_HOOKS.store(on, Ordering::Relaxed);
+}
+
+pub fn ellipse_hooks() -> bool {
+    ELLIPSE_HOOKS.load(Ordering::Relaxed)
+}
 
 /// Scene-space rectangle (Excalidraw canvas units).
 #[derive(Debug, Clone, Copy, PartialEq)]

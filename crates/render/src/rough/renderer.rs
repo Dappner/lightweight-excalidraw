@@ -291,10 +291,15 @@ fn compute_ellipse_points(
         all_points.push([cx + rx * 0f64.cos(), cy + ry * 0f64.sin()]);
         all_points.push([cx + rx * increment.cos(), cy + ry * increment.sin()]);
     } else {
+        // Rough.js starts from a control point 10% inside the outline and ends on points 2% and 10%
+        // inside it, which curls each stroke's end inward. Without hooks those points sit on the
+        // outline, the last one past the end so the stroke carries on round. The random offsets are
+        // drawn the same either way, so nothing else about the drawing changes.
+        let (inner, end_in, end_ctrl) = if o.ellipse_hooks { (0.9, 0.98, 0.5) } else { (1.0, 1.0, 1.5) };
         let rad_offset = offset_opt(0.5, o, 1.0) - PI / 2.0;
         {
-            let x = offset_opt(offset, o, 1.0) + cx + 0.9 * rx * (rad_offset - increment).cos();
-            let y = offset_opt(offset, o, 1.0) + cy + 0.9 * ry * (rad_offset - increment).sin();
+            let x = offset_opt(offset, o, 1.0) + cx + inner * rx * (rad_offset - increment).cos();
+            let y = offset_opt(offset, o, 1.0) + cy + inner * ry * (rad_offset - increment).sin();
             all_points.push([x, y]);
         }
         let end_angle = PI * 2.0 + rad_offset - 0.01;
@@ -313,13 +318,14 @@ fn compute_ellipse_points(
             all_points.push([x, y]);
         }
         {
-            let x = offset_opt(offset, o, 1.0) + cx + 0.98 * rx * (rad_offset + overlap).cos();
-            let y = offset_opt(offset, o, 1.0) + cy + 0.98 * ry * (rad_offset + overlap).sin();
+            let x = offset_opt(offset, o, 1.0) + cx + end_in * rx * (rad_offset + overlap).cos();
+            let y = offset_opt(offset, o, 1.0) + cy + end_in * ry * (rad_offset + overlap).sin();
             all_points.push([x, y]);
         }
         {
-            let x = offset_opt(offset, o, 1.0) + cx + 0.9 * rx * (rad_offset + overlap * 0.5).cos();
-            let y = offset_opt(offset, o, 1.0) + cy + 0.9 * ry * (rad_offset + overlap * 0.5).sin();
+            let angle = rad_offset + overlap * end_ctrl;
+            let x = offset_opt(offset, o, 1.0) + cx + inner * rx * angle.cos();
+            let y = offset_opt(offset, o, 1.0) + cy + inner * ry * angle.sin();
             all_points.push([x, y]);
         }
     }
@@ -355,4 +361,31 @@ fn bezier_to(x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64, current: Point,
         ops.push(Op::BCurveTo(a, b, c, d, f[0], f[1]));
     }
     ops
+}
+
+#[cfg(test)]
+mod ellipse_end_tests {
+    use super::*;
+
+    /// The points of one rough ellipse stroke (a tiny roughness, so the random offsets don't move
+    /// them), how far inside the ellipse the deepest one is (0 = on it, as a fraction of the
+    /// radius), and the next random number after drawing them.
+    fn stroke(hooks: bool) -> (Vec<Point>, f64, f64) {
+        let mut o = Options { seed: 7.0, roughness: 1e-9, ellipse_hooks: hooks, ..Options::default() };
+        let (rx, ry) = (400.0, 300.0);
+        let (points, _) = compute_ellipse_points(0.3, 0.0, 0.0, rx, ry, 1.0, 0.05, &mut o);
+        let depth = points.iter().map(|p| 1.0 - ((p[0] / rx).powi(2) + (p[1] / ry).powi(2)).sqrt()).fold(0.0, f64::max);
+        (points, depth, o.random())
+    }
+
+    #[test]
+    fn without_hooks_the_stroke_ends_on_the_ellipse_and_nothing_else_changes() {
+        let (hooked, hooked_depth, hooked_next) = stroke(true);
+        let (smooth, smooth_depth, smooth_next) = stroke(false);
+        assert!(hooked_depth > 0.05, "Rough.js' ends curl 10% inside: {hooked_depth}");
+        assert!(smooth_depth < 1e-6, "every point on the ellipse: {smooth_depth}");
+        assert_eq!(hooked.len(), smooth.len());
+        assert_eq!(hooked[1..hooked.len() - 3], smooth[1..smooth.len() - 3], "the outline itself is the same");
+        assert_eq!(hooked_next, smooth_next, "the same random numbers were drawn");
+    }
 }

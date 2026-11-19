@@ -99,6 +99,8 @@ struct CacheKey {
     geometry: [u64; 5],
     content: u64,
     background: Rgba,
+    /// [`crate::ellipse_hooks`], which changes how ellipses are drawn.
+    hooks: bool,
 }
 
 impl CacheKey {
@@ -114,6 +116,7 @@ impl CacheKey {
             geometry: [el.x, el.y, el.width, el.height, el.angle].map(f64::to_bits),
             content: h.finish(),
             background,
+            hooks: crate::ellipse_hooks(),
         }
     }
 }

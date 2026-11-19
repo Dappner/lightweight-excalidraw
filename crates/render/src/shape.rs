@@ -148,6 +148,7 @@ pub fn generate_rough_options(el: &Element, continuous_path: bool) -> (Options, 
     let solid = el.stroke_style == "solid";
     let mut o = Options::default();
     o.seed = el.seed;
+    o.ellipse_hooks = crate::ellipse_hooks();
     o.stroke_line_dash = match el.stroke_style.as_str() {
         "dashed" => Some(vec![8.0, 8.0 + sw]),
         "dotted" => Some(vec![1.5, 6.0 + sw]),

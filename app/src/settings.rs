@@ -60,6 +60,14 @@ pub fn show(ctx: &Context, palette: &Palette, settings: &mut Settings, drafts: O
                 });
             });
 
+            section(ui, palette, "Drawing");
+            out.changed |= ui
+                .checkbox(&mut settings.ellipse_hooks, "Ellipse outlines end in small hooks, like excalidraw.com")
+                .on_hover_text(
+                    "Off draws smooth ellipse ends; drawings are otherwise unchanged and the file is not touched",
+                )
+                .changed();
+
             section(ui, palette, "Appearance");
             ui.horizontal(|ui| {
                 for (value, label) in

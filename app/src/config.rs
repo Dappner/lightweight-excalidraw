@@ -35,11 +35,20 @@ pub struct Settings {
     /// Where New Drawing puts its drafts; `None` is the `drafts` folder in the support folder.
     pub drafts_folder: Option<PathBuf>,
     pub appearance: Appearance,
+    /// Ellipses end in Rough.js' small inward hooks, exactly like excalidraw.com. Off by default:
+    /// smooth ends, otherwise the same drawing.
+    pub ellipse_hooks: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { remember_window: true, reopen_tabs: true, drafts_folder: None, appearance: Appearance::System }
+        Self {
+            remember_window: true,
+            reopen_tabs: true,
+            drafts_folder: None,
+            appearance: Appearance::System,
+            ellipse_hooks: false,
+        }
     }
 }
 

@@ -320,6 +320,7 @@ impl App {
             restore_active: None,
         };
         ctx.set_theme(app.config.settings.appearance.theme());
+        excalidraw_render::set_ellipse_hooks(app.config.settings.ellipse_hooks);
         if files.is_empty() && app.config.settings.reopen_tabs {
             let session = app.config.session.clone();
             for path in session.tabs.iter().filter(|p| p.exists()) {
@@ -1039,6 +1040,12 @@ impl App {
         let out = crate::settings::show(ctx, palette, &mut self.config.settings, drafts.as_deref());
         if out.changed {
             ctx.set_theme(self.config.settings.appearance.theme());
+            if excalidraw_render::ellipse_hooks() != self.config.settings.ellipse_hooks {
+                excalidraw_render::set_ellipse_hooks(self.config.settings.ellipse_hooks);
+                // Draw the open drawing again, and the thumbnails (their cache name carries it).
+                self.canvas.forget_frames();
+                self.gallery.refresh(&self.recents);
+            }
             self.config.save();
             self.gallery.drafts = self.config.drafts_dir().map(|d| canonical(&d));
         }

@@ -84,6 +84,9 @@ pub struct Options {
     pub has_fill: bool,
     /// `options.stroke !== 'none'`.
     pub has_stroke: bool,
+    /// Rough.js' inward-curling ellipse ends; `false` ends the outline on the ellipse (not in
+    /// Rough.js; see [`crate::set_ellipse_hooks`]).
+    pub ellipse_hooks: bool,
     /// Lazily created PRNG state, shared between clones made after it was created (exactly as the
     /// JavaScript `randomizer` object reference is shared by `Object.assign` copies).
     randomizer: Option<Arc<AtomicI32>>,
@@ -111,6 +114,7 @@ impl Default for Options {
             stroke_line_dash: None,
             has_fill: false,
             has_stroke: true,
+            ellipse_hooks: true,
             randomizer: None,
         }
     }

@@ -35,12 +35,14 @@ pub enum Thumb {
 struct Key {
     path: PathBuf,
     modified: u128,
+    /// [`excalidraw_render::ellipse_hooks`], which changes how ellipses look.
+    hooks: bool,
 }
 
 impl Key {
     fn of(path: &Path) -> Option<Key> {
         let modified = std::fs::metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
-        Some(Key { path: path.to_path_buf(), modified })
+        Some(Key { path: path.to_path_buf(), modified, hooks: excalidraw_render::ellipse_hooks() })
     }
 
     fn path_hash(&self) -> u64 {
@@ -50,7 +52,8 @@ impl Key {
     }
 
     fn cache_name(&self) -> String {
-        format!("{:016x}-{}-v{CACHE_VERSION}.png", self.path_hash(), self.modified)
+        let style = if self.hooks { "" } else { "-smooth" };
+        format!("{:016x}-{}-v{CACHE_VERSION}{style}.png", self.path_hash(), self.modified)
     }
 }
 
