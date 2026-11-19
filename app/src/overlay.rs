@@ -130,7 +130,14 @@ fn binding_highlight(painter: &Painter, m: &Mapper, element: &Element) {
             let side = w.hypot(h);
             let (wp, hp) = (pad * side / h.max(1e-6), pad * side / w.max(1e-6));
             let (hw, hh) = (w / 2.0 + wp, h / 2.0 + hp);
-            [(0.0, -hh), (hw, 0.0), (0.0, hh), (-hw, 0.0)].iter().map(|&(dx, dy)| m.pt(rotate(dx, dy))).collect()
+            if element.roundness.is_some() {
+                // Rounded the way the diamond itself is (`getDiamondPoints` with `getCornerRadius`).
+                let vr = excalidraw_render::corner_radius(w / 2.0, element).min(hw / 2.0);
+                let hr = excalidraw_render::corner_radius(h / 2.0, element).min(hh / 2.0);
+                rounded_diamond_points(hw, hh, vr, hr).map(|(dx, dy)| m.pt(rotate(dx, dy))).collect()
+            } else {
+                [(0.0, -hh), (hw, 0.0), (0.0, hh), (-hw, 0.0)].iter().map(|&(dx, dy)| m.pt(rotate(dx, dy))).collect()
+            }
         }
         // A rounded rectangle keeps its rounded corners (`strokeRectWithRotation` with the element's
         // `getCornerRadius`), drawn as quarter circles.
@@ -161,6 +168,28 @@ fn rounded_rect_points(hw: f64, hh: f64, radius: f64) -> impl Iterator<Item = (f
         (0..=STEPS).map(move |i| {
             let a = start + std::f64::consts::FRAC_PI_2 * i as f64 / STEPS as f64;
             (cx + radius * a.cos(), cy + radius * a.sin())
+        })
+    })
+}
+
+/// The outline of a diamond with half-size `hw` x `hh` whose points are cut back by `vr`
+/// horizontally and `hr` vertically and rounded with a curve through the point, as Excalidraw's
+/// rounded diamonds are; centred on the origin, clockwise from the top.
+fn rounded_diamond_points(hw: f64, hh: f64, vr: f64, hr: f64) -> impl Iterator<Item = (f64, f64)> {
+    const STEPS: usize = 8;
+    // Each point, and where the curve around it starts and ends.
+    let corners = [
+        ((0.0, -hh), (-vr, -hh + hr), (vr, -hh + hr)),
+        ((hw, 0.0), (hw - vr, -hr), (hw - vr, hr)),
+        ((0.0, hh), (vr, hh - hr), (-vr, hh - hr)),
+        ((-hw, 0.0), (-hw + vr, hr), (-hw + vr, -hr)),
+    ];
+    corners.into_iter().flat_map(|(v, a, b): ((f64, f64), (f64, f64), (f64, f64))| {
+        // A cubic with both control points on the point itself.
+        (0..=STEPS).map(move |i| {
+            let t = i as f64 / STEPS as f64;
+            let (u, w1, w2, w3) = ((1.0 - t).powi(3), 3.0 * (1.0 - t).powi(2) * t, 3.0 * (1.0 - t) * t * t, t.powi(3));
+            (u * a.0 + (w1 + w2) * v.0 + w3 * b.0, u * a.1 + (w1 + w2) * v.1 + w3 * b.1)
         })
     })
 }
@@ -198,5 +227,19 @@ mod tests {
         assert!((corner_gap - 20.0 * (std::f64::consts::SQRT_2 - 1.0)).abs() < 1e-6, "{corner_gap}");
         // No radius: the plain rectangle's corners.
         assert!(rounded_rect_points(10.0, 5.0, 0.0).any(|p| p == (10.0, 5.0)));
+    }
+
+    #[test]
+    fn a_rounded_diamond_highlight_cuts_its_points() {
+        let points: Vec<(f64, f64)> = rounded_diamond_points(100.0, 60.0, 20.0, 12.0).collect();
+        // With offsets in proportion to the sides: never past the sharp diamond, and none of its
+        // four points is reached.
+        assert!(points.iter().all(|&(x, y)| x.abs() / 100.0 + y.abs() / 60.0 <= 1.0 + 1e-9));
+        for tip in [(0.0, -60.0), (100.0, 0.0), (0.0, 60.0), (-100.0, 0.0)] {
+            let gap = points.iter().map(|&(x, y)| (x - tip.0).hypot(y - tip.1)).fold(f64::MAX, f64::min);
+            assert!(gap > 1.0, "{tip:?} is rounded off ({gap})");
+        }
+        // The straight sides start where the curves end.
+        assert!(points.contains(&(20.0, -48.0)) && points.contains(&(80.0, -12.0)));
     }
 }
