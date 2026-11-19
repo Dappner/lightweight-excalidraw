@@ -81,6 +81,27 @@ fn edit(doc: &mut Document) {
     if let Some(t) = doc.begin_text_edit(TextTarget::New { at: Point::new(150.0, -300.0) }) {
         doc.finish_text_edit(t, "Standalone\ntext");
     }
+    // A few style edits, so Excalidraw's restore sees colours, dashes, fonts and z-order we wrote.
+    let live: Vec<String> =
+        doc.elements().iter().filter(|e| !e.is_deleted && e.container_id.is_none()).map(|e| e.id.clone()).collect();
+    if let Some(id) = live.iter().find(|id| doc.element(id).is_some_and(|e| e.kind == "rectangle")) {
+        doc.set_selection(std::slice::from_ref(id));
+        doc.apply_style(std::slice::from_ref(id), excalidraw_edit::StyleChange::StrokeColor("#e03131".into()));
+        doc.apply_style(std::slice::from_ref(id), excalidraw_edit::StyleChange::BackgroundColor("#ffc9c9".into()));
+        doc.apply_style(std::slice::from_ref(id), excalidraw_edit::StyleChange::FillStyle("hachure".into()));
+        doc.apply_style(std::slice::from_ref(id), excalidraw_edit::StyleChange::StrokeStyle("dashed".into()));
+        doc.apply_style(std::slice::from_ref(id), excalidraw_edit::StyleChange::FontSize(28.0));
+        doc.change_z_order(excalidraw_edit::ZOrder::BringToFront);
+    }
+    if let Some(id) = live.iter().find(|id| doc.element(id).is_some_and(|e| e.kind == "arrow")) {
+        doc.set_selection(std::slice::from_ref(id));
+        doc.apply_style(std::slice::from_ref(id), excalidraw_edit::StyleChange::EndArrowhead(Some("triangle".into())));
+        doc.apply_style(
+            std::slice::from_ref(id),
+            excalidraw_edit::StyleChange::ArrowType(excalidraw_edit::ArrowType::Sharp),
+        );
+    }
+    doc.set_view_background("#fffce8");
 }
 
 fn main() {

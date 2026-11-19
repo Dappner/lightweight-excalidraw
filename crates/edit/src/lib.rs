@@ -25,6 +25,7 @@
 //! | Creating shapes | [`create`] | `begin_create` / `update_create` / `finish_create` |
 //! | Text | [`text_edit`] | `begin_text_edit`, `update_text_edit`, `finish_text_edit`, `measure_text`, `text_editor_layout` |
 //! | One-shot edits | [`ops`] | `delete_selection`, `delete`, `duplicate_selection`, `duplicate`, `nudge`, `set_erase_preview` |
+//! | Style | [`style`] | `style_of`, `apply_style`, `change_z_order`, `set_creation_style`, `set_view_background` |
 //! | Undo | [`history`] | `commit`, `cancel_gesture`, `undo`, `redo` |
 //!
 //! # Gestures and undo
@@ -65,6 +66,7 @@ mod markdown;
 mod math;
 pub mod ops;
 mod random;
+pub mod style;
 #[cfg(test)]
 mod tests;
 pub mod text_edit;
@@ -80,5 +82,6 @@ pub use excalidraw_render::{
 pub use gesture::{MoveGesture, PointDragGesture, ResizeGesture, RotateGesture};
 pub use handles::{Handle, HandleKind, LinearHandle, SelectionOverlay, TransformHandles};
 pub use hit::HoverTarget;
+pub use style::{ArrowType, ItemStyle, PanelModel, Prop, StyleChange, StyleSubject, ZOrder};
 pub use text_edit::{TextEdit, TextEditorLayout, TextTarget};
 pub use types::{Modifiers, OrientedRect, Point, Rect};
