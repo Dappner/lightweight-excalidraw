@@ -774,7 +774,11 @@ impl App {
             Command::QuickOpen => {
                 self.quick_open = match self.quick_open {
                     Some(_) => None,
-                    None => Some(Picker::new(&self.recents)),
+                    None => {
+                        let mut picker = Picker::new(&self.recents);
+                        picker.drafts = self.gallery.drafts.clone();
+                        Some(picker)
+                    }
                 };
             }
             Command::Reload => {

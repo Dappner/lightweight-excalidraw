@@ -358,9 +358,14 @@ pub fn style_egui(ctx: &egui::Context) {
         ] {
             widget.corner_radius = radius;
         }
-        visuals.menu_corner_radius = CornerRadius::same(RADIUS);
+        // Menus are popovers: their rows are concentric with their corners.
+        let padding = super::POPOVER_PADDING;
+        for widget in [&mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.open] {
+            widget.corner_radius = CornerRadius::same(super::RADIUS_ROW);
+        }
+        visuals.menu_corner_radius = CornerRadius::same(RADIUS_DIALOG);
         visuals.window_corner_radius = CornerRadius::same(RADIUS_DIALOG);
         style.spacing.button_padding = vec2(10.0, 5.0);
-        style.spacing.menu_margin = Margin::same(6);
+        style.spacing.menu_margin = Margin::same(padding as i8);
     });
 }

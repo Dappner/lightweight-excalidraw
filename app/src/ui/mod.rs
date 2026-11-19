@@ -20,10 +20,22 @@ use eframe::egui::{Color32, FontFamily, FontId, Galley, Rect, Stroke, Ui, text::
 pub const RADIUS: u8 = 8;
 /// Corner radius of small things inside controls (a close button's hover, a key hint).
 pub const RADIUS_SMALL: u8 = 6;
-/// Corner radius of cards.
-pub const RADIUS_CARD: u8 = 10;
+/// Corner radius of cards (the gallery's), so thumbnails 8 points in come out at 6.
+pub const RADIUS_CARD: u8 = 14;
 /// Corner radius of dialogs and popovers (settings, palette, rename).
 pub const RADIUS_DIALOG: u8 = 12;
+/// Padding inside dialogs and popovers that hold rows (the ⌘K palette, menus).
+pub const POPOVER_PADDING: u8 = 6;
+/// Rows inside a popover: concentric with its corners (see [`inner_radius`]).
+pub const RADIUS_ROW: u8 = inner_radius(RADIUS_DIALOG, POPOVER_PADDING);
+
+/// The radius for something `inset` inside a shape rounded by `outer`, so the two curves run
+/// parallel (concentric corners). Never sharper than 2.
+pub const fn inner_radius(outer: u8, inset: u8) -> u8 {
+    let r = outer.saturating_sub(inset);
+    if r < 2 { 2 } else { r }
+}
+
 /// Height of buttons and single-line fields.
 pub const CONTROL_HEIGHT: f32 = 36.0;
 

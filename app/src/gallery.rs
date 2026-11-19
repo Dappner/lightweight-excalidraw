@@ -14,7 +14,7 @@ use crate::recents::Recents;
 use crate::theme::Palette;
 use crate::thumbs::{Thumb, Thumbs};
 use crate::ui::chrome::{self, SearchStyle};
-use crate::ui::{CONTROL_HEIGHT, RADIUS_CARD, RADIUS_SMALL, TEXT_BODY, TEXT_HEADING, line, tidy};
+use crate::ui::{CONTROL_HEIGHT, RADIUS_CARD, RADIUS_SMALL, TEXT_BODY, TEXT_HEADING, inner_radius, line, tidy};
 
 const MAX_WIDTH: f32 = 1040.0;
 const GUTTER: f32 = 40.0;
@@ -312,7 +312,7 @@ impl Gallery {
         painter.rect(rect, CornerRadius::same(RADIUS_CARD), palette.card, stroke, StrokeKind::Inside);
 
         // The thumbnail.
-        let radius = CornerRadius::same(6);
+        let radius = CornerRadius::same(inner_radius(RADIUS_CARD, INSET as u8));
         let placeholder = |text: &str, fill: Color32| {
             painter.rect_filled(thumb_rect, radius, fill);
             painter.text(

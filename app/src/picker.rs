@@ -13,8 +13,8 @@ use eframe::egui::{
 
 use crate::recents::Recents;
 use crate::theme::Palette;
-use crate::ui::RADIUS;
 use crate::ui::chrome::{self, SearchStyle};
+use crate::ui::{POPOVER_PADDING, RADIUS_ROW};
 
 const ID: &str = "quick_open";
 const WIDTH: f32 = 560.0;
@@ -48,6 +48,8 @@ pub struct Picker {
     items: Vec<Item>,
     /// Shown with `~` in place of the home folder.
     home: Option<PathBuf>,
+    /// The drafts folder, shown as "Drafts".
+    pub drafts: Option<PathBuf>,
 }
 
 impl Picker {
@@ -57,6 +59,7 @@ impl Picker {
             selected: 0,
             items: Vec::new(),
             home: std::env::var_os("HOME").map(PathBuf::from),
+            drafts: None,
         };
         picker.refresh(recents);
         picker
@@ -75,7 +78,8 @@ impl Picker {
     pub fn palette(&mut self, ctx: &Context, palette: &Palette, now: u64) -> Option<Action> {
         let width = WIDTH.min(ctx.content_rect().width() - 32.0);
         let area = Modal::default_area(Id::new(ID)).anchor(Align2::CENTER_TOP, vec2(0.0, TOP));
-        let frame = chrome::dialog_frame(palette, Margin { left: 6, right: 6, top: 0, bottom: 6 });
+        let pad = POPOVER_PADDING as i8;
+        let frame = chrome::dialog_frame(palette, Margin { left: pad, right: pad, top: 0, bottom: pad });
         let modal = Modal::new(Id::new(ID))
             .area(area)
             .frame(frame)
@@ -203,7 +207,7 @@ impl Picker {
     ) {
         let painter = ui.painter();
         if selected {
-            painter.rect_filled(rect, CornerRadius::same(RADIUS), palette.hover);
+            painter.rect_filled(rect, CornerRadius::same(RADIUS_ROW), palette.hover);
         }
         let (text, weak) = if item.missing {
             (palette.text_weak.gamma_multiply(0.7), palette.text_weak.gamma_multiply(0.5))
@@ -213,7 +217,11 @@ impl Picker {
         let text_width = rect.width() - 20.0 - AGE_WIDTH - REMOVE_SIZE;
         let name =
             item.path.file_name().map_or_else(|| item.path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let folder = item.path.parent().map(|p| crate::ui::tidy(self.home.as_deref(), p)).unwrap_or_default();
+        let folder = match item.path.parent() {
+            Some(dir) if self.drafts.as_deref() == Some(dir) => "Drafts".to_string(),
+            Some(dir) => crate::ui::tidy(self.home.as_deref(), dir),
+            None => String::new(),
+        };
         let left = rect.left() + 10.0;
         painter.galley(pos2(left, rect.top() + 5.0), crate::ui::line(ui, name, 13.5, text, text_width), text);
         painter.galley(pos2(left, rect.top() + 22.0), crate::ui::line(ui, folder, 11.0, weak, text_width), weak);
