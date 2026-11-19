@@ -75,15 +75,25 @@ pub struct Toolbar {
     icons: Icons,
     /// Where the canvas starts, below the tab strip.
     pub top: f32,
+    /// Keep right of this x (the style panel's right edge) when the window is narrow.
+    pub clear_left: f32,
+    /// The toolbar's width last frame.
+    width: f32,
 }
 
 impl Toolbar {
     pub fn show(&mut self, ctx: &Context, colors: &Colors, active: Tool, locked: bool, hint: Option<&str>) -> Output {
         let mut out = Output { picked: None, toggle_lock: false, rect: Rect::NOTHING };
         let icons = &mut self.icons;
+        // Centred, unless that would put it over the style panel: then just right of the panel, as
+        // far as the window allows.
+        let screen = ctx.content_rect();
+        let centred_left = screen.center().x - self.width / 2.0;
+        let room = (screen.right() - 12.0 - self.width - centred_left).max(0.0);
+        let shift = (self.clear_left + 12.0 - centred_left).clamp(0.0, room);
         let island = Area::new(Id::new("toolbar"))
             .order(Order::Foreground)
-            .anchor(Align2::CENTER_TOP, vec2(0.0, self.top + TOP_OFFSET))
+            .anchor(Align2::CENTER_TOP, vec2(shift, self.top + TOP_OFFSET))
             .show(ctx, |ui| {
                 Frame::new()
                     .fill(colors.island)
@@ -121,6 +131,7 @@ impl Toolbar {
                     });
             });
         out.rect = island.response.rect;
+        self.width = out.rect.width();
         if let Some(hint) = hint {
             Area::new(Id::new("toolbar-hint"))
                 .order(Order::Foreground)

@@ -1202,6 +1202,7 @@ impl eframe::App for App {
             let colors = toolbar::Colors::new(false);
             let editor = &mut doc.editor;
             let hint = tool::hint(&editor.hint_context(&doc.document));
+            self.toolbar.clear_left = self.style_bar.panel_rect.map_or(0.0, |r| r.right());
             let out = self.toolbar.show(ctx, &colors, editor.tool, editor.tool_lock, hint.as_deref());
             self.style_bar.canvas_top = canvas_top;
             self.style_bar.toolbar = out.rect;

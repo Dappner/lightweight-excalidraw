@@ -5,7 +5,9 @@
 
 use eframe::egui::{Pos2, Rect, Vec2, pos2};
 
-pub const MIN_ZOOM: f32 = 0.02;
+/// Zooming out stops here, so a drawing can't shrink to a speck and get lost (excalidraw.com
+/// stops at 10%).
+pub const MIN_ZOOM: f32 = 0.05;
 pub const MAX_ZOOM: f32 = 32.0;
 /// How much ⌘+ and ⌘− change the zoom.
 pub const ZOOM_STEP: f32 = 1.25;

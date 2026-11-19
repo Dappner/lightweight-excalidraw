@@ -102,6 +102,8 @@ pub struct StyleBar {
     /// grows up to whichever it would run into.
     pub canvas_top: f32,
     pub toolbar: Rect,
+    /// The style panel's rect last frame, if it was showing (the toolbar keeps clear of it).
+    pub panel_rect: Option<Rect>,
 }
 
 impl Default for StyleBar {
@@ -118,6 +120,7 @@ impl Default for StyleBar {
             opened_popup: false,
             canvas_top: 0.0,
             toolbar: Rect::NOTHING,
+            panel_rect: None,
         }
     }
 }
@@ -144,11 +147,14 @@ impl StyleBar {
 
         let bar = self.bottom_bar(ctx, colors, doc, styling, zoom, &mut out);
         popups.push(bar);
+        self.panel_rect = None;
         if styling
             && self.panel_open
             && let Some(model) = model.as_ref()
         {
-            popups.push(self.panel(ctx, colors, doc, &ids, style, model, bar, &mut out));
+            let panel = self.panel(ctx, colors, doc, &ids, style, model, bar, &mut out);
+            self.panel_rect = Some(panel);
+            popups.push(panel);
         }
         if self.menu {
             popups.push(self.menu_popup(ctx, colors, bar.left(), bar.top(), &mut out));
@@ -420,9 +426,11 @@ impl StyleBar {
                             section_label(ui, "Edges");
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
-                                for (round, label) in [(false, "Sharp"), (true, "Round")] {
+                                for (round, glyph, tip) in
+                                    [(false, Glyph::EdgeSharp, "Sharp"), (true, Glyph::EdgeRound, "Round")]
+                                {
                                     let on = model.edges_round.value() == Some(&round);
-                                    if text_button(ui, colors, label, BTN, on, label) {
+                                    if icon_button(ui, ctx, &mut self.icons, colors, glyph, on, true, tip) {
                                         change = Some(StyleChange::EdgesRound(round));
                                     }
                                 }
@@ -517,23 +525,9 @@ impl StyleBar {
                             },
                         );
                         if !matches!(model.opacity, Prop::Hidden) {
-                            section_label(ui, "Opacity");
-                            light_controls(ui, colors);
-                            let slider =
-                                egui::Slider::new(&mut opacity, 0.0..=100.0).show_value(false).trailing_fill(true);
-                            let response = ui.add(slider);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("0").size(LABEL).color(LABEL_COLOR));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new("100").size(LABEL).color(LABEL_COLOR));
-                                });
-                            });
-                            if response.changed() {
-                                opacity_changed = true;
-                            }
-                            if response.drag_stopped() || (response.lost_focus() && opacity_changed) {
-                                opacity_done = true;
-                            }
+                            let (changed, done) = opacity_slider(ui, colors, &mut opacity);
+                            opacity_changed |= changed;
+                            opacity_done |= done;
                         }
                         if model.layers {
                             section_label(ui, "Layers");
@@ -748,8 +742,15 @@ impl StyleBar {
     fn shortcuts_popup(&mut self, ctx: &Context, colors: &Colors) -> Rect {
         let cmd = if cfg!(target_os = "macos") { "\u{2318}" } else { "Ctrl+" };
         let lines = [
+            (format!("{cmd}N"), "New drawing"),
             (format!("{cmd}O"), "Open"),
             (format!("{cmd}K"), "Recent files"),
+            (format!("{cmd}W"), "Close tab"),
+            ("Ctrl+Tab".into(), "Next tab (Shift for previous)"),
+            (format!("{cmd}+ / {cmd}−"), "Zoom in / out"),
+            (format!("{cmd}0"), "Zoom to fit"),
+            (format!("{cmd}1"), "Actual size"),
+            ("Space+drag".into(), "Pan"),
             (format!("{cmd}Shift+E"), "Export image"),
             (format!("{cmd}Z"), "Undo"),
             (format!("{cmd}Shift+Z"), "Redo"),
@@ -851,6 +852,48 @@ fn light_controls(ui: &mut Ui, colors: &Colors) {
         widget.bg_fill = Color32::WHITE;
     }
 }
+
+/// "Opacity" with its value on the right, and a slider under it: a filled track and a round
+/// thumb, like Excalidraw's range input. Returns whether the value changed, and whether the
+/// gesture finished (to commit one undo step).
+fn opacity_slider(ui: &mut Ui, colors: &Colors, value: &mut f64) -> (bool, bool) {
+    let width = ui.available_width();
+    let (header, _) = ui.allocate_exact_size(vec2(width, LABEL + 4.0), Sense::hover());
+    let painter = ui.painter();
+    painter.text(header.left_center(), Align2::LEFT_CENTER, "Opacity", FontId::proportional(LABEL), LABEL_COLOR);
+    let shown = format!("{:.0}", value.round());
+    painter.text(header.right_center(), Align2::RIGHT_CENTER, shown, FontId::proportional(LABEL), colors.on_surface);
+
+    const THUMB: f32 = 7.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 2.0 * THUMB + 4.0), Sense::click_and_drag());
+    let track = Rect::from_min_max(
+        egui::pos2(rect.left() + THUMB, rect.center().y - 2.0),
+        egui::pos2(rect.right() - THUMB, rect.center().y + 2.0),
+    );
+    let mut changed = false;
+    if let Some(p) = response.interact_pointer_pos()
+        && (response.dragged() || response.clicked() || response.drag_started())
+    {
+        let new = f64::from((((p.x - track.left()) / track.width()).clamp(0.0, 1.0) * 100.0).round());
+        if new != *value {
+            *value = new;
+            changed = true;
+        }
+    }
+    let x = track.left() + track.width() * (*value as f32 / 100.0);
+    let painter = ui.painter();
+    painter.rect_filled(track, CornerRadius::same(2), colors.surface_high);
+    let filled = Rect::from_min_max(track.min, egui::pos2(x, track.max.y));
+    painter.rect_filled(filled, CornerRadius::same(2), SLIDER_FILL);
+    let thumb = egui::pos2(x, rect.center().y);
+    let grow = if response.hovered() || response.dragged() { 1.0 } else { 0.0 };
+    painter.circle(thumb, THUMB + grow, Color32::WHITE, Stroke::new(1.5_f32, SLIDER_FILL));
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    (changed, response.drag_stopped() || response.clicked())
+}
+
+/// Excalidraw's primary purple.
+const SLIDER_FILL: Color32 = Color32::from_rgb(0x69, 0x65, 0xdb);
 
 fn section_label(ui: &mut Ui, text: &str) {
     if text.is_empty() {

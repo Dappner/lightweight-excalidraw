@@ -9,7 +9,7 @@ use eframe::egui::{
     Margin, Modal, Modifiers, Popup, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
 
-use crate::picker::{Item, format_age, line, ranked_matches, tidy};
+use crate::picker::{Item, format_age, line, paint_magnifier, ranked_matches, tidy};
 use crate::recents::Recents;
 use crate::theme::Palette;
 use crate::thumbs::{Thumb, Thumbs};
@@ -473,13 +473,6 @@ impl Gallery {
         }
         None
     }
-}
-
-fn paint_magnifier(ui: &Ui, rect: Rect, color: Color32) {
-    let stroke = Stroke::new(1.5_f32, color);
-    let c = rect.center() - vec2(1.5, 1.5);
-    ui.painter().circle_stroke(c, 5.0, stroke);
-    ui.painter().line_segment([c + vec2(3.6, 3.6), c + vec2(7.0, 7.0)], stroke);
 }
 
 #[cfg(test)]

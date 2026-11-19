@@ -136,6 +136,9 @@ const ZOOM_IN: Icon = Icon { view: 24.0, stroke: 1.75, paths: &["M12 5v14", "M5 
 const LAYER_FRONT: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M12 21v-10", "M16 15l-4 -4l-4 4", "M4 6h16"] };
 const LAYER_FORWARD: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M12 5v14", "M16 9l-4 -4l-4 4"] };
 const LAYER_BACKWARD: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M12 19v-14", "M16 15l-4 4l-4 -4"] };
+/// Edges: a sharp corner and a rounded one.
+const EDGE_SHARP: Icon = Icon { view: 20.0, stroke: 1.5, paths: &["M4 16V4h12"] };
+const EDGE_ROUND: Icon = Icon { view: 20.0, stroke: 1.5, paths: &["M4 16V10a6 6 0 0 1 6 -6h6"] };
 const LAYER_BACK: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M12 3v10", "M16 9l-4 4l-4 -4", "M4 18h16"] };
 
 /// What an icon shows.
@@ -156,6 +159,8 @@ pub enum Glyph {
     LayerForward,
     LayerBackward,
     LayerBack,
+    EdgeSharp,
+    EdgeRound,
 }
 
 impl Glyph {
@@ -185,6 +190,8 @@ impl Glyph {
             Glyph::LayerForward => &LAYER_FORWARD,
             Glyph::LayerBackward => &LAYER_BACKWARD,
             Glyph::LayerBack => &LAYER_BACK,
+            Glyph::EdgeSharp => &EDGE_SHARP,
+            Glyph::EdgeRound => &EDGE_ROUND,
         }
     }
 }
@@ -534,6 +541,8 @@ mod tests {
             Glyph::LayerForward,
             Glyph::LayerBackward,
             Glyph::LayerBack,
+            Glyph::EdgeSharp,
+            Glyph::EdgeRound,
         ]);
         for glyph in glyphs {
             for d in glyph.icon().paths {

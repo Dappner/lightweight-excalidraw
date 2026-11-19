@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use eframe::egui::{
     Align2, Color32, Context, CornerRadius, FontId, Frame, Galley, Id, Key, Margin, Modal, Modifiers, Rect, RichText,
-    ScrollArea, Sense, Stroke, TextEdit, Ui, pos2, text::LayoutJob, vec2,
+    ScrollArea, Sense, Shadow, Stroke, TextEdit, Ui, pos2, text::LayoutJob, vec2,
 };
 
 use crate::recents::Recents;
@@ -17,7 +17,9 @@ use crate::theme::Palette;
 
 const ID: &str = "quick_open";
 const WIDTH: f32 = 560.0;
-const TOP: f32 = 80.0;
+/// Below the tab strip and the toolbar.
+const TOP: f32 = 112.0;
+const SEARCH_HEIGHT: f32 = 44.0;
 const ROW_HEIGHT: f32 = 40.0;
 const MAX_PALETTE_ROWS: usize = 12;
 /// Room on the right of a row for when it was opened.
@@ -75,12 +77,13 @@ impl Picker {
         let frame = Frame::new()
             .fill(palette.content)
             .stroke(Stroke::new(1.0_f32, palette.separator))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(8));
+            .corner_radius(CornerRadius::same(12))
+            .shadow(Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(60) })
+            .inner_margin(Margin { left: 6, right: 6, top: 0, bottom: 6 });
         let modal = Modal::new(Id::new(ID))
             .area(area)
             .frame(frame)
-            .backdrop_color(Color32::from_black_alpha(60))
+            .backdrop_color(Color32::from_black_alpha(40))
             .show(ctx, |ui| self.list(ui, width, Some(MAX_PALETTE_ROWS), palette, now));
         if modal.should_close() {
             return Some(Action::Dismiss);
@@ -106,24 +109,42 @@ impl Picker {
             )
         });
 
-        let field = ui.add(
+        // A quiet search row: magnifier, borderless field, and a hairline under it.
+        let (row, _) = ui.allocate_exact_size(vec2(width, SEARCH_HEIGHT), Sense::hover());
+        let icon = Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), vec2(16.0, 16.0));
+        paint_magnifier(ui, icon, palette.text_weak);
+        let font = FontId::proportional(15.0);
+        let text_height = ui.fonts_mut(|f| f.row_height(&font));
+        let field_rect = Rect::from_min_max(
+            pos2(icon.right() + 10.0, row.center().y - text_height / 2.0),
+            pos2(row.right() - 10.0, row.center().y + text_height / 2.0),
+        );
+        let field = ui.put(
+            field_rect,
             TextEdit::singleline(&mut self.query)
-                .hint_text("Filter recent files…")
-                .font(FontId::proportional(15.0))
+                .frame(false)
+                .hint_text("Search recent drawings")
+                .font(font)
                 .text_color(palette.text)
-                .margin(Margin::symmetric(8, 7))
-                .desired_width(f32::INFINITY),
+                .margin(Margin::ZERO)
+                .desired_width(field_rect.width()),
         );
         field.request_focus();
         if field.changed() {
             self.selected = 0;
         }
+        ui.painter().hline(row.left() - 6.0..=row.right() + 6.0, row.bottom(), Stroke::new(1.0_f32, palette.separator));
         ui.add_space(6.0);
 
         let matches: Vec<usize> = ranked_matches(&self.items, &self.query).collect();
         if matches.is_empty() {
             let text = if self.items.is_empty() { "Files you open will appear here" } else { "No matching files" };
-            ui.label(RichText::new(text).color(palette.text_weak).size(12.5));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(RichText::new(text).color(palette.text_weak).size(12.5));
+            });
+            ui.add_space(6.0);
             return None;
         }
         let moved = (down || up) && matches.len() > 1;
@@ -196,7 +217,7 @@ impl Picker {
     ) {
         let painter = ui.painter();
         if selected {
-            painter.rect_filled(rect, CornerRadius::same(6), palette.accent.gamma_multiply(0.22));
+            painter.rect_filled(rect, CornerRadius::same(8), palette.hover);
         }
         let (text, weak) = if item.missing {
             (palette.text_weak.gamma_multiply(0.7), palette.text_weak.gamma_multiply(0.5))
@@ -237,6 +258,14 @@ pub(crate) fn tidy(home: Option<&Path>, folder: &Path) -> String {
         Some(rest) => format!("~/{}", rest.display()),
         None => folder.display().to_string(),
     }
+}
+
+/// A magnifying glass in `rect`, for search fields.
+pub(crate) fn paint_magnifier(ui: &Ui, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.5_f32, color);
+    let c = rect.center() - vec2(1.5, 1.5);
+    ui.painter().circle_stroke(c, 5.0, stroke);
+    ui.painter().line_segment([c + vec2(3.6, 3.6), c + vec2(7.0, 7.0)], stroke);
 }
 
 /// One line of text, cut off with `…` past `width`.
@@ -375,8 +404,10 @@ mod tests {
         let ctx = Context::default();
         let mut picker = Picker::new(&recents);
         assert!(picker.items[0].missing && !picker.items[1].missing);
-        frame(&ctx, &mut picker, vec![]);
-        frame(&ctx, &mut picker, vec![]);
+        // The modal sizes itself over its first frames.
+        for _ in 0..4 {
+            frame(&ctx, &mut picker, vec![]);
+        }
 
         let x = ctx.read_response(Id::new(("remove", 0))).expect("missing files show a remove button").rect;
         let action = frame(&ctx, &mut picker, click(x.center()));
