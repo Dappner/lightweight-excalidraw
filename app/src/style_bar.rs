@@ -92,6 +92,8 @@ pub struct StyleBar {
     hex: String,
     /// `Some(true)` edits the start arrowhead.
     arrowheads: Option<bool>,
+    /// The arrowhead button that opened the picker, to place the picker beside it.
+    arrowhead_anchor: Rect,
     fonts: bool,
     /// A popup was opened by this frame's click, so that click must not close it.
     opened_popup: bool,
@@ -115,6 +117,7 @@ impl Default for StyleBar {
             picker: None,
             hex: String::new(),
             arrowheads: None,
+            arrowhead_anchor: Rect::NOTHING,
             fonts: false,
             opened_popup: false,
             canvas_top: 0.0,
@@ -233,7 +236,6 @@ impl StyleBar {
     ) -> Rect {
         let mut toggle_menu = false;
         let mut toggle_panel = false;
-        let selected = !doc.selection().is_empty();
         let island = Area::new(Id::new("bottom-bar"))
             .order(Order::Foreground)
             .anchor(Align2::LEFT_BOTTOM, vec2(MARGIN, -MARGIN))
@@ -258,23 +260,6 @@ impl StyleBar {
                                 .show(ui, ctx, &mut self.icons, colors)
                         {
                             toggle_panel = true;
-                        }
-                        if selected {
-                            if IconButton::new(Glyph::Duplicate, BTN, &format!("Duplicate — {CMD}D"))
-                                .selected(false)
-                                .enabled(true)
-                                .show(ui, ctx, &mut self.icons, colors)
-                            {
-                                doc.duplicate_selection();
-                            }
-                            if IconButton::new(Glyph::Trash, BTN, "Delete — ⌫").selected(false).enabled(true).show(
-                                ui,
-                                ctx,
-                                &mut self.icons,
-                                colors,
-                            ) {
-                                doc.delete_selection();
-                            }
                         }
                         if IconButton::new(Glyph::Undo, BTN, &format!("Undo — {CMD}Z"))
                             .selected(false)
@@ -503,7 +488,7 @@ impl StyleBar {
                                         (ArrowType::Elbow, "Elbow"),
                                     ] {
                                         let on = model.arrow_type.value() == Some(&kind);
-                                        if island::text_button(ui, colors, label, vec2(64.0, BTN), on, label) {
+                                        if arrow_type_button(ui, colors, kind, on, label) {
                                             change = Some(StyleChange::ArrowType(kind));
                                         }
                                     }
@@ -515,27 +500,16 @@ impl StyleBar {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     let start = model.start_arrowhead.value().and_then(|v| v.as_deref()).unwrap_or("");
                                     let end = model.end_arrowhead.value().and_then(|v| v.as_deref()).unwrap_or("");
-                                    if island::text_button(
-                                        ui,
-                                        colors,
-                                        &head_label(start),
-                                        vec2(96.0, BTN),
-                                        false,
-                                        "Start arrowhead",
-                                    ) {
-                                        self.arrowheads = Some(true);
-                                        self.opened_popup = true;
-                                    }
-                                    if island::text_button(
-                                        ui,
-                                        colors,
-                                        &head_label(end),
-                                        vec2(96.0, BTN),
-                                        false,
-                                        "End arrowhead",
-                                    ) {
-                                        self.arrowheads = Some(false);
-                                        self.opened_popup = true;
+                                    for (is_start, head, tip) in
+                                        [(true, start, "Start arrowhead"), (false, end, "End arrowhead")]
+                                    {
+                                        let open = self.arrowheads == Some(is_start);
+                                        let (clicked, rect) = arrowhead_button(ui, colors, head, is_start, open, tip);
+                                        if clicked {
+                                            self.arrowheads = if open { None } else { Some(is_start) };
+                                            self.arrowhead_anchor = rect;
+                                            self.opened_popup = true;
+                                        }
                                     }
                                 });
                             }
@@ -619,6 +593,29 @@ impl StyleBar {
                                         ) {
                                             doc.change_z_order(order);
                                         }
+                                    }
+                                });
+                            }
+                            if !doc.selection().is_empty() {
+                                island::section_label(ui, "Actions");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+                                    let duplicate = format!("Duplicate — {CMD}D");
+                                    if IconButton::new(Glyph::Duplicate, BTN, &duplicate).show(
+                                        ui,
+                                        ctx,
+                                        &mut self.icons,
+                                        colors,
+                                    ) {
+                                        doc.duplicate_selection();
+                                    }
+                                    if IconButton::new(Glyph::Trash, BTN, "Delete — ⌫").show(
+                                        ui,
+                                        ctx,
+                                        &mut self.icons,
+                                        colors,
+                                    ) {
+                                        doc.delete_selection();
                                     }
                                 });
                             }
@@ -765,20 +762,43 @@ impl StyleBar {
     ) -> Rect {
         let start = self.arrowheads == Some(true);
         let mut chosen: Option<Option<String>> = None;
+        let model = if ids.is_empty() { None } else { Some(doc.style_of(ids)) };
+        let current = match (&model, start) {
+            (Some(m), true) => m.start_arrowhead.value().cloned(),
+            (Some(m), false) => m.end_arrowhead.value().cloned(),
+            (None, true) => Some(style.start_arrowhead.clone()),
+            (None, false) => Some(style.end_arrowhead.clone()),
+        };
+        let current = current.map(|v| v.unwrap_or_default());
+        // Beside the panel, level with the button that opened it.
+        // Over the panel, just under the button that opened it, as on excalidraw.com.
+        let (left, top) = if self.arrowhead_anchor.is_finite() {
+            (self.arrowhead_anchor.left() - f32::from(PAD_I8), self.arrowhead_anchor.bottom() + 4.0)
+        } else {
+            (bar.left(), bar.top())
+        };
         let shown = Area::new(Id::new("arrowhead-menu"))
             .order(Order::Foreground)
-            .fixed_pos(Pos2::new(bar.left() + 260.0, bar.top() - 8.0))
-            .pivot(Align2::LEFT_BOTTOM)
+            .fixed_pos(Pos2::new(left, top))
+            .constrain(true)
             .show(ctx, |ui| {
                 island::frame(colors, PAD_I8).show(ui, |ui| {
-                    island::section_label(ui, if start { "Start" } else { "End" });
-                    for (value, label) in ARROWHEADS {
-                        if island::menu_row(ui, colors, label, "") {
-                            chosen = Some((!value.is_empty()).then(|| (*value).to_string()));
-                        }
+                    ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+                    for row in ARROWHEADS.chunks(4) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+                            for (value, label) in row {
+                                let on = current.as_deref() == Some(*value);
+                                if arrowhead_cell(ui, colors, value, start, on, label) {
+                                    chosen = Some((!value.is_empty()).then(|| (*value).to_string()));
+                                }
+                            }
+                        });
                     }
                 });
             });
+        // Above the panel, even after the panel was clicked (which raises it).
+        ctx.move_to_top(shown.response.layer_id);
         if let Some(head) = chosen {
             let change = if start { StyleChange::StartArrowhead(head) } else { StyleChange::EndArrowhead(head) };
             apply(doc, ids, style, change);
@@ -902,8 +922,127 @@ fn apply(doc: &mut Document, ids: &[String], style: &mut ItemStyle, change: Styl
     }
 }
 
-fn head_label(value: &str) -> String {
-    ARROWHEADS.iter().find(|(v, _)| *v == value).map(|(_, label)| (*label).to_string()).unwrap_or_else(|| "None".into())
+/// An option button showing a short arrow with `head` on it: on the left end for a start
+/// arrowhead, the right end otherwise. Returns whether it was clicked, and its rect.
+fn arrowhead_button(ui: &mut Ui, colors: &Colors, head: &str, start: bool, selected: bool, tip: &str) -> (bool, Rect) {
+    let (rect, response) = island::option_rect(ui, colors, selected, vec2(BTN, BTN));
+    let response = response.on_hover_text(tip);
+    let color = if selected { colors.selected_fg } else { colors.on_surface };
+    let bg = if selected { colors.selected_bg } else { colors.surface_high };
+    paint_arrowhead(ui.painter(), rect, head, start, color, bg);
+    (response.clicked(), rect)
+}
+
+/// A cell in the arrowhead picker: no background until hovered or selected, so the picker reads
+/// as a menu over the panel rather than more panel buttons.
+fn arrowhead_cell(ui: &mut Ui, colors: &Colors, head: &str, start: bool, selected: bool, tip: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(BTN, BTN), Sense::click());
+    let response = response.on_hover_text(tip);
+    let bg = if selected {
+        colors.selected_bg
+    } else if response.hovered() {
+        colors.surface_high
+    } else {
+        colors.island
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(crate::ui::RADIUS), bg);
+    let color = if selected { colors.selected_fg } else { colors.on_surface };
+    paint_arrowhead(ui.painter(), rect, head, start, color, bg);
+    response.clicked()
+}
+
+/// An option button showing the arrow type: a straight, a curved or an elbow arrow.
+fn arrow_type_button(ui: &mut Ui, colors: &Colors, kind: ArrowType, selected: bool, tip: &str) -> bool {
+    let (rect, response) = island::option_rect(ui, colors, selected, vec2(BTN, BTN));
+    let response = response.on_hover_text(tip);
+    let color = if selected { colors.selected_fg } else { colors.on_surface };
+    let stroke = Stroke::new(1.5_f32, color);
+    let painter = ui.painter();
+    let c = rect.center();
+    let (tip_pos, dir) = match kind {
+        ArrowType::Sharp => {
+            let (a, b) = (c + vec2(-7.0, 7.0), c + vec2(7.0, -7.0));
+            painter.line_segment([a, b], stroke);
+            (b, (b - a).normalized())
+        }
+        ArrowType::Round => {
+            let (a, ctrl, b) = (c + vec2(-7.0, 8.0), c + vec2(-7.0, -7.0), c + vec2(8.0, -6.0));
+            let points: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    let u = 1.0 - t;
+                    (a.to_vec2() * u * u + ctrl.to_vec2() * 2.0 * u * t + b.to_vec2() * t * t).to_pos2()
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, stroke));
+            (b, (b - ctrl).normalized())
+        }
+        ArrowType::Elbow => {
+            let points = vec![c + vec2(-8.0, 7.0), c + vec2(-1.0, 7.0), c + vec2(-1.0, -6.0), c + vec2(8.0, -6.0)];
+            let b = points[3];
+            painter.add(egui::Shape::line(points, stroke));
+            (b, vec2(1.0, 0.0))
+        }
+    };
+    let side = vec2(-dir.y, dir.x);
+    for s in [-1.0, 1.0] {
+        painter.line_segment([tip_pos, tip_pos - dir * 5.0 + side * s * 3.5], stroke);
+    }
+    response.clicked()
+}
+
+/// Excalidraw's arrowhead icons: a horizontal shaft with the head at one end. `bg` fills the
+/// outline heads.
+fn paint_arrowhead(painter: &egui::Painter, rect: Rect, head: &str, start: bool, color: Color32, bg: Color32) {
+    let dir = if start { -1.0 } else { 1.0 };
+    let cy = rect.center().y;
+    let tip_x = rect.center().x + dir * 11.0;
+    let tail_x = rect.center().x - dir * 11.0;
+    // A point `back` from the tip along the shaft, `dy` off it.
+    let at = |back: f32, dy: f32| Pos2::new(tip_x - dir * back, cy + dy);
+    let stroke = Stroke::new(1.5_f32, color);
+    // How far back from the tip the shaft stops, so filled and outline heads sit on its end.
+    let shaft_end = match head {
+        "triangle" | "triangle_outline" => 8.0,
+        "circle" | "circle_outline" => 7.0,
+        "diamond" | "diamond_outline" => 11.0,
+        _ => 0.0,
+    };
+    painter.line_segment([Pos2::new(tail_x, cy), at(shaft_end, 0.0)], stroke);
+    let shape = |points: Vec<Pos2>, filled: bool| {
+        let fill = if filled { color } else { bg };
+        painter.add(egui::Shape::convex_polygon(points, fill, stroke));
+    };
+    match head {
+        "arrow" => {
+            painter.line_segment([at(7.0, -4.5), at(0.0, 0.0)], stroke);
+            painter.line_segment([at(7.0, 4.5), at(0.0, 0.0)], stroke);
+        }
+        "triangle" | "triangle_outline" => {
+            shape(vec![at(0.0, 0.0), at(8.0, -4.5), at(8.0, 4.5)], head == "triangle");
+        }
+        "circle" | "circle_outline" => {
+            let fill = if head == "circle" { color } else { bg };
+            painter.circle(at(3.5, 0.0), 3.5, fill, stroke);
+        }
+        "diamond" | "diamond_outline" => {
+            shape(vec![at(0.0, 0.0), at(5.5, -4.0), at(11.0, 0.0), at(5.5, 4.0)], head == "diamond");
+        }
+        "bar" => {
+            painter.line_segment([at(0.0, -5.0), at(0.0, 5.0)], stroke);
+        }
+        "crowfoot_one" => {
+            painter.line_segment([at(4.0, -5.0), at(4.0, 5.0)], stroke);
+        }
+        "crowfoot_many" | "crowfoot_one_or_many" => {
+            painter.line_segment([at(7.0, 0.0), at(0.0, -5.0)], stroke);
+            painter.line_segment([at(7.0, 0.0), at(0.0, 5.0)], stroke);
+            if head == "crowfoot_one_or_many" {
+                painter.line_segment([at(9.0, -5.0), at(9.0, 5.0)], stroke);
+            }
+        }
+        _ => {}
+    }
 }
 
 const PAD_I8: i8 = 10;
