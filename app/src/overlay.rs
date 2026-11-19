@@ -132,9 +132,37 @@ fn binding_highlight(painter: &Painter, m: &Mapper, element: &Element) {
             let (hw, hh) = (w / 2.0 + wp, h / 2.0 + hp);
             [(0.0, -hh), (hw, 0.0), (0.0, hh), (-hw, 0.0)].iter().map(|&(dx, dy)| m.pt(rotate(dx, dy))).collect()
         }
+        // A rounded rectangle keeps its rounded corners (`strokeRectWithRotation` with the element's
+        // `getCornerRadius`), drawn as quarter circles.
+        _ if element.roundness.is_some() => {
+            let radius =
+                excalidraw_render::corner_radius(w.min(h), element).min(rect.width / 2.0).min(rect.height / 2.0);
+            rounded_rect_points(rect.width / 2.0, rect.height / 2.0, radius)
+                .map(|(dx, dy)| m.pt(rotate(dx, dy)))
+                .collect()
+        }
         _ => corners(m, &rect).to_vec(),
     };
     painter.add(closed(points, Stroke::new(thickness, Color32::from_black_alpha(13))));
+}
+
+/// The outline of a rectangle with half-size `hw` x `hh` and corners rounded by `radius`, centred on
+/// the origin, clockwise from the top-left corner's arc.
+fn rounded_rect_points(hw: f64, hh: f64, radius: f64) -> impl Iterator<Item = (f64, f64)> {
+    const STEPS: usize = 8;
+    // Corner centres and the angle each quarter arc starts at.
+    let corners = [
+        (-hw + radius, -hh + radius, std::f64::consts::PI),
+        (hw - radius, -hh + radius, -std::f64::consts::FRAC_PI_2),
+        (hw - radius, hh - radius, 0.0),
+        (-hw + radius, hh - radius, std::f64::consts::FRAC_PI_2),
+    ];
+    corners.into_iter().flat_map(move |(cx, cy, start)| {
+        (0..=STEPS).map(move |i| {
+            let a = start + std::f64::consts::FRAC_PI_2 * i as f64 / STEPS as f64;
+            (cx + radius * a.cos(), cy + radius * a.sin())
+        })
+    })
 }
 
 /// The eraser's cursor: a small circle, white inside with a black rim.
@@ -153,4 +181,22 @@ fn closed(points: impl Into<Vec<Pos2>>, stroke: Stroke) -> Shape {
 
 fn luminance(c: Color32) -> f32 {
     (0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b())) / 255.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rounded_highlight_follows_the_corners() {
+        let points: Vec<(f64, f64)> = rounded_rect_points(100.0, 50.0, 20.0).collect();
+        // Inside the box, touching each side, and cutting each corner by the radius.
+        assert!(points.iter().all(|&(x, y)| x.abs() <= 100.0 + 1e-9 && y.abs() <= 50.0 + 1e-9));
+        assert!(points.iter().any(|&(x, _)| (x - 100.0).abs() < 1e-9));
+        assert!(points.iter().any(|&(_, y)| (y + 50.0).abs() < 1e-9));
+        let corner_gap = points.iter().map(|&(x, y)| (x - 100.0).hypot(y - 50.0)).fold(f64::MAX, f64::min);
+        assert!((corner_gap - 20.0 * (std::f64::consts::SQRT_2 - 1.0)).abs() < 1e-6, "{corner_gap}");
+        // No radius: the plain rectangle's corners.
+        assert!(rounded_rect_points(10.0, 5.0, 0.0).any(|p| p == (10.0, 5.0)));
+    }
 }
