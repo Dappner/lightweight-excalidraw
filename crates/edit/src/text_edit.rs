@@ -25,9 +25,9 @@ const BOUND_TEXT_PADDING: f64 = 5.0;
 /// `ARROW_LABEL_WIDTH_FRACTION` and `ARROW_LABEL_FONT_SIZE_TO_MIN_WIDTH_RATIO`.
 const ARROW_LABEL_WIDTH_FRACTION: f64 = 0.7;
 const ARROW_LABEL_FONT_SIZE_TO_MIN_WIDTH_RATIO: f64 = 11.0;
-/// `DEFAULT_FONT_SIZE` and `DEFAULT_FONT_FAMILY` (Excalifont).
+/// `DEFAULT_FONT_SIZE`. New text uses the document's creation style; this is the fallback
+/// width estimate when a container has no text yet.
 const DEFAULT_FONT_SIZE: f64 = 20.0;
-const DEFAULT_FONT_FAMILY: i64 = excalidraw_render::text::EXCALIFONT;
 
 /// Where a text session happens.
 #[derive(Debug, Clone, PartialEq)]
@@ -506,7 +506,7 @@ impl Document {
                         container_height: container.height,
                     });
                 }
-                let (family, size) = (DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE);
+                let (family, size) = (self.creation.font_family, self.creation.font_size);
                 let lh = metrics(family).line_height;
                 let mut container = container;
                 if container.kind != "arrow" {
@@ -530,7 +530,7 @@ impl Document {
                 };
                 let (w, h) = measure_text("", family, size, lh);
                 let id = self.new_id();
-                let raw = new_text(NewText {
+                let mut raw = new_text(NewText {
                     id: id.clone(),
                     x: cx - w / 2.0,
                     y: cy - h / 2.0,
@@ -547,6 +547,7 @@ impl Document {
                     group_ids: container.group_ids.clone(),
                 });
                 let container_index = *self.index.get(&container_id)?;
+                crate::style::stamp_new_element(&mut raw, &self.creation.clone(), "text");
                 self.insert_at(container_index + 1, raw).ok()?;
                 let entry = BoundElement { id: id.clone(), kind: "text".into() };
                 self.update(&container_id, |e| e.bound_elements.get_or_insert_with(Vec::new).push(entry));
@@ -554,11 +555,11 @@ impl Document {
                 Some(TextEdit { id, container: Some(container_id), is_new: true, container_height: container.height })
             }
             TextTarget::New { at } => {
-                let (family, size) = (DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE);
+                let (family, size) = (self.creation.font_family, self.creation.font_size);
                 let lh = metrics(family).line_height;
                 let (w, h) = measure_text("", family, size, lh);
                 let id = self.new_id();
-                let raw = new_text(NewText {
+                let mut raw = new_text(NewText {
                     id: id.clone(),
                     x: at.x,
                     y: at.y,
@@ -574,6 +575,7 @@ impl Document {
                     angle: 0.0,
                     group_ids: Vec::new(),
                 });
+                crate::style::stamp_new_element(&mut raw, &self.creation.clone(), "text");
                 self.insert(raw).ok()?;
                 self.set_hidden(&id, true);
                 self.selection.clear();

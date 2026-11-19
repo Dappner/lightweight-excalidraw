@@ -98,6 +98,8 @@ pub struct Document {
     pub(crate) display_epoch: u64,
     saved_revision: u64,
     pub(crate) geometry: crate::bounds::GeometryCache,
+    /// `currentItem*`: how the next element is created. Not stored in the file.
+    pub(crate) creation: crate::style::ItemStyle,
 }
 
 impl Document {
@@ -173,6 +175,7 @@ impl Document {
             display_epoch: 0,
             saved_revision: 0,
             geometry: Default::default(),
+            creation: crate::style::ItemStyle::default(),
         })
     }
 
@@ -440,6 +443,58 @@ impl Document {
 
     fn reindex(&mut self) {
         self.index = self.scene.elements.iter().enumerate().map(|(i, e)| (e.id.clone(), i)).collect();
+    }
+
+    /// Element ids in z-order, back to front, including deleted ones.
+    pub(crate) fn element_ids(&self) -> Vec<String> {
+        self.scene.elements.iter().map(|e| e.id.clone()).collect()
+    }
+
+    /// Reorder the elements. `order[new]` is the old position.
+    pub(crate) fn permute(&mut self, order: &[usize]) {
+        let scene = Arc::make_mut(&mut self.scene);
+        scene.invalidate();
+        let old_elements = std::mem::take(&mut scene.elements);
+        let old_raw = std::mem::take(&mut self.raw);
+        let mut slots_el: Vec<Option<Element>> = old_elements.into_iter().map(Some).collect();
+        let mut slots_raw: Vec<Option<Map<String, Value>>> = old_raw.into_iter().map(Some).collect();
+        for &i in order {
+            scene.elements.push(slots_el[i].take().expect("each element is moved once"));
+            self.raw.push(slots_raw[i].take().expect("each element is moved once"));
+        }
+        self.reindex();
+    }
+
+    /// Write `appState.viewBackgroundColor` without an undo entry of its own.
+    pub(crate) fn write_background(&mut self, color: &str) {
+        let scene = Arc::make_mut(&mut self.scene);
+        scene.invalidate();
+        scene.app_state.view_background_color = Some(color.to_string());
+        let entry = self.root.entry("appState").or_insert_with(|| serde_json::json!({}));
+        if !entry.is_object() {
+            *entry = serde_json::json!({});
+        }
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert("viewBackgroundColor".into(), serde_json::json!(color));
+        }
+        self.original = None;
+        self.touch();
+    }
+
+    /// Put the elements into `ids` order. `ids` must be a permutation of the current ids.
+    pub(crate) fn permute_ids(&mut self, ids: &[String]) -> bool {
+        if ids.len() != self.raw.len() {
+            return false;
+        }
+        let pos: HashMap<&str, usize> =
+            self.scene.elements.iter().enumerate().map(|(i, e)| (e.id.as_str(), i)).collect();
+        let mut order = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(&i) = pos.get(id.as_str()) else { return false };
+            order.push(i);
+        }
+        self.permute(&order);
+        true
     }
 
     /// Drop selected ids that no longer exist or are deleted.

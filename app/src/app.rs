@@ -20,6 +20,7 @@ use crate::config::{Config, WindowFrame};
 use crate::editor::Editor;
 use crate::picker::{self, Picker};
 use crate::recents::Recents;
+use crate::style_bar::StyleBar;
 use crate::theme::{self, Palette};
 use crate::tool;
 use crate::toolbar::{self, Toolbar};
@@ -199,6 +200,7 @@ pub struct App {
     title: String,
     window_dirty_since: Option<Instant>,
     toolbar: Toolbar,
+    style_bar: StyleBar,
     editor: Editor,
     autopilot: Option<Autopilot>,
 }
@@ -226,6 +228,7 @@ impl App {
             title: APP_NAME.to_string(),
             window_dirty_since: None,
             toolbar: Toolbar::default(),
+            style_bar: StyleBar::default(),
             editor: Editor::default(),
             autopilot: Autopilot::from_env(),
         };
@@ -312,6 +315,9 @@ impl App {
             conflict: false,
             copied_revision: None,
         });
+        if let Some(doc) = &mut self.doc {
+            doc.document.set_creation_style(self.config.style.clone());
+        }
         if new_file {
             self.editor = Editor::default();
         } else {
@@ -761,6 +767,7 @@ impl eframe::App for App {
             None => {}
         }
 
+        let mut bar = crate::style_bar::Output::default();
         if let Some(doc) = &mut self.doc {
             // The toolbar floats on the drawing, which renders in Excalidraw's light theme whatever the
             // system appearance, so it uses the light theme too.
@@ -773,6 +780,38 @@ impl eframe::App for App {
             if out.toggle_lock {
                 self.editor.tool_lock = !self.editor.tool_lock;
             }
+            let editing = self.editor.editing_text_id().map(str::to_string);
+            let zoom = self.canvas.view.zoom;
+            bar = self.style_bar.show(
+                ctx,
+                &colors,
+                &mut doc.document,
+                self.editor.tool,
+                editing.as_deref(),
+                zoom,
+                &mut self.config.style,
+            );
+            if bar.zoom_in {
+                self.canvas.zoom_by(ZOOM_STEP);
+            }
+            if bar.zoom_out {
+                self.canvas.zoom_by(1.0 / ZOOM_STEP);
+            }
+            if bar.zoom_reset {
+                self.canvas.actual_size();
+            }
+        }
+        if bar.open {
+            self.run(ctx, Command::Open);
+        }
+        if bar.recent {
+            self.run(ctx, Command::QuickOpen);
+        }
+        if bar.export {
+            self.run(ctx, Command::Export);
+        }
+        if bar.style_changed {
+            self.config.save();
         }
         self.autosave(ctx);
         self.show_notice(ctx, &palette);

@@ -13,6 +13,8 @@ pub const DIR_ENV: &str = "LIGHTWEIGHT_EXCALIDRAW_CONFIG_DIR";
 pub struct Config {
     /// Where the window was when the app last changed it.
     pub window: Option<WindowFrame>,
+    /// Stroke, fill, font and the other defaults for the next element (`currentItem*`).
+    pub style: excalidraw_edit::ItemStyle,
     /// Where the settings are saved; `None` keeps them in memory only (tests).
     #[serde(skip)]
     path: Option<PathBuf>,

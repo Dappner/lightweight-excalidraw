@@ -177,6 +177,11 @@ impl Editor {
         self.text.is_some()
     }
 
+    /// The text element open in the editor, so the style panel can show its properties.
+    pub fn editing_text_id(&self) -> Option<&str> {
+        self.text.as_ref().map(|s| s.edit.id())
+    }
+
     /// The selection rectangle being dragged, in scene units.
     pub fn box_select(&self) -> Option<Rect> {
         match &self.gesture {

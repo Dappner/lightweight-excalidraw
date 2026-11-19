@@ -31,6 +31,12 @@ struct Entry {
     changes: Vec<Change>,
     selection_before: Vec<String>,
     selection_after: Vec<String>,
+    /// Z-order of the whole document, when this entry moved elements.
+    order_before: Option<Vec<String>>,
+    order_after: Option<Vec<String>>,
+    /// Canvas colour, when this entry changed it.
+    bg_before: Option<String>,
+    bg_after: Option<String>,
 }
 
 /// Undo and redo stacks plus the pre-images collected since the last commit.
@@ -42,6 +48,10 @@ pub struct History {
     pending: Vec<(String, Option<ElementState>)>,
     pending_ids: HashSet<String>,
     pending_selection: Option<Vec<String>>,
+    /// Element order before the first z-order change of this gesture.
+    pending_order: Option<Vec<String>>,
+    /// Canvas colour before the first background change of this gesture.
+    pending_bg: Option<String>,
 }
 
 impl History {
@@ -77,6 +87,8 @@ impl Document {
         let pending = std::mem::take(&mut self.history.pending);
         self.history.pending_ids.clear();
         let selection_before = self.history.pending_selection.take().unwrap_or_default();
+        let order_before = self.history.pending_order.take();
+        let bg_before = self.history.pending_bg.take();
         let mut changes = Vec::new();
         for (id, before) in pending {
             let Some(&idx) = self.index.get(&id) else { continue };
@@ -87,12 +99,38 @@ impl Document {
             }
             changes.push(Change { id, before, after });
         }
-        if changes.is_empty() {
+        let order_after = order_before.as_ref().map(|_| self.element_ids());
+        let order_changed = order_before.as_ref().zip(order_after.as_ref()).is_some_and(|(a, b)| a != b);
+        let bg_now = bg_before.as_ref().map(|_| self.view_background());
+        let bg_changed = bg_before.as_ref().zip(bg_now.as_ref()).is_some_and(|(a, b)| a != b);
+        if changes.is_empty() && !order_changed && !bg_changed {
             return false;
         }
         self.history.redo.clear();
-        self.history.undo.push(Entry { changes, selection_before, selection_after: self.selection.clone() });
+        self.history.undo.push(Entry {
+            changes,
+            selection_before,
+            selection_after: self.selection.clone(),
+            order_before: order_changed.then_some(order_before.unwrap_or_default()),
+            order_after: order_changed.then_some(order_after.unwrap_or_default()),
+            bg_before: bg_changed.then(|| bg_before.unwrap_or_default()),
+            bg_after: bg_changed.then(|| bg_now.unwrap_or_default()),
+        });
         true
+    }
+
+    /// Remember the element order before a z-order change, once per gesture.
+    pub(crate) fn note_order(&mut self) {
+        if self.history.pending_order.is_none() {
+            self.history.pending_order = Some(self.element_ids());
+        }
+    }
+
+    /// Remember the canvas colour before it changes, once per gesture.
+    pub(crate) fn note_background(&mut self) {
+        if self.history.pending_bg.is_none() {
+            self.history.pending_bg = Some(self.view_background());
+        }
     }
 
     /// Roll everything changed since the last commit back (Escape while dragging).
@@ -100,6 +138,8 @@ impl Document {
         let pending = std::mem::take(&mut self.history.pending);
         self.history.pending_ids.clear();
         let selection = self.history.pending_selection.take();
+        let order = self.history.pending_order.take();
+        let bg = self.history.pending_bg.take();
         for (id, before) in pending.into_iter().rev() {
             match before {
                 Some(state) => self.restore_state(&id, state),
@@ -110,11 +150,17 @@ impl Document {
             self.selection = selection;
             self.prune_selection();
         }
+        if let Some(order) = order {
+            self.permute_ids(&order);
+        }
+        if let Some(bg) = bg {
+            self.write_background(&bg);
+        }
     }
 
     /// Whether there are uncommitted changes (a gesture in progress).
     pub fn has_pending_changes(&self) -> bool {
-        !self.history.pending.is_empty()
+        !self.history.pending.is_empty() || self.history.pending_bg.is_some() || self.history.pending_order.is_some()
     }
 
     /// Undo the last committed gesture and restore the selection it had. Returns `false` if
@@ -136,6 +182,12 @@ impl Document {
         }
         self.selection = entry.selection_before.clone();
         self.prune_selection();
+        if let Some(order) = &entry.order_before {
+            self.permute_ids(order);
+        }
+        if let Some(color) = &entry.bg_before {
+            self.write_background(color);
+        }
         self.history.redo.push(entry);
         true
     }
@@ -148,6 +200,12 @@ impl Document {
         }
         self.selection = entry.selection_after.clone();
         self.prune_selection();
+        if let Some(order) = &entry.order_after {
+            self.permute_ids(order);
+        }
+        if let Some(color) = &entry.bg_after {
+            self.write_background(color);
+        }
         self.history.undo.push(entry);
         true
     }

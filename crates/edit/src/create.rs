@@ -79,7 +79,7 @@ impl Document {
         let id = self.new_id();
         let kind = tool.kind();
         let mut start_target = None;
-        let raw = match tool {
+        let mut raw = match tool {
             ShapeTool::Rectangle | ShapeTool::Diamond | ShapeTool::Ellipse => {
                 new_shape(id.clone(), kind, pointer.x, pointer.y)
             }
@@ -97,6 +97,7 @@ impl Document {
                 m
             }
         };
+        crate::style::stamp_new_element(&mut raw, &self.creation.clone(), kind);
         // The insert records the selection before the gesture for undo.
         let _ = self.insert(raw);
         self.selection.clear();
