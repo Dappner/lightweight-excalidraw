@@ -3,6 +3,8 @@ use eframe::egui::Color32;
 /// Colours for the app's own surfaces (start screen, palette, notices). The drawing itself
 /// always uses the file's background.
 pub struct Palette {
+    /// The tab strip behind the tabs.
+    pub chrome: Color32,
     pub content: Color32,
     pub hover: Color32,
     pub separator: Color32,
@@ -15,6 +17,7 @@ pub struct Palette {
 pub fn palette(dark: bool) -> Palette {
     if dark {
         Palette {
+            chrome: Color32::from_gray(22),
             content: Color32::from_gray(30),
             hover: Color32::from_gray(40),
             separator: Color32::from_gray(58),
@@ -25,6 +28,7 @@ pub fn palette(dark: bool) -> Palette {
         }
     } else {
         Palette {
+            chrome: Color32::from_gray(218),
             content: Color32::from_gray(246),
             hover: Color32::from_gray(232),
             separator: Color32::from_gray(210),

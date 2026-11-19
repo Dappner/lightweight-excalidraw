@@ -73,6 +73,8 @@ pub struct Output {
 #[derive(Default)]
 pub struct Toolbar {
     icons: Icons,
+    /// Where the canvas starts, below the tab strip.
+    pub top: f32,
 }
 
 impl Toolbar {
@@ -81,7 +83,7 @@ impl Toolbar {
         let icons = &mut self.icons;
         let island = Area::new(Id::new("toolbar"))
             .order(Order::Foreground)
-            .anchor(Align2::CENTER_TOP, vec2(0.0, TOP_OFFSET))
+            .anchor(Align2::CENTER_TOP, vec2(0.0, self.top + TOP_OFFSET))
             .show(ctx, |ui| {
                 Frame::new()
                     .fill(colors.island)

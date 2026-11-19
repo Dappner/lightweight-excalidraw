@@ -34,6 +34,8 @@ pub struct Item {
 
 pub enum Action {
     Open(PathBuf),
+    /// Start a new drawing.
+    New,
     /// Forget a file.
     Remove(PathBuf),
     Dismiss,
@@ -89,7 +91,8 @@ impl Picker {
     }
 
     /// The start screen, filling `ui`. `open_hint` names the shortcut for Open.
-    pub fn start_screen(&mut self, ui: &mut Ui, palette: &Palette, now: u64, open_hint: &str) -> Option<Action> {
+    /// `hints`: how the Open and New shortcuts are written on this platform.
+    pub fn start_screen(&mut self, ui: &mut Ui, palette: &Palette, now: u64, hints: (&str, &str)) -> Option<Action> {
         let width = (ui.available_width() - 48.0).clamp(280.0, 620.0);
         let mut action = None;
         ui.vertical_centered(|ui| {
@@ -97,11 +100,18 @@ impl Picker {
             ui.label(RichText::new("Lightweight Excalidraw").size(26.0).color(palette.text));
             ui.add_space(2.0);
             ui.label(
-                RichText::new(format!("Open a drawing with {open_hint}, or drop a .excalidraw file here"))
-                    .size(13.0)
-                    .color(palette.text_weak),
+                RichText::new(format!(
+                    "Open a drawing with {}, start a new one with {}, or drop a .excalidraw file here",
+                    hints.0, hints.1
+                ))
+                .size(13.0)
+                .color(palette.text_weak),
             );
-            ui.add_space(18.0);
+            ui.add_space(12.0);
+            if ui.button(RichText::new("New Drawing…").size(13.5)).clicked() {
+                action = Some(Action::New);
+            }
+            ui.add_space(12.0);
             ui.allocate_ui_with_layout(vec2(width, ui.available_height()), Layout::top_down(Align::Min), |ui| {
                 action = self.list(ui, width, None, palette, now);
             });
@@ -367,7 +377,7 @@ mod tests {
         let mut action = None;
         let _ = ctx.run(raw, |ctx| {
             eframe::egui::CentralPanel::default().show(ctx, |ui| {
-                action = picker.start_screen(ui, &crate::theme::palette(true), 1_000, "Ctrl+O");
+                action = picker.start_screen(ui, &crate::theme::palette(true), 1_000, ("Ctrl+O", "Ctrl+N"));
             });
         });
         action

@@ -84,13 +84,15 @@ pub fn install(ctx: &egui::Context) {
         (
             "File",
             vec![
+                Item("New Drawing…", Command::NewDrawing, "n", cmd),
                 Item("Open…", Command::Open, "o", cmd),
                 Item("Open Recent…", Command::QuickOpen, "k", cmd),
                 Separator,
                 Item("Reload", Command::Reload, "r", cmd),
                 Item("Export…", Command::Export, "e", cmd_shift),
                 Separator,
-                Item("Close Window", Command::Close, "w", cmd),
+                Item("Close Tab", Command::CloseTab, "w", cmd),
+                Item("Close Window", Command::CloseWindow, "w", cmd_shift),
             ],
         ),
         (
@@ -107,6 +109,9 @@ pub fn install(ctx: &egui::Context) {
             vec![
                 System("Minimize".into(), sel!(performMiniaturize:), "m", cmd),
                 System("Zoom".into(), sel!(performZoom:), "", none),
+                Separator,
+                Item("Show Next Tab", Command::NextTab, "}", cmd),
+                Item("Show Previous Tab", Command::PreviousTab, "{", cmd),
             ],
         ),
     ];

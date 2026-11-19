@@ -85,6 +85,23 @@ impl Canvas {
         self.view.zoom_to((self.size / 2.0).to_pos2(), 1.0);
     }
 
+    /// Shows another document: `view` is where it was left, `None` fits it. Drops what's on screen
+    /// and any gesture in progress.
+    pub fn switch_to(&mut self, view: Option<View>) {
+        self.forget_frames();
+        self.pan = None;
+        self.captured = false;
+        self.text_rect = None;
+        match view {
+            Some(view) => {
+                self.view = view;
+                self.pending_fit = false;
+                self.fit_follows_size = false;
+            }
+            None => self.pending_fit = true,
+        }
+    }
+
     /// Drops what's on screen so the next scene starts clean.
     pub fn forget_frames(&mut self) {
         self.texture = None;

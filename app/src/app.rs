@@ -1,4 +1,4 @@
-//! The viewer: one window showing one drawing, or the start screen.
+//! The viewer: one window with a tab per open drawing, or the start screen when none is open.
 
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
     self, Align2, CentralPanel, Color32, Context, CornerRadius, FontId, Frame, IconData, Id, Margin, Order, RichText,
-    Stroke, ViewportBuilder, ViewportCommand, vec2,
+    Stroke, TopBottomPanel, ViewportBuilder, ViewportCommand, vec2,
 };
 use excalidraw_edit::Document;
 use excalidraw_render::{ExportOptions, Scene};
@@ -21,10 +21,11 @@ use crate::editor::Editor;
 use crate::picker::{self, Picker};
 use crate::recents::Recents;
 use crate::style_bar::StyleBar;
+use crate::tab_bar;
 use crate::theme::{self, Palette};
 use crate::tool;
 use crate::toolbar::{self, Toolbar};
-use crate::view::ZOOM_STEP;
+use crate::view::{View, ZOOM_STEP};
 
 pub const APP_NAME: &str = "Lightweight Excalidraw";
 const DEFAULT_SIZE: [f32; 2] = [1100.0, 800.0];
@@ -39,10 +40,13 @@ const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 const OWN_WRITES_KEPT: usize = 8;
 /// PNG exports are drawn at this many pixels per scene unit.
 const EXPORT_SCALE: f32 = 2.0;
+/// What the New Drawing dialog suggests.
+const NEW_FILE_NAME: &str = "Untitled.excalidraw";
 
 /// What the shortcuts and the menu bar can ask for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
+    NewDrawing,
     Open,
     QuickOpen,
     Reload,
@@ -51,7 +55,11 @@ pub enum Command {
     ZoomOut,
     ActualSize,
     Fit,
-    Close,
+    NextTab,
+    PreviousTab,
+    /// Closes the active tab, or the window when no tab is open.
+    CloseTab,
+    CloseWindow,
     Quit,
 }
 
@@ -62,6 +70,7 @@ const SHORTCUTS: &[(Command, egui::KeyboardShortcut)] = {
     const CMD: Modifiers = Modifiers::COMMAND;
     const CMD_SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::COMMAND };
     &[
+        (Command::NewDrawing, Shortcut::new(CMD, Key::N)),
         (Command::Open, Shortcut::new(CMD, Key::O)),
         (Command::QuickOpen, Shortcut::new(CMD, Key::K)),
         (Command::Reload, Shortcut::new(CMD, Key::R)),
@@ -71,15 +80,18 @@ const SHORTCUTS: &[(Command, egui::KeyboardShortcut)] = {
         (Command::ZoomOut, Shortcut::new(CMD, Key::Minus)),
         (Command::ActualSize, Shortcut::new(CMD, Key::Num1)),
         (Command::Fit, Shortcut::new(CMD, Key::Num0)),
-        (Command::Close, Shortcut::new(CMD, Key::W)),
+        (Command::NextTab, Shortcut::new(CMD, Key::PageDown)),
+        (Command::PreviousTab, Shortcut::new(CMD, Key::PageUp)),
+        (Command::CloseWindow, Shortcut::new(CMD_SHIFT, Key::W)),
+        (Command::CloseTab, Shortcut::new(CMD, Key::W)),
         (Command::Quit, Shortcut::new(CMD, Key::Q)),
     ]
 };
 
-/// How the Open shortcut is written on this platform.
-const OPEN_HINT: &str = if cfg!(target_os = "macos") { "⌘O" } else { "Ctrl+O" };
+/// How the Open and New shortcuts are written on this platform.
+const SHORTCUT_HINTS: (&str, &str) = if cfg!(target_os = "macos") { ("⌘O", "⌘N") } else { ("Ctrl+O", "Ctrl+N") };
 
-/// How every window is set up.
+/// How every window is set up. On macOS the tab strip takes the title bar's place.
 pub fn window_builder(frame: Option<WindowFrame>) -> ViewportBuilder {
     let mut builder = ViewportBuilder::default()
         .with_title(APP_NAME)
@@ -89,6 +101,9 @@ pub fn window_builder(frame: Option<WindowFrame>) -> ViewportBuilder {
         .with_inner_size(DEFAULT_SIZE)
         .with_min_inner_size(WindowFrame::MIN_SIZE)
         .with_drag_and_drop(true);
+    if cfg!(target_os = "macos") {
+        builder = builder.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    }
     if let Some(frame) = frame {
         builder = builder.with_inner_size(frame.size);
         if let Some(position) = frame.position {
@@ -104,7 +119,7 @@ pub fn is_supported(path: &Path) -> bool {
     name.ends_with(".excalidraw") || name.ends_with(".excalidraw.md")
 }
 
-/// A file's name without `.excalidraw` or `.excalidraw.md`, for naming exports.
+/// A file's name without `.excalidraw` or `.excalidraw.md`, for naming exports and tabs.
 fn display_stem(path: &Path) -> String {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let lower = name.to_lowercase();
@@ -114,6 +129,17 @@ fn display_stem(path: &Path) -> String {
         }
     }
     path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(name)
+}
+
+/// Where the New Drawing dialog put the file, with `.excalidraw` added if it has neither
+/// drawing extension (the dialog's filter isn't enforced everywhere).
+fn new_drawing_path(chosen: PathBuf) -> PathBuf {
+    if is_supported(&chosen) {
+        return chosen;
+    }
+    let mut name = chosen.file_name().map(|n| n.to_os_string()).unwrap_or_else(|| NEW_FILE_NAME.into());
+    name.push(".excalidraw");
+    chosen.with_file_name(name)
 }
 
 fn hash(bytes: &[u8]) -> u64 {
@@ -130,6 +156,11 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// `path` made absolute and canonical where possible, so a file is open in one tab only.
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_path_buf())
+}
+
 enum Event {
     Loaded {
         id: u64,
@@ -138,14 +169,19 @@ enum Event {
     },
     /// A file chosen in the Open dialog.
     Picked(PathBuf),
+    /// Where the New Drawing dialog said to create the file.
+    Create(PathBuf),
     /// Where the Export dialog said to save.
     ExportTo(PathBuf),
-    /// The open file (or its folder) changed on disk.
-    FileChanged,
+    /// An open file (or its folder) changed on disk.
+    FileChanged(PathBuf),
     Exported(Result<PathBuf, String>),
 }
 
+/// An open drawing: one tab.
 struct Doc {
+    /// Tells tabs apart; stays the same across reloads.
+    tab: u64,
     path: PathBuf,
     document: Document,
     /// Tells documents apart (a reload is a new generation).
@@ -161,12 +197,28 @@ struct Doc {
     conflict: bool,
     /// The revision last written to a "(my edits)" copy during a conflict, so it's written once.
     copied_revision: Option<u64>,
+    /// The tool, selection, gesture and open text editor of this tab.
+    editor: Editor,
+    /// Where the view was left while the tab is in the background; `None` fits the drawing.
+    view: Option<View>,
+    /// Keeps the file watched; dropped (and so stopped) when the tab closes.
+    _watcher: Option<RecommendedWatcher>,
+    /// When to look at the file after it changed on disk.
+    reload_at: Option<Instant>,
 }
 
-/// A load in flight. Only the newest one counts.
+impl Doc {
+    /// Edits not yet written to the file, including a gesture or text editor still open.
+    fn has_unsaved_edits(&self) -> bool {
+        self.document.is_dirty() || self.save_at.is_some() || self.editor.is_busy(&self.document)
+    }
+}
+
+/// A load in flight. Only the newest one for a file counts.
 struct Loading {
     id: u64,
-    /// Opened on purpose, as opposed to reloaded after a change: fits the view, counts as a visit.
+    path: PathBuf,
+    /// Opened on purpose, as opposed to reloaded after a change: shows it in a tab, counts as a visit.
     explicit: bool,
     /// Replace the open document even if it has unsaved edits (Load theirs, Reload).
     discard_edits: bool,
@@ -183,7 +235,14 @@ pub struct App {
     config: Config,
     recents: Recents,
     canvas: Canvas,
-    doc: Option<Doc>,
+    tabs: Vec<Doc>,
+    /// Index of the active tab. Meaningless while there are no tabs.
+    active: usize,
+    /// The tab whose view the canvas holds.
+    shown: Option<u64>,
+    /// The tab strip's horizontal scroll.
+    tab_scroll: f32,
+    next_tab: u64,
     /// The ⌘K palette, while open.
     quick_open: Option<Picker>,
     /// The start screen's list.
@@ -192,16 +251,14 @@ pub struct App {
     events: Receiver<Event>,
     events_tx: Sender<Event>,
     next_load: u64,
-    loading: Option<Loading>,
+    loading: Vec<Loading>,
+    /// Loads that finished before an earlier explicit one, held so tabs open in the order asked.
+    finished: Vec<(Loading, PathBuf, Result<Box<Document>, String>)>,
     next_scene_id: u64,
-    reload_at: Option<Instant>,
-    /// Keeps the open file watched; dropped (and so stopped) when another file opens.
-    watcher: Option<RecommendedWatcher>,
     title: String,
     window_dirty_since: Option<Instant>,
     toolbar: Toolbar,
     style_bar: StyleBar,
-    editor: Editor,
     autopilot: Option<Autopilot>,
 }
 
@@ -214,50 +271,67 @@ impl App {
             config,
             recents,
             canvas: Canvas::new(ctx),
-            doc: None,
+            tabs: Vec::new(),
+            active: 0,
+            shown: None,
+            tab_scroll: 0.0,
+            next_tab: 0,
             quick_open: None,
             start,
             notice: None,
             events,
             events_tx,
             next_load: 0,
-            loading: None,
+            loading: Vec::new(),
+            finished: Vec::new(),
             next_scene_id: 0,
-            reload_at: None,
-            watcher: None,
             title: APP_NAME.to_string(),
             window_dirty_since: None,
             toolbar: Toolbar::default(),
             style_bar: StyleBar::default(),
-            editor: Editor::default(),
             autopilot: Autopilot::from_env(),
         };
-        if let Some(path) = files.into_iter().next() {
+        for path in files {
             app.open(&path, true);
         }
         app
     }
 
-    /// Loads `path` in the background. `explicit`: the user chose it, so fit the view and
-    /// remember it; otherwise it's a reload that keeps the view.
+    /// The tab shown, if any.
+    fn doc(&self) -> Option<&Doc> {
+        self.tabs.get(self.active)
+    }
+
+    fn doc_mut(&mut self) -> Option<&mut Doc> {
+        self.tabs.get_mut(self.active)
+    }
+
+    fn tab_of(&self, path: &Path) -> Option<usize> {
+        self.tabs.iter().position(|d| d.path == path)
+    }
+
+    /// Shows `path`: switches to its tab if it's open, otherwise loads it in the background into
+    /// a new tab. `explicit`: the user chose it, so it counts as a visit; otherwise it's a reload
+    /// of an open tab that keeps its view.
     fn open(&mut self, path: &Path, explicit: bool) {
+        if explicit && let Some(i) = self.tab_of(&canonical(path)) {
+            self.activate(i);
+            self.recents.visit(&self.tabs[i].path, now_secs());
+            self.start.refresh(&self.recents);
+            self.quick_open = None;
+            return;
+        }
         self.load(path, explicit, false);
     }
 
-    /// [`open`](Self::open), optionally replacing a document that has unsaved edits.
+    /// Loads `path` in the background, optionally replacing an open document that has unsaved
+    /// edits.
     fn load(&mut self, path: &Path, explicit: bool, discard_edits: bool) {
-        if explicit {
-            // Text still being typed counts, and an empty new text must be dropped, not saved.
-            if let Some(doc) = &mut self.doc {
-                self.editor.finish_text(&mut doc.document);
-            }
-            self.save_now();
-        }
-        let path =
-            std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_path_buf());
+        let path = canonical(path);
         self.next_load += 1;
         let id = self.next_load;
-        self.loading = Some(Loading { id, explicit, discard_edits });
+        self.loading.retain(|l| l.path != path);
+        self.loading.push(Loading { id, path: path.clone(), explicit, discard_edits });
         let (tx, ctx) = (self.events_tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let result = Document::load(&path).map(Box::new).map_err(|e| e.to_string());
@@ -275,21 +349,35 @@ impl App {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Loaded { id, path, result } => {
-                    let Some(loading) = self.loading.take_if(|l| l.id == id) else { continue };
-                    self.loaded(path, result, loading);
+                    let Some(i) = self.loading.iter().position(|l| l.id == id) else { continue };
+                    let loading = self.loading.remove(i);
+                    self.finished.push((loading, path, result));
                 }
                 Event::Picked(path) => self.open(&path, true),
+                Event::Create(path) => self.create(path),
                 Event::ExportTo(target) => self.export_to(target),
-                Event::FileChanged => self.reload_at = Some(Instant::now() + RELOAD_DEBOUNCE),
+                Event::FileChanged(path) => {
+                    if let Some(i) = self.tab_of(&path) {
+                        self.tabs[i].reload_at = Some(Instant::now() + RELOAD_DEBOUNCE);
+                    }
+                }
                 Event::Exported(Ok(path)) => self.notify(format!("Exported {}", file_name(&path)), false),
                 Event::Exported(Err(e)) => self.notify(format!("Export failed: {e}"), true),
             }
+        }
+        self.finished.sort_by_key(|(l, ..)| l.id);
+        while let Some((first, ..)) = self.finished.first() {
+            if self.loading.iter().any(|l| l.explicit && l.id < first.id) {
+                break;
+            }
+            let (loading, path, result) = self.finished.remove(0);
+            self.loaded(path, result, loading);
         }
     }
 
     fn loaded(&mut self, path: PathBuf, result: Result<Box<Document>, String>, loading: Loading) {
         let explicit = loading.explicit;
-        let document = match result {
+        let mut document = match result {
             Ok(document) => *document,
             Err(e) => {
                 // Keep showing the last good scene (if any); the next good load clears this.
@@ -297,41 +385,56 @@ impl App {
                 return self.notify(format!("Couldn't {verb} {}: {e}", file_name(&path)), true);
             }
         };
-        let new_file = self.doc.as_ref().is_none_or(|d| d.path != path);
-        // A reload that finishes after the user started editing again must not drop those edits.
-        if !new_file && !explicit && !loading.discard_edits && self.has_unsaved_edits() {
-            self.enter_conflict();
-            return;
-        }
+        document.set_creation_style(self.config.style.clone());
         self.next_scene_id += 1;
+        let generation = self.next_scene_id;
         let seen_revision = document.revision();
-        self.doc = Some(Doc {
-            path: path.clone(),
-            document,
-            generation: self.next_scene_id,
-            seen_revision,
-            save_at: None,
-            own_writes: VecDeque::new(),
-            conflict: false,
-            copied_revision: None,
-        });
-        if let Some(doc) = &mut self.doc {
-            doc.document.set_creation_style(self.config.style.clone());
-        }
-        if new_file {
-            self.editor = Editor::default();
-        } else {
-            self.editor.reset_after_reload();
+        match self.tab_of(&path) {
+            Some(i) => {
+                let doc = &mut self.tabs[i];
+                // A reload that finishes after the user started editing again must not drop those edits.
+                if !explicit && !loading.discard_edits && doc.has_unsaved_edits() {
+                    doc.conflict = true;
+                    doc.save_at = None;
+                    return;
+                }
+                doc.document = document;
+                doc.generation = generation;
+                doc.seen_revision = seen_revision;
+                doc.save_at = None;
+                doc.own_writes.clear();
+                doc.conflict = false;
+                doc.copied_revision = None;
+                doc.editor.reset_after_reload();
+                if explicit {
+                    self.activate(i);
+                }
+            }
+            // The tab was closed while it reloaded.
+            None if !explicit => return,
+            None => {
+                self.next_tab += 1;
+                let watcher = self.watch(&path);
+                self.tabs.push(Doc {
+                    tab: self.next_tab,
+                    path: path.clone(),
+                    document,
+                    generation,
+                    seen_revision,
+                    save_at: None,
+                    own_writes: VecDeque::new(),
+                    conflict: false,
+                    copied_revision: None,
+                    editor: Editor::default(),
+                    view: None,
+                    _watcher: watcher,
+                    reload_at: None,
+                });
+                self.activate(self.tabs.len() - 1);
+            }
         }
         if self.notice.as_ref().is_some_and(|n| n.error) {
             self.notice = None;
-        }
-        if new_file {
-            self.canvas.forget_frames();
-            self.watcher = self.watch(&path);
-        }
-        if explicit || new_file {
-            self.canvas.fit();
         }
         if explicit {
             self.recents.visit(&path, now_secs());
@@ -340,17 +443,85 @@ impl App {
         self.quick_open = None;
     }
 
+    /// Shows tab `i`. The tab left behind finishes its text, writes its edits and keeps its view.
+    fn activate(&mut self, i: usize) {
+        let Some(id) = self.tabs.get(i).map(|d| d.tab) else { return };
+        self.active = i;
+        if self.shown == Some(id) {
+            return;
+        }
+        if let Some(prev) = self.shown.and_then(|s| self.tabs.iter().position(|d| d.tab == s)) {
+            self.leave(prev);
+            self.tabs[prev].view = Some(self.canvas.view);
+        }
+        self.shown = Some(id);
+        self.canvas.switch_to(self.tabs[i].view.take());
+    }
+
+    /// A tab goes to the background or closes: text still being typed counts (and an empty new
+    /// text is dropped, not saved), and its edits are written now.
+    fn leave(&mut self, i: usize) {
+        let doc = &mut self.tabs[i];
+        doc.editor.finish_text(&mut doc.document);
+        self.save_now(i);
+    }
+
+    fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        self.leave(i);
+        let closed = self.tabs.remove(i);
+        if self.shown == Some(closed.tab) {
+            self.shown = None;
+            self.canvas.forget_frames();
+        }
+        if i < self.active || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        if !self.tabs.is_empty() {
+            self.activate(self.active);
+        }
+    }
+
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let doc = self.tabs.remove(from);
+        self.tabs.insert(to, doc);
+        self.active = tab_bar::active_after_move(self.active, from, to);
+    }
+
+    /// Writes an empty drawing to `path` (the dialog already asked before replacing a file) and
+    /// opens it.
+    fn create(&mut self, path: PathBuf) {
+        let path = new_drawing_path(path);
+        // The file may be open in a tab already, which would then reload as empty.
+        if let Some(i) = self.tab_of(&canonical(&path)) {
+            self.close_tab(i);
+        }
+        let result = Document::new()
+            .to_bytes()
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
+        match result {
+            Ok(()) => self.open(&path, true),
+            Err(e) => self.notify(format!("Couldn't create {}: {e}", file_name(&path)), true),
+        }
+    }
+
     /// Watches `path`'s folder, since editors often save by replacing the file.
     fn watch(&self, path: &Path) -> Option<RecommendedWatcher> {
         let name = path.file_name()?.to_owned();
-        let (tx, ctx) = (self.events_tx.clone(), self.ctx.clone());
+        let (tx, ctx, path_sent) = (self.events_tx.clone(), self.ctx.clone(), path.to_path_buf());
         let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             // Reading the file raises access events; reacting to those would loop.
             let Ok(event) = event else { return };
             if matches!(event.kind, EventKind::Access(_)) || !event.paths.iter().any(|p| p.file_name() == Some(&name)) {
                 return;
             }
-            let _ = tx.send(Event::FileChanged);
+            let _ = tx.send(Event::FileChanged(path_sent.clone()));
             ctx.request_repaint();
         })
         .inspect_err(|e| eprintln!("Live reload unavailable: {e}"))
@@ -362,10 +533,33 @@ impl App {
         Some(watcher)
     }
 
+    /// The folder file dialogs start in: the open drawing's, else the last one opened's.
+    fn dialog_folder(&self) -> Option<PathBuf> {
+        self.doc()
+            .map(|d| d.path.as_path())
+            .or_else(|| self.recents.entries().first().map(|e| e.path.as_path()))
+            .and_then(Path::parent)
+            .filter(|dir| dir.is_dir())
+            .map(Path::to_path_buf)
+    }
+
     fn run(&mut self, ctx: &Context, command: Command) {
         match command {
+            Command::NewDrawing => {
+                let start = self.dialog_folder();
+                self.ask_for_file(
+                    move || {
+                        let dialog = rfd::FileDialog::new()
+                            .set_title("New Drawing")
+                            .set_file_name(NEW_FILE_NAME)
+                            .add_filter("Excalidraw drawing", &["excalidraw"]);
+                        start.map_or(dialog.clone(), |dir| dialog.set_directory(dir)).save_file()
+                    },
+                    Event::Create,
+                );
+            }
             Command::Open => {
-                let start = self.doc.as_ref().and_then(|d| d.path.parent().map(Path::to_path_buf));
+                let start = self.dialog_folder();
                 self.ask_for_file(
                     move || {
                         let dialog = rfd::FileDialog::new().add_filter("Excalidraw drawing", &["excalidraw", "md"]);
@@ -382,8 +576,8 @@ impl App {
             }
             Command::Reload => {
                 // Edits are written first (to a copy during a conflict), so the reload may replace them.
-                self.save_now();
-                if let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) {
+                if let Some(path) = self.doc().map(|d| d.path.clone()) {
+                    self.save_now(self.active);
                     self.load(&path, false, true);
                 }
             }
@@ -392,19 +586,30 @@ impl App {
             Command::ZoomOut => self.canvas.zoom_by(1.0 / ZOOM_STEP),
             Command::ActualSize => self.canvas.actual_size(),
             Command::Fit => self.canvas.fit(),
-            Command::Close | Command::Quit => {
-                if let Some(doc) = &mut self.doc {
-                    self.editor.finish_text(&mut doc.document);
-                }
-                self.save_now();
+            Command::NextTab | Command::PreviousTab if !self.tabs.is_empty() => {
+                let n = self.tabs.len();
+                let step = if command == Command::NextTab { 1 } else { n - 1 };
+                self.activate((self.active + step) % n);
+            }
+            Command::NextTab | Command::PreviousTab => {}
+            Command::CloseTab if !self.tabs.is_empty() => self.close_tab(self.active),
+            Command::CloseTab | Command::CloseWindow | Command::Quit => {
+                self.save_all();
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         }
     }
 
+    /// Finishes text being typed and writes every tab's edits.
+    fn save_all(&mut self) {
+        for i in 0..self.tabs.len() {
+            self.leave(i);
+        }
+    }
+
     /// Asks where to save; the answer comes back as [`Event::ExportTo`].
     fn export(&mut self) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = self.doc() else { return };
         let (name, start) = (format!("{}.png", display_stem(&doc.path)), doc.path.parent().map(Path::to_path_buf));
         self.ask_for_file(
             move || {
@@ -420,7 +625,7 @@ impl App {
 
     /// Exports the open drawing to `target`: SVG or PNG (at 2×), by its extension.
     fn export_to(&mut self, mut target: PathBuf) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = self.doc() else { return };
         let scene = doc.document.snapshot();
         if target.extension().is_none() {
             target.set_extension("png");
@@ -451,84 +656,78 @@ impl App {
         }
     }
 
+    /// Every drawing dropped opens in a tab; other files are refused.
     fn handle_drops(&mut self, ctx: &Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>());
         if dropped.is_empty() {
             return;
         }
-        match dropped.iter().find(|p| is_supported(p)) {
-            Some(path) => self.open(path, true),
-            None => self.notify(format!("{} isn't an Excalidraw file", file_name(&dropped[0])), true),
+        let drawings: Vec<&PathBuf> = dropped.iter().filter(|p| is_supported(p)).collect();
+        if drawings.is_empty() {
+            return self.notify(format!("{} isn't an Excalidraw file", file_name(&dropped[0])), true);
+        }
+        for path in drawings {
+            self.open(path, true);
         }
     }
 
-    /// Looks at the file once it has been quiet for [`RELOAD_DEBOUNCE`]: our own writes are
-    /// ignored, an outside change is loaded unless there are unsaved edits, which win.
+    /// Looks at each changed file once it has been quiet for [`RELOAD_DEBOUNCE`]: our own writes
+    /// are ignored, an outside change is loaded unless there are unsaved edits, which win.
     fn reload_when_due(&mut self, ctx: &Context) {
-        let Some(due) = self.reload_at else { return };
         let now = Instant::now();
-        if now < due {
-            ctx.request_repaint_after(due - now);
-            return;
-        }
-        self.reload_at = None;
-        let Some(doc) = &mut self.doc else { return };
-        let path = doc.path.clone();
-        // Our own save raises file events too: recognise it by the bytes.
-        if let Ok(bytes) = std::fs::read(&path)
-            && doc.own_writes.contains(&hash(&bytes))
-        {
-            return;
-        }
-        if self.has_unsaved_edits() {
-            self.enter_conflict();
-            return;
-        }
-        self.open(&path, false);
-    }
-
-    fn has_unsaved_edits(&self) -> bool {
-        self.doc
-            .as_ref()
-            .is_some_and(|doc| doc.document.is_dirty() || doc.save_at.is_some() || self.editor.is_busy(&doc.document))
-    }
-
-    /// The file changed on disk under unsaved edits: pause autosave until the user picks a side.
-    /// The banner is drawn from this state, so other notices can't hide it.
-    fn enter_conflict(&mut self) {
-        if let Some(doc) = &mut self.doc {
-            doc.conflict = true;
-            doc.save_at = None;
+        for i in 0..self.tabs.len() {
+            let doc = &mut self.tabs[i];
+            let Some(due) = doc.reload_at else { continue };
+            if now < due {
+                ctx.request_repaint_after(due - now);
+                continue;
+            }
+            doc.reload_at = None;
+            // Our own save raises file events too: recognise it by the bytes.
+            if let Ok(bytes) = std::fs::read(&doc.path)
+                && doc.own_writes.contains(&hash(&bytes))
+            {
+                continue;
+            }
+            if doc.has_unsaved_edits() {
+                doc.conflict = true;
+                doc.save_at = None;
+                continue;
+            }
+            let path = doc.path.clone();
+            self.open(&path, false);
         }
     }
 
     /// Notices edits and writes them to the file shortly after the last one, once no gesture or
-    /// text editor is open. Returns whether it is waiting to save (so the frame loop wakes up).
+    /// text editor is open.
     fn autosave(&mut self, ctx: &Context) {
-        let Some(doc) = &mut self.doc else { return };
         let now = Instant::now();
-        if doc.document.revision() != doc.seen_revision {
-            doc.seen_revision = doc.document.revision();
-            doc.save_at = Some(now + AUTOSAVE_DEBOUNCE);
-        }
-        if doc.conflict {
-            doc.save_at = None;
-            return;
-        }
-        let Some(due) = doc.save_at else { return };
-        if now < due {
-            ctx.request_repaint_after(due - now);
-        } else if self.editor.is_busy(&doc.document) {
-            ctx.request_repaint_after(AUTOSAVE_DEBOUNCE / 3);
-        } else {
-            self.save_now();
+        for i in 0..self.tabs.len() {
+            let doc = &mut self.tabs[i];
+            if doc.document.revision() != doc.seen_revision {
+                doc.seen_revision = doc.document.revision();
+                doc.save_at = Some(now + AUTOSAVE_DEBOUNCE);
+            }
+            if doc.conflict {
+                doc.save_at = None;
+                continue;
+            }
+            let Some(due) = doc.save_at else { continue };
+            if now < due {
+                ctx.request_repaint_after(due - now);
+            } else if doc.editor.is_busy(&doc.document) {
+                ctx.request_repaint_after(AUTOSAVE_DEBOUNCE / 3);
+            } else {
+                self.save_now(i);
+            }
         }
     }
 
-    /// Writes the document if it has unsaved edits. Atomic; remembers the bytes written.
+    /// Writes tab `i`'s document if it has unsaved edits. Atomic; remembers the bytes written.
     /// During a conflict the file on disk is someone else's, so the edits go to a copy next to it.
-    fn save_now(&mut self) {
-        let Some(doc) = &mut self.doc else { return };
+    fn save_now(&mut self, i: usize) {
+        let Some(doc) = self.tabs.get_mut(i) else { return };
         doc.save_at = None;
         if !doc.document.is_dirty() {
             return;
@@ -569,14 +768,14 @@ impl App {
 
     /// Conflict resolved in favour of our edits: overwrite the outside version.
     fn keep_mine(&mut self) {
-        let Some(doc) = &mut self.doc else { return };
+        let Some(doc) = self.doc_mut() else { return };
         doc.conflict = false;
-        self.save_now();
+        self.save_now(self.active);
     }
 
     /// Conflict resolved in favour of the file on disk: drop our unsaved edits and reload.
     fn load_theirs(&mut self) {
-        let Some(doc) = &mut self.doc else { return };
+        let Some(doc) = self.doc_mut() else { return };
         doc.conflict = false;
         doc.save_at = None;
         let path = doc.path.clone();
@@ -584,7 +783,7 @@ impl App {
     }
 
     fn update_title(&mut self, ctx: &Context) {
-        let wanted = self.doc.as_ref().map_or_else(|| APP_NAME.to_string(), |d| file_name(&d.path));
+        let wanted = self.doc().map_or_else(|| APP_NAME.to_string(), |d| file_name(&d.path));
         if wanted != self.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(wanted.clone()));
             self.title = wanted;
@@ -610,6 +809,42 @@ impl App {
         }
     }
 
+    fn show_tab_bar(&mut self, ctx: &Context, palette: &Palette) {
+        let labels: Vec<tab_bar::Label> = self
+            .tabs
+            .iter()
+            .map(|d| tab_bar::Label {
+                id: d.tab,
+                title: display_stem(&d.path),
+                path: d.path.clone(),
+                unsaved: d.conflict,
+            })
+            .collect();
+        let action = TopBottomPanel::top(Id::new("tabs"))
+            .exact_height(tab_bar::HEIGHT)
+            .frame(Frame::NONE)
+            .show_separator_line(false)
+            .show(ctx, |ui| tab_bar::show(ui, &labels, self.active, &mut self.tab_scroll, palette))
+            .inner;
+        match action {
+            Some(tab_bar::Action::Select(i)) => self.activate(i),
+            Some(tab_bar::Action::Close(i)) => self.close_tab(i),
+            Some(tab_bar::Action::CloseOthers(keep)) => {
+                for i in (0..self.tabs.len()).rev().filter(|&i| i != keep) {
+                    self.close_tab(i);
+                }
+            }
+            Some(tab_bar::Action::Reveal(i)) => {
+                if let Some(doc) = self.tabs.get(i) {
+                    reveal(&doc.path);
+                }
+            }
+            Some(tab_bar::Action::Move { from, to }) => self.move_tab(from, to),
+            Some(tab_bar::Action::Run(command)) => self.run(ctx, command),
+            None => {}
+        }
+    }
+
     fn show_notice(&mut self, ctx: &Context, palette: &Palette) {
         if let Some(expires) = self.notice.as_ref().and_then(|n| n.expires) {
             if Instant::now() >= expires {
@@ -619,8 +854,7 @@ impl App {
             }
         }
         let conflict = self
-            .doc
-            .as_ref()
+            .doc()
             .filter(|d| d.conflict)
             .map(|d| format!("{} changed on disk while you were editing. Autosave is paused.", file_name(&d.path)));
         if self.notice.is_none() && conflict.is_none() {
@@ -684,6 +918,18 @@ impl App {
     }
 }
 
+/// Shows `path` in Finder (selected), or opens its folder elsewhere.
+fn reveal(path: &Path) {
+    let result = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg("-R").arg(path).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn()
+    };
+    if let Err(e) = result {
+        eprintln!("Couldn't show {}: {e}", path.display());
+    }
+}
+
 /// The window's frame, if it's in a state worth coming back to. Only a focused, normal window
 /// counts: before the window manager has configured a new window it reports a placeholder
 /// size, and zoomed, minimized or full-screen windows aren't the size to restore. `content` is
@@ -723,10 +969,8 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let started = Instant::now();
         #[cfg(target_os = "macos")]
-        {
-            if let Some(path) = crate::finder::take().into_iter().next() {
-                self.open(&path, true);
-            }
+        for path in crate::finder::take() {
+            self.open(&path, true);
         }
         self.handle_events();
         self.reload_when_due(ctx);
@@ -738,24 +982,42 @@ impl eframe::App for App {
         commands.extend(
             SHORTCUTS.iter().filter(|(_, s)| ctx.input_mut(|i| i.consume_shortcut(s))).map(|(command, _)| *command),
         );
+        // Ctrl+Tab cycles tabs everywhere, as in browsers.
+        ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Tab) {
+                commands.push(Command::PreviousTab);
+            } else if i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab) {
+                commands.push(Command::NextTab);
+            }
+        });
         for command in commands {
             self.run(ctx, command);
         }
         self.handle_drops(ctx);
 
         let palette = theme::palette(ctx.style().visuals.dark_mode);
+        self.show_tab_bar(ctx, &palette);
         let now = now_secs();
         let mut action = None;
         let frame = Frame::new().fill(palette.content);
-        CentralPanel::default().frame(frame).show(ctx, |ui| match &mut self.doc {
-            Some(doc) => self.canvas.show(ui, &mut doc.document, &mut self.editor, doc.generation),
-            None => action = self.start.start_screen(ui, &palette, now, OPEN_HINT),
-        });
+        let canvas_top = CentralPanel::default()
+            .frame(frame)
+            .show(ctx, |ui| {
+                let top = ui.max_rect().top();
+                match self.tabs.get_mut(self.active) {
+                    Some(doc) => self.canvas.show(ui, &mut doc.document, &mut doc.editor, doc.generation),
+                    None => action = self.start.start_screen(ui, &palette, now, SHORTCUT_HINTS),
+                }
+                top
+            })
+            .inner;
+        self.toolbar.top = canvas_top;
         if let Some(quick_open) = &mut self.quick_open {
             action = quick_open.palette(ctx, &palette, now).or(action);
         }
         match action {
             Some(picker::Action::Open(path)) => self.open(&path, true),
+            Some(picker::Action::New) => self.run(ctx, Command::NewDrawing),
             Some(picker::Action::Remove(path)) => {
                 self.recents.remove(&path);
                 self.start.refresh(&self.recents);
@@ -768,25 +1030,26 @@ impl eframe::App for App {
         }
 
         let mut bar = crate::style_bar::Output::default();
-        if let Some(doc) = &mut self.doc {
+        if let Some(doc) = self.tabs.get_mut(self.active) {
             // The toolbar floats on the drawing, which renders in Excalidraw's light theme whatever the
             // system appearance, so it uses the light theme too.
             let colors = toolbar::Colors::new(false);
-            let hint = tool::hint(&self.editor.hint_context(&doc.document));
-            let out = self.toolbar.show(ctx, &colors, self.editor.tool, self.editor.tool_lock, hint.as_deref());
+            let editor = &mut doc.editor;
+            let hint = tool::hint(&editor.hint_context(&doc.document));
+            let out = self.toolbar.show(ctx, &colors, editor.tool, editor.tool_lock, hint.as_deref());
             if let Some(tool) = out.picked {
-                self.editor.set_tool(&mut doc.document, tool);
+                editor.set_tool(&mut doc.document, tool);
             }
             if out.toggle_lock {
-                self.editor.tool_lock = !self.editor.tool_lock;
+                editor.tool_lock = !editor.tool_lock;
             }
-            let editing = self.editor.editing_text_id().map(str::to_string);
+            let editing = editor.editing_text_id().map(str::to_string);
             let zoom = self.canvas.view.zoom;
             bar = self.style_bar.show(
                 ctx,
                 &colors,
                 &mut doc.document,
-                self.editor.tool,
+                editor.tool,
                 editing.as_deref(),
                 zoom,
                 &mut self.config.style,
@@ -811,6 +1074,10 @@ impl eframe::App for App {
             self.run(ctx, Command::Export);
         }
         if bar.style_changed {
+            // New elements in every tab use the style picked last.
+            for doc in &mut self.tabs {
+                doc.document.set_creation_style(self.config.style.clone());
+            }
             self.config.save();
         }
         self.autosave(ctx);
@@ -824,11 +1091,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        if let Some(doc) = &mut self.doc {
-            // Text still being typed counts.
-            self.editor.finish_text(&mut doc.document);
-        }
-        self.save_now();
+        self.save_all();
         self.config.save();
     }
 }
@@ -879,7 +1142,7 @@ mod tests {
     }
 
     fn scene_id(app: &App) -> u64 {
-        app.doc.as_ref().map_or(0, |d| d.generation)
+        app.doc().map_or(0, |d| d.generation)
     }
 
     #[test]
@@ -931,12 +1194,12 @@ mod tests {
         drop_files(&mut app, vec![photo.clone()]);
         let notice = app.notice.as_ref().expect("told why");
         assert!(notice.error && notice.text == "photo.png isn't an Excalidraw file", "{}", notice.text);
-        assert!(app.loading.is_none());
+        assert!(app.loading.is_empty());
 
         // The drawing is found among other files dropped with it.
         drop_files(&mut app, vec![photo, drawing]);
-        pump(&mut app, |a| a.doc.is_some());
-        assert_eq!(app.doc.as_ref().map(|d| file_name(&d.path)).as_deref(), Some("dropped.excalidraw"));
+        pump(&mut app, |a| a.doc().is_some());
+        assert_eq!(app.doc().map(|d| file_name(&d.path)).as_deref(), Some("dropped.excalidraw"));
         assert!(app.notice.is_none());
     }
 
@@ -963,8 +1226,8 @@ mod tests {
         let path = dir.0.join("one.excalidraw");
         std::fs::write(&path, DRAWING).unwrap();
         let mut app = app_with(vec![path.clone()]);
-        pump(&mut app, |a| a.doc.is_some());
-        let doc = app.doc.as_ref().expect("loaded");
+        pump(&mut app, |a| a.doc().is_some());
+        let doc = app.doc().expect("loaded");
         assert_eq!(doc.path, std::fs::canonicalize(&path).unwrap());
         assert_eq!(doc.document.elements().len(), 1);
         assert_eq!(app.recents.entries().len(), 1);
@@ -978,13 +1241,13 @@ mod tests {
         let good = dir.0.join("good.excalidraw");
         std::fs::write(&good, DRAWING).unwrap();
         let mut app = app_with(vec![good.clone()]);
-        pump(&mut app, |a| a.doc.is_some());
+        pump(&mut app, |a| a.doc().is_some());
 
         let bad = dir.0.join("bad.excalidraw");
         std::fs::write(&bad, "not json").unwrap();
         app.open(&bad, true);
         pump(&mut app, |a| a.notice.is_some());
-        assert_eq!(app.doc.as_ref().unwrap().path, std::fs::canonicalize(&good).unwrap());
+        assert_eq!(app.doc().unwrap().path, std::fs::canonicalize(&good).unwrap());
         let notice = app.notice.as_ref().unwrap();
         assert!(notice.error && notice.text.contains("bad.excalidraw"), "{}", notice.text);
         assert_eq!(app.recents.entries().len(), 1, "a failed open isn't remembered");
@@ -996,7 +1259,7 @@ mod tests {
         let path = dir.0.join("live.excalidraw");
         std::fs::write(&path, DRAWING).unwrap();
         let mut app = app_with(vec![path.clone()]);
-        pump(&mut app, |a| a.doc.is_some());
+        pump(&mut app, |a| a.doc().is_some());
         let first = scene_id(&app);
         let view = app.canvas.view;
 
@@ -1004,7 +1267,7 @@ mod tests {
         app.open(&path, false);
         pump(&mut app, |a| a.notice.is_some());
         assert_eq!(scene_id(&app), first, "the good scene is kept");
-        assert_eq!(app.doc.as_ref().unwrap().document.elements().len(), 1);
+        assert_eq!(app.doc().unwrap().document.elements().len(), 1);
         assert!(app.notice.as_ref().unwrap().text.starts_with("Couldn't reload"));
 
         std::fs::write(&path, DRAWING.replace("\"x\":0", "\"x\":500")).unwrap();
@@ -1022,8 +1285,8 @@ mod tests {
         let path = dir.0.join("watched.excalidraw");
         std::fs::write(&path, DRAWING).unwrap();
         let mut app = app_with(vec![path.clone()]);
-        pump(&mut app, |a| a.doc.is_some());
-        assert!(app.watcher.is_some());
+        pump(&mut app, |a| a.doc().is_some());
+        assert!(app.doc().unwrap()._watcher.is_some());
         let first = scene_id(&app);
 
         // Editors save by writing a temporary file and renaming it over the original.
@@ -1032,7 +1295,7 @@ mod tests {
         std::fs::rename(&temp, &path).unwrap();
         pump(&mut app, |a| scene_id(a) != first);
         assert!(scene_id(&app) > first, "the change was picked up");
-        assert_eq!(app.doc.as_ref().unwrap().document.elements()[0].x, 900.0);
+        assert_eq!(app.doc().unwrap().document.elements()[0].x, 900.0);
 
         // Reading the file doesn't count as a change, so nothing keeps reloading.
         let settled = scene_id(&app);
@@ -1046,7 +1309,7 @@ mod tests {
         let path = dir.0.join("drawing.excalidraw");
         std::fs::write(&path, DRAWING).unwrap();
         let mut app = app_with(vec![path]);
-        pump(&mut app, |a| a.doc.is_some());
+        pump(&mut app, |a| a.doc().is_some());
 
         // No extension: PNG is the default.
         app.events_tx.send(Event::ExportTo(dir.0.join("shot"))).unwrap();
@@ -1079,14 +1342,14 @@ mod tests {
         let path = dir.0.join("edit.excalidraw");
         std::fs::write(&path, DRAWING).unwrap();
         let mut app = app_with(vec![path.clone()]);
-        pump(&mut app, |a| a.doc.is_some());
+        pump(&mut app, |a| a.doc().is_some());
         (app, dir, path)
     }
 
     fn nudge(app: &mut App, dx: f64) {
-        let doc = &mut app.doc.as_mut().unwrap().document;
-        app.editor.command(doc, crate::editor::Command::SelectAll);
-        app.editor.command(doc, crate::editor::Command::Nudge { dx, dy: 0.0 });
+        let Doc { document, editor, .. } = app.doc_mut().unwrap();
+        editor.command(document, crate::editor::Command::SelectAll);
+        editor.command(document, crate::editor::Command::Nudge { dx, dy: 0.0 });
     }
 
     fn file_x(path: &Path) -> f64 {
@@ -1098,9 +1361,9 @@ mod tests {
     fn an_edit_is_saved_to_the_file_after_the_debounce() {
         let (mut app, _dir, path) = open_drawing("autosave");
         nudge(&mut app, 5.0);
-        assert!(app.doc.as_ref().unwrap().document.is_dirty());
+        assert!(app.doc().unwrap().document.is_dirty());
         assert_eq!(file_x(&path), 0.0, "nothing is written right away");
-        pump(&mut app, |a| !a.doc.as_ref().unwrap().document.is_dirty());
+        pump(&mut app, |a| !a.doc().unwrap().document.is_dirty());
         assert_eq!(file_x(&path), 5.0, "the file reflects the edit");
         // The drawing's other content survived the write.
         let text = std::fs::read_to_string(&path).unwrap();
@@ -1112,23 +1375,23 @@ mod tests {
         let (mut app, dir, path) = open_drawing("own-write");
         let generation = scene_id(&app);
         nudge(&mut app, 7.0);
-        pump(&mut app, |a| !a.doc.as_ref().unwrap().document.is_dirty());
+        pump(&mut app, |a| !a.doc().unwrap().document.is_dirty());
         // The file watcher reports our write (and for a while after); nothing reloads.
-        app.events_tx.send(Event::FileChanged).unwrap();
+        app.events_tx.send(Event::FileChanged(app.doc().unwrap().path.clone())).unwrap();
         pump_for(&mut app, Duration::from_millis(600), |_| false);
         assert_eq!(scene_id(&app), generation, "our own write is ignored");
         // Undo history survives our own save.
-        let doc = &mut app.doc.as_mut().unwrap().document;
-        app.editor.command(doc, crate::editor::Command::Undo);
-        assert_eq!(doc.elements()[0].x, 0.0);
+        let Doc { document, editor, .. } = app.doc_mut().unwrap();
+        editor.command(document, crate::editor::Command::Undo);
+        assert_eq!(document.elements()[0].x, 0.0);
 
         // An edit from outside is picked up once there is nothing pending.
-        pump(&mut app, |a| !a.doc.as_ref().unwrap().document.is_dirty());
+        pump(&mut app, |a| !a.doc().unwrap().document.is_dirty());
         let temp = dir.0.join(".edit.swp");
         std::fs::write(&temp, DRAWING.replace("\"x\":0", "\"x\":321")).unwrap();
         std::fs::rename(&temp, &path).unwrap();
         pump(&mut app, |a| scene_id(a) != generation);
-        assert_eq!(app.doc.as_ref().unwrap().document.elements()[0].x, 321.0);
+        assert_eq!(app.doc().unwrap().document.elements()[0].x, 321.0);
     }
 
     /// Opens a drawing, makes an unsaved edit, and has the file change on disk underneath it.
@@ -1137,9 +1400,9 @@ mod tests {
         let generation = scene_id(&app);
         nudge(&mut app, 3.0);
         app.autosave(&Context::default());
-        assert!(app.doc.as_ref().unwrap().save_at.is_some(), "a save is pending");
+        assert!(app.doc().unwrap().save_at.is_some(), "a save is pending");
         std::fs::write(&path, DRAWING.replace("\"x\":0", "\"x\":500")).unwrap();
-        app.reload_at = Some(Instant::now());
+        app.doc_mut().unwrap().reload_at = Some(Instant::now());
         app.reload_when_due(&Context::default());
         (app, dir, path, generation)
     }
@@ -1148,12 +1411,12 @@ mod tests {
     fn an_outside_edit_under_unsaved_changes_pauses_autosave() {
         let (mut app, _dir, path, generation) = conflicted("conflict");
         assert_eq!(scene_id(&app), generation, "no reload");
-        assert_eq!(app.doc.as_ref().unwrap().document.elements()[0].x, 3.0);
-        assert!(app.doc.as_ref().unwrap().conflict, "the conflict banner shows");
+        assert_eq!(app.doc().unwrap().document.elements()[0].x, 3.0);
+        assert!(app.doc().unwrap().conflict, "the conflict banner shows");
         // Further edits don't overwrite the outside version.
         nudge(&mut app, 1.0);
         app.autosave(&Context::default());
-        assert!(app.doc.as_ref().unwrap().save_at.is_none(), "autosave is paused");
+        assert!(app.doc().unwrap().save_at.is_none(), "autosave is paused");
         assert_eq!(file_x(&path), 500.0);
     }
 
@@ -1163,8 +1426,8 @@ mod tests {
         std::fs::write(&path, DRAWING.replace("\"x\":0", "\"x\":500")).unwrap();
         app.open(&path, false); // the watcher saw the doc clean and started a reload...
         nudge(&mut app, 3.0); // ...and the user edits before it finishes
-        pump(&mut app, |a| a.loading.is_none());
-        let doc = app.doc.as_ref().unwrap();
+        pump(&mut app, |a| a.loading.is_empty());
+        let doc = app.doc().unwrap();
         assert_eq!(doc.document.elements()[0].x, 3.0, "the edit survives");
         assert!(doc.conflict, "and the user gets to choose");
     }
@@ -1174,7 +1437,7 @@ mod tests {
         let (mut app, _dir, path, _) = conflicted("keep-mine");
         app.keep_mine();
         assert_eq!(file_x(&path), 3.0);
-        assert!(!app.doc.as_ref().unwrap().conflict);
+        assert!(!app.doc().unwrap().conflict);
     }
 
     #[test]
@@ -1182,18 +1445,18 @@ mod tests {
         let (mut app, _dir, path, generation) = conflicted("load-theirs");
         app.load_theirs();
         pump(&mut app, |a| scene_id(a) != generation);
-        assert_eq!(app.doc.as_ref().unwrap().document.elements()[0].x, 500.0);
+        assert_eq!(app.doc().unwrap().document.elements()[0].x, 500.0);
         assert_eq!(file_x(&path), 500.0);
     }
 
     #[test]
     fn quitting_during_a_conflict_saves_our_edits_to_a_copy() {
         let (mut app, _dir, path, _) = conflicted("quit-conflict");
-        app.save_now();
+        app.save_now(app.active);
         assert_eq!(file_x(&path), 500.0, "the outside version is untouched");
         let copy = path.with_file_name("edit (my edits).excalidraw");
         assert_eq!(file_x(&copy), 3.0);
-        app.save_now(); // e.g. Cmd+W, then on_exit
+        app.save_now(app.active); // e.g. Cmd+W, then on_exit
         assert!(!path.with_file_name("edit (my edits 2).excalidraw").exists(), "the copy is written once");
         assert_eq!(conflict_copy_path(&path), path.with_file_name("edit (my edits 2).excalidraw"));
         let md = Path::new("/n/a.excalidraw.md");
@@ -1204,35 +1467,150 @@ mod tests {
     fn closing_saves_pending_edits_at_once() {
         let (mut app, _dir, path) = open_drawing("save-on-close");
         nudge(&mut app, 9.0);
-        app.save_now();
+        app.save_now(app.active);
         assert_eq!(file_x(&path), 9.0);
-        assert!(!app.doc.as_ref().unwrap().document.is_dirty());
+        assert!(!app.doc().unwrap().document.is_dirty());
     }
 
     #[test]
     fn an_edit_is_not_saved_in_the_middle_of_a_gesture() {
         let (mut app, _dir, path) = open_drawing("busy");
-        let doc = &mut app.doc.as_mut().unwrap().document;
+        let Doc { document: doc, editor, .. } = app.doc_mut().unwrap();
         // Pressed on the rectangle's stroke and dragging: the move isn't committed yet.
-        app.editor.pointer_down(
-            doc,
-            excalidraw_edit::Point::new(0.0, 25.0),
-            excalidraw_edit::Modifiers::default(),
-            1.0,
-        );
-        app.editor.pointer_drag(
-            doc,
-            excalidraw_edit::Point::new(40.0, 25.0),
-            excalidraw_edit::Modifiers::default(),
-            None,
-        );
+        editor.pointer_down(doc, excalidraw_edit::Point::new(0.0, 25.0), excalidraw_edit::Modifiers::default(), 1.0);
+        editor.pointer_drag(doc, excalidraw_edit::Point::new(40.0, 25.0), excalidraw_edit::Modifiers::default(), None);
         app.autosave(&Context::default());
-        app.doc.as_mut().unwrap().save_at = Some(Instant::now());
+        app.doc_mut().unwrap().save_at = Some(Instant::now());
         app.autosave(&Context::default());
         assert_eq!(file_x(&path), 0.0, "still dragging: not written");
-        let doc = &mut app.doc.as_mut().unwrap().document;
-        app.editor.pointer_up(doc, excalidraw_edit::Point::new(40.0, 25.0), excalidraw_edit::Modifiers::default(), 2.0);
-        pump(&mut app, |a| !a.doc.as_ref().unwrap().document.is_dirty());
+        let Doc { document: doc, editor, .. } = app.doc_mut().unwrap();
+        editor.pointer_up(doc, excalidraw_edit::Point::new(40.0, 25.0), excalidraw_edit::Modifiers::default(), 2.0);
+        pump(&mut app, |a| !a.doc().unwrap().document.is_dirty());
         assert_eq!(file_x(&path), 40.0);
+    }
+
+    fn write_drawing(dir: &TempDir, name: &str) -> PathBuf {
+        let path = dir.0.join(name);
+        std::fs::write(&path, DRAWING).unwrap();
+        std::fs::canonicalize(&path).unwrap()
+    }
+
+    fn tab_names(app: &App) -> Vec<String> {
+        app.tabs.iter().map(|d| file_name(&d.path)).collect()
+    }
+
+    #[test]
+    fn each_file_opens_in_its_own_tab_and_reopening_switches_to_it() {
+        let dir = TempDir::new("tabs");
+        let (a, b) = (write_drawing(&dir, "a.excalidraw"), write_drawing(&dir, "b.excalidraw"));
+        let mut app = app_with(vec![a.clone(), b.clone()]);
+        pump(&mut app, |a| a.tabs.len() == 2);
+        assert_eq!(app.doc().unwrap().path, b, "the last one opened is shown");
+
+        // Opening an open file shows its tab instead of loading it again.
+        app.canvas.view.zoom = 3.0;
+        app.open(&a, true);
+        assert!(app.loading.is_empty());
+        assert_eq!((app.tabs.len(), app.active), (2, 0));
+        // Each tab keeps its own view.
+        app.open(&b, true);
+        assert_eq!(app.canvas.view.zoom, 3.0);
+        app.run(&Context::default(), Command::PreviousTab);
+        assert_eq!(app.active, 0);
+        app.run(&Context::default(), Command::PreviousTab);
+        assert_eq!(app.active, 1, "wraps around");
+    }
+
+    #[test]
+    fn switching_tabs_saves_the_one_left_behind() {
+        let dir = TempDir::new("tab-switch-save");
+        let (a, b) = (write_drawing(&dir, "a.excalidraw"), write_drawing(&dir, "b.excalidraw"));
+        let mut app = app_with(vec![a.clone(), b]);
+        pump(&mut app, |a| a.tabs.len() == 2);
+        nudge(&mut app, 4.0);
+        app.run(&Context::default(), Command::NextTab);
+        assert_eq!(app.active, 0);
+        assert_eq!(file_x(&dir.0.join("b.excalidraw")), 4.0, "written at once, not after the debounce");
+        assert_eq!(file_x(&a), 0.0);
+    }
+
+    #[test]
+    fn closing_tabs_saves_them_and_shows_a_neighbour_then_the_start_screen() {
+        let dir = TempDir::new("tab-close");
+        let paths: Vec<PathBuf> =
+            ["a", "b", "c"].iter().map(|n| write_drawing(&dir, &format!("{n}.excalidraw"))).collect();
+        let mut app = app_with(paths.clone());
+        pump(&mut app, |a| a.tabs.len() == 3);
+        app.activate(1);
+        nudge(&mut app, 6.0);
+        app.run(&Context::default(), Command::CloseTab);
+        assert_eq!(file_x(&paths[1]), 6.0, "closing wrote the edit");
+        assert_eq!(tab_names(&app), ["a.excalidraw", "c.excalidraw"]);
+        assert_eq!(app.doc().unwrap().path, paths[2], "the tab to the right takes its place");
+        app.close_tab(1);
+        assert_eq!(app.doc().unwrap().path, paths[0], "the last tab's left neighbour");
+        app.close_tab(0);
+        assert!(app.doc().is_none(), "the start screen");
+        assert_eq!(app.shown, None);
+    }
+
+    #[test]
+    fn moving_a_tab_keeps_the_active_drawing() {
+        let dir = TempDir::new("tab-move");
+        let paths: Vec<PathBuf> =
+            ["a", "b", "c"].iter().map(|n| write_drawing(&dir, &format!("{n}.excalidraw"))).collect();
+        let mut app = app_with(paths.clone());
+        pump(&mut app, |a| a.tabs.len() == 3);
+        app.activate(1);
+        app.move_tab(0, 2);
+        assert_eq!(tab_names(&app), ["b.excalidraw", "c.excalidraw", "a.excalidraw"]);
+        assert_eq!(app.doc().unwrap().path, paths[1]);
+    }
+
+    #[test]
+    fn a_background_tab_reloads_when_its_file_changes() {
+        let dir = TempDir::new("tab-reload");
+        let (a, b) = (write_drawing(&dir, "a.excalidraw"), write_drawing(&dir, "b.excalidraw"));
+        let mut app = app_with(vec![a.clone(), b]);
+        pump(&mut app, |a| a.tabs.len() == 2);
+        std::fs::write(&a, DRAWING.replace("\"x\":0", "\"x\":77")).unwrap();
+        pump(&mut app, |app| app.tabs[0].document.elements()[0].x == 77.0);
+        assert_eq!(app.tabs[0].document.elements()[0].x, 77.0);
+        assert_eq!(app.active, 1, "the reload doesn't switch tabs");
+    }
+
+    #[test]
+    fn a_new_drawing_is_an_empty_file_opened_in_a_tab() {
+        let dir = TempDir::new("new-drawing");
+        let existing = write_drawing(&dir, "a.excalidraw");
+        let mut app = app_with(vec![existing]);
+        pump(&mut app, |a| a.tabs.len() == 1);
+
+        // The dialog gave a name without the extension.
+        app.events_tx.send(Event::Create(dir.0.join("Sketch"))).unwrap();
+        pump(&mut app, |a| a.tabs.len() == 2);
+        let path = std::fs::canonicalize(dir.0.join("Sketch.excalidraw")).unwrap();
+        let doc = app.doc().unwrap();
+        assert_eq!(doc.path, path);
+        assert!(doc.document.elements().is_empty());
+        assert_eq!(app.recents.entries()[0].path, path, "remembered like any opened file");
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(json["type"], "excalidraw");
+
+        assert_eq!(new_drawing_path(PathBuf::from("/x/n.excalidraw")), Path::new("/x/n.excalidraw"));
+        assert_eq!(new_drawing_path(PathBuf::from("/x/n.excalidraw.md")), Path::new("/x/n.excalidraw.md"));
+        assert_eq!(new_drawing_path(PathBuf::from("/x/n.json")), Path::new("/x/n.json.excalidraw"));
+    }
+
+    #[test]
+    fn replacing_an_open_drawing_with_a_new_one_starts_it_empty() {
+        let dir = TempDir::new("new-over-open");
+        let path = write_drawing(&dir, "a.excalidraw");
+        let mut app = app_with(vec![path.clone()]);
+        pump(&mut app, |a| a.tabs.len() == 1);
+        app.events_tx.send(Event::Create(path.clone())).unwrap();
+        pump(&mut app, |a| a.doc().is_some_and(|d| d.document.elements().is_empty()));
+        assert_eq!(app.tabs.len(), 1);
+        assert!(app.doc().unwrap().document.elements().is_empty());
     }
 }

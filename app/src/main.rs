@@ -16,8 +16,11 @@ mod picker;
 mod recents;
 mod render;
 mod style_bar;
+mod tab_bar;
 mod text_editor;
 mod theme;
+#[cfg(target_os = "macos")]
+mod titlebar;
 mod tool;
 mod toolbar;
 mod view;
@@ -55,6 +58,7 @@ fn main() -> eframe::Result {
             {
                 finder::set_context(&cc.egui_ctx);
                 menu::install(&cc.egui_ctx);
+                titlebar::install();
             }
             Ok(Box::new(App::new(&cc.egui_ctx, config, Recents::load(), files)))
         }),
