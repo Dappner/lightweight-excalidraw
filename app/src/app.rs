@@ -18,6 +18,7 @@ use crate::autopilot::Autopilot;
 use crate::canvas::Canvas;
 use crate::config::{Config, WindowFrame};
 use crate::editor::Editor;
+use crate::gallery::{self, Gallery};
 use crate::picker::{self, Picker};
 use crate::recents::Recents;
 use crate::style_bar::StyleBar;
@@ -120,7 +121,7 @@ pub fn is_supported(path: &Path) -> bool {
 }
 
 /// A file's name without `.excalidraw` or `.excalidraw.md`, for naming exports and tabs.
-fn display_stem(path: &Path) -> String {
+pub(crate) fn display_stem(path: &Path) -> String {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let lower = name.to_lowercase();
     for suffix in [".excalidraw.md", ".excalidraw"] {
@@ -245,8 +246,10 @@ pub struct App {
     next_tab: u64,
     /// The ⌘K palette, while open.
     quick_open: Option<Picker>,
-    /// The start screen's list.
-    start: Picker,
+    /// The start screen.
+    gallery: Gallery,
+    /// The start screen showed last frame (it re-reads the files when it comes back).
+    gallery_shown: bool,
     notice: Option<Notice>,
     events: Receiver<Event>,
     events_tx: Sender<Event>,
@@ -265,7 +268,7 @@ pub struct App {
 impl App {
     pub fn new(ctx: &Context, config: Config, recents: Recents, files: Vec<PathBuf>) -> Self {
         let (events_tx, events) = channel();
-        let start = Picker::new(&recents);
+        let gallery = Gallery::new(ctx, &recents, crate::config::support_file("thumbnails"));
         let mut app = Self {
             ctx: ctx.clone(),
             config,
@@ -277,7 +280,8 @@ impl App {
             tab_scroll: 0.0,
             next_tab: 0,
             quick_open: None,
-            start,
+            gallery,
+            gallery_shown: false,
             notice: None,
             events,
             events_tx,
@@ -317,7 +321,7 @@ impl App {
         if explicit && let Some(i) = self.tab_of(&canonical(path)) {
             self.activate(i);
             self.recents.visit(&self.tabs[i].path, now_secs());
-            self.start.refresh(&self.recents);
+            self.gallery.refresh(&self.recents);
             self.quick_open = None;
             return;
         }
@@ -438,7 +442,7 @@ impl App {
         }
         if explicit {
             self.recents.visit(&path, now_secs());
-            self.start.refresh(&self.recents);
+            self.gallery.refresh(&self.recents);
         }
         self.quick_open = None;
     }
@@ -509,6 +513,45 @@ impl App {
             Ok(()) => self.open(&path, true),
             Err(e) => self.notify(format!("Couldn't create {}: {e}", file_name(&path)), true),
         }
+    }
+
+    /// Copies the drawing next to itself as "name copy" and lists the copy first.
+    fn duplicate(&mut self, path: &Path) {
+        let copy = duplicate_path(path);
+        match std::fs::copy(path, &copy) {
+            Ok(_) => {
+                self.recents.visit(&canonical(&copy), now_secs());
+                self.gallery.refresh(&self.recents);
+                self.notify(format!("Duplicated as {}", file_name(&copy)), false);
+            }
+            Err(e) => self.notify(format!("Couldn't duplicate {}: {e}", file_name(path)), true),
+        }
+    }
+
+    /// Renames the file to `name`, keeping its drawing extension; an open tab follows it.
+    fn rename(&mut self, from: &Path, name: &str) {
+        let Some(to) = renamed_path(from, name) else {
+            return self.notify(format!("\"{name}\" isn't a valid file name"), true);
+        };
+        if to == from {
+            return;
+        }
+        // On a case-insensitive disk a change of case alone finds the file itself.
+        if to.exists() && canonical(&to) != canonical(from) {
+            return self.notify(format!("{} already exists", file_name(&to)), true);
+        }
+        if let Err(e) = std::fs::rename(from, &to) {
+            return self.notify(format!("Couldn't rename {}: {e}", file_name(from)), true);
+        }
+        let to = canonical(&to);
+        self.recents.rename(from, &to);
+        if let Some(i) = self.tab_of(from) {
+            let watcher = self.watch(&to);
+            let doc = &mut self.tabs[i];
+            doc.path = to;
+            doc._watcher = watcher;
+        }
+        self.gallery.refresh(&self.recents);
     }
 
     /// Watches `path`'s folder, since editors often save by replacing the file.
@@ -918,6 +961,40 @@ impl App {
     }
 }
 
+/// The drawing extension of `path`: `.excalidraw.md` or `.excalidraw`.
+fn drawing_extension(path: &Path) -> &'static str {
+    if file_name(path).to_lowercase().ends_with(".excalidraw.md") { ".excalidraw.md" } else { ".excalidraw" }
+}
+
+/// `drawing.excalidraw` -> `drawing copy.excalidraw`, numbered if that exists.
+fn duplicate_path(path: &Path) -> PathBuf {
+    let (stem, ext) = (display_stem(path), drawing_extension(path));
+    (1..)
+        .map(|n| {
+            let suffix = if n == 1 { " copy".to_string() } else { format!(" copy {n}") };
+            path.with_file_name(format!("{stem}{suffix}{ext}"))
+        })
+        .find(|p| !p.exists())
+        .expect("a free name")
+}
+
+/// Where renaming `from` to `name` puts it: same folder and drawing extension (typed or not).
+/// `None` if `name` can't be a file name.
+fn renamed_path(from: &Path, name: &str) -> Option<PathBuf> {
+    let ext = drawing_extension(from);
+    let name = name.trim();
+    let cut = name.len().checked_sub(ext.len()).filter(|&i| name.is_char_boundary(i));
+    let stem = match cut {
+        Some(i) if name[i..].eq_ignore_ascii_case(ext) => &name[..i],
+        _ => name,
+    };
+    let stem = stem.trim();
+    if stem.is_empty() || stem == "." || stem == ".." || stem.contains(['/', '\\', '\0']) {
+        return None;
+    }
+    Some(from.with_file_name(format!("{stem}{ext}")))
+}
+
 /// Shows `path` in Finder (selected), or opens its folder elsewhere.
 fn reveal(path: &Path) {
     let result = if cfg!(target_os = "macos") {
@@ -999,6 +1076,11 @@ impl eframe::App for App {
         self.show_tab_bar(ctx, &palette);
         let now = now_secs();
         let mut action = None;
+        let mut start_action = None;
+        if self.tabs.is_empty() && !self.gallery_shown {
+            self.gallery.refresh(&self.recents);
+        }
+        self.gallery_shown = self.tabs.is_empty();
         let frame = Frame::new().fill(palette.content);
         let canvas_top = CentralPanel::default()
             .frame(frame)
@@ -1006,7 +1088,7 @@ impl eframe::App for App {
                 let top = ui.max_rect().top();
                 match self.tabs.get_mut(self.active) {
                     Some(doc) => self.canvas.show(ui, &mut doc.document, &mut doc.editor, doc.generation),
-                    None => action = self.start.start_screen(ui, &palette, now, SHORTCUT_HINTS),
+                    None => start_action = self.gallery.show(ui, &palette, now, SHORTCUT_HINTS),
                 }
                 top
             })
@@ -1017,15 +1099,27 @@ impl eframe::App for App {
         }
         match action {
             Some(picker::Action::Open(path)) => self.open(&path, true),
-            Some(picker::Action::New) => self.run(ctx, Command::NewDrawing),
             Some(picker::Action::Remove(path)) => {
                 self.recents.remove(&path);
-                self.start.refresh(&self.recents);
+                self.gallery.refresh(&self.recents);
                 if let Some(quick_open) = &mut self.quick_open {
                     quick_open.refresh(&self.recents);
                 }
             }
             Some(picker::Action::Dismiss) => self.quick_open = None,
+            None => {}
+        }
+        match start_action {
+            Some(gallery::Action::Open(path)) => self.open(&path, true),
+            Some(gallery::Action::New) => self.run(ctx, Command::NewDrawing),
+            Some(gallery::Action::OpenDialog) => self.run(ctx, Command::Open),
+            Some(gallery::Action::Remove(path)) => {
+                self.recents.remove(&path);
+                self.gallery.refresh(&self.recents);
+            }
+            Some(gallery::Action::Reveal(path)) => reveal(&path),
+            Some(gallery::Action::Duplicate(path)) => self.duplicate(&path),
+            Some(gallery::Action::Rename { from, name }) => self.rename(&from, &name),
             None => {}
         }
 
@@ -1612,5 +1706,50 @@ mod tests {
         pump(&mut app, |a| a.doc().is_some_and(|d| d.document.elements().is_empty()));
         assert_eq!(app.tabs.len(), 1);
         assert!(app.doc().unwrap().document.elements().is_empty());
+    }
+
+    #[test]
+    fn renaming_keeps_the_extension_and_an_open_tab_follows() {
+        let dir = TempDir::new("rename");
+        let path = write_drawing(&dir, "old.excalidraw");
+        let mut app = app_with(vec![path.clone()]);
+        pump(&mut app, |a| a.tabs.len() == 1);
+        app.rename(&path, "New name.excalidraw");
+        let renamed = std::fs::canonicalize(dir.0.join("New name.excalidraw")).unwrap();
+        assert!(!path.exists());
+        assert_eq!(app.doc().unwrap().path, renamed, "the tab follows");
+        assert_eq!(app.recents.entries()[0].path, renamed, "and so does the recent entry");
+        // The tab still saves to the new file.
+        nudge(&mut app, 2.0);
+        app.save_now(app.active);
+        assert_eq!(file_x(&renamed), 2.0);
+
+        // Taken names and bad names are refused.
+        write_drawing(&dir, "taken.excalidraw");
+        app.rename(&renamed, "taken");
+        assert!(app.notice.as_ref().unwrap().text.contains("already exists"));
+        assert!(renamed.exists());
+        assert_eq!(renamed_path(Path::new("/x/a.excalidraw.md"), "b"), Some(PathBuf::from("/x/b.excalidraw.md")));
+        assert_eq!(
+            renamed_path(Path::new("/x/a.excalidraw"), " b.EXCALIDRAW "),
+            Some(PathBuf::from("/x/b.excalidraw"))
+        );
+        assert_eq!(renamed_path(Path::new("/x/a.excalidraw"), "../b"), None);
+        assert_eq!(renamed_path(Path::new("/x/a.excalidraw"), "  "), None);
+    }
+
+    #[test]
+    fn duplicating_copies_next_to_it_and_lists_the_copy_first() {
+        let dir = TempDir::new("duplicate");
+        let path = write_drawing(&dir, "plan.excalidraw");
+        let mut app = app_with(vec![]);
+        app.duplicate(&path);
+        app.duplicate(&path);
+        let copy = std::fs::canonicalize(dir.0.join("plan copy.excalidraw")).unwrap();
+        let second = std::fs::canonicalize(dir.0.join("plan copy 2.excalidraw")).unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), DRAWING);
+        let listed: Vec<&Path> = app.recents.entries().iter().map(|e| e.path.as_path()).collect();
+        assert_eq!(listed, [second.as_path(), copy.as_path()]);
+        assert_eq!(duplicate_path(Path::new("/n/a.excalidraw.md")), Path::new("/n/a copy.excalidraw.md"));
     }
 }

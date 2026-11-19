@@ -6,6 +6,7 @@ mod cursors;
 mod editor;
 #[cfg(target_os = "macos")]
 mod finder;
+mod gallery;
 mod icons;
 #[cfg(target_os = "macos")]
 mod memory;
@@ -19,6 +20,7 @@ mod style_bar;
 mod tab_bar;
 mod text_editor;
 mod theme;
+mod thumbs;
 #[cfg(target_os = "macos")]
 mod titlebar;
 mod tool;

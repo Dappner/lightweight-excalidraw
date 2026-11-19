@@ -6,6 +6,8 @@ pub struct Palette {
     /// The tab strip behind the tabs.
     pub chrome: Color32,
     pub content: Color32,
+    /// Gallery cards on the start screen.
+    pub card: Color32,
     pub hover: Color32,
     pub separator: Color32,
     pub text: Color32,
@@ -19,6 +21,7 @@ pub fn palette(dark: bool) -> Palette {
         Palette {
             chrome: Color32::from_gray(22),
             content: Color32::from_gray(30),
+            card: Color32::from_gray(38),
             hover: Color32::from_gray(40),
             separator: Color32::from_gray(58),
             text: Color32::from_gray(225),
@@ -30,6 +33,7 @@ pub fn palette(dark: bool) -> Palette {
         Palette {
             chrome: Color32::from_gray(218),
             content: Color32::from_gray(246),
+            card: Color32::WHITE,
             hover: Color32::from_gray(232),
             separator: Color32::from_gray(210),
             text: Color32::from_gray(30),

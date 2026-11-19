@@ -1,4 +1,4 @@
-//! The list of recent files, shown as the start screen and as the ⌘K palette.
+//! The ⌘K palette of recent files (the start screen shows them as a gallery).
 //!
 //! Type to filter: every space-separated word of the query must match the file. Matches are
 //! grouped by how well their worst word matches (name prefix, then name, then path, then
@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align, Align2, Color32, Context, CornerRadius, FontId, Frame, Galley, Id, Key, Layout, Margin, Modal, Modifiers,
-    Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, pos2, text::LayoutJob, vec2,
+    Align2, Color32, Context, CornerRadius, FontId, Frame, Galley, Id, Key, Margin, Modal, Modifiers, Rect, RichText,
+    ScrollArea, Sense, Stroke, TextEdit, Ui, pos2, text::LayoutJob, vec2,
 };
 
 use crate::recents::Recents;
@@ -34,8 +34,6 @@ pub struct Item {
 
 pub enum Action {
     Open(PathBuf),
-    /// Start a new drawing.
-    New,
     /// Forget a file.
     Remove(PathBuf),
     Dismiss,
@@ -88,36 +86,6 @@ impl Picker {
             return Some(Action::Dismiss);
         }
         modal.inner
-    }
-
-    /// The start screen, filling `ui`.
-    /// `hints`: how the Open and New shortcuts are written on this platform.
-    pub fn start_screen(&mut self, ui: &mut Ui, palette: &Palette, now: u64, hints: (&str, &str)) -> Option<Action> {
-        let width = (ui.available_width() - 48.0).clamp(280.0, 620.0);
-        let mut action = None;
-        ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() * 0.10).min(80.0));
-            ui.label(RichText::new("Lightweight Excalidraw").size(26.0).color(palette.text));
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(format!(
-                    "Open a drawing with {}, start a new one with {}, or drop a .excalidraw file here",
-                    hints.0, hints.1
-                ))
-                .size(13.0)
-                .color(palette.text_weak),
-            );
-            ui.add_space(12.0);
-            if ui.button(RichText::new("New Drawing…").size(13.5)).clicked() {
-                action = Some(Action::New);
-            }
-            ui.add_space(12.0);
-            ui.allocate_ui_with_layout(vec2(width, ui.available_height()), Layout::top_down(Align::Min), |ui| {
-                // The list runs after the button; don't let it drop the button's click.
-                action = self.list(ui, width, None, palette, now).or(action.take());
-            });
-        });
-        action
     }
 
     /// The filter box and the matching rows. `max_rows` of `None` scrolls through all of them.
@@ -238,7 +206,7 @@ impl Picker {
         let text_width = rect.width() - 20.0 - AGE_WIDTH - REMOVE_SIZE;
         let name =
             item.path.file_name().map_or_else(|| item.path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let folder = item.path.parent().map(|p| self.tidy(p)).unwrap_or_default();
+        let folder = item.path.parent().map(|p| tidy(self.home.as_deref(), p)).unwrap_or_default();
         let left = rect.left() + 10.0;
         painter.galley(pos2(left, rect.top() + 5.0), line(ui, name, 13.5, text, text_width), text);
         painter.galley(pos2(left, rect.top() + 22.0), line(ui, folder, 11.0, weak, text_width), weak);
@@ -260,18 +228,19 @@ impl Picker {
             painter.line_segment([c + vec2(-r, r), c + vec2(r, -r)], ink);
         }
     }
+}
 
-    fn tidy(&self, folder: &Path) -> String {
-        match self.home.as_deref().and_then(|home| folder.strip_prefix(home).ok()) {
-            Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-            Some(rest) => format!("~/{}", rest.display()),
-            None => folder.display().to_string(),
-        }
+/// `folder` with `~` in place of the home folder.
+pub(crate) fn tidy(home: Option<&Path>, folder: &Path) -> String {
+    match home.and_then(|home| folder.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => folder.display().to_string(),
     }
 }
 
 /// One line of text, cut off with `…` past `width`.
-fn line(ui: &Ui, text: String, size: f32, color: Color32, width: f32) -> Arc<Galley> {
+pub(crate) fn line(ui: &Ui, text: String, size: f32, color: Color32, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::simple_singleline(text, FontId::proportional(size), color);
     job.wrap.max_width = width;
     job.wrap.max_rows = 1;
@@ -280,7 +249,7 @@ fn line(ui: &Ui, text: String, size: f32, color: Color32, width: f32) -> Arc<Gal
 }
 
 /// Indexes of the items matching `query`, best first.
-fn ranked_matches<'a>(items: &'a [Item], query: &str) -> impl Iterator<Item = usize> + 'a {
+pub(crate) fn ranked_matches<'a>(items: &'a [Item], query: &str) -> impl Iterator<Item = usize> + 'a {
     let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
     let mut hits: Vec<(u8, usize)> =
         items.iter().enumerate().filter_map(|(i, item)| Some((match_tier(&item.path, &words)?, i))).collect();
@@ -368,7 +337,7 @@ mod tests {
         assert!(find(&files, "zzz").is_empty());
     }
 
-    /// Runs the start screen for one frame of synthetic input, returning what it asked for.
+    /// Runs the palette for one frame of synthetic input, returning what it asked for.
     fn frame(ctx: &Context, picker: &mut Picker, events: Vec<eframe::egui::Event>) -> Option<Action> {
         let raw = eframe::egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
@@ -377,9 +346,7 @@ mod tests {
         };
         let mut action = None;
         let _ = ctx.run(raw, |ctx| {
-            eframe::egui::CentralPanel::default().show(ctx, |ui| {
-                action = picker.start_screen(ui, &crate::theme::palette(true), 1_000, ("Ctrl+O", "Ctrl+N"));
-            });
+            action = picker.palette(ctx, &crate::theme::palette(true), 1_000);
         });
         action
     }

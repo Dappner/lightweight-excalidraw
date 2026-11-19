@@ -53,6 +53,14 @@ impl Recents {
         self.save();
     }
 
+    /// The file at `from` is now at `to`: keeps its place and time.
+    pub fn rename(&mut self, from: &Path, to: &Path) {
+        self.entries.retain(|e| e.path != to);
+        let Some(entry) = self.entries.iter_mut().find(|e| e.path == from) else { return };
+        entry.path = to.to_path_buf();
+        self.save();
+    }
+
     /// Forgets `path`.
     pub fn remove(&mut self, path: &Path) {
         let before = self.entries.len();
