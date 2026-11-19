@@ -1050,6 +1050,23 @@ fn set_fonts(ctx: &Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Clickable controls get the pointing hand, as on excalidraw.com (egui keeps the arrow, and its
+/// `interact_cursor` setting isn't applied in 0.33). Widgets that chose a cursor themselves keep it,
+/// and so do ones you also drag (the canvas, tabs, text fields), whose cursor means something else.
+fn point_at_buttons(ctx: &Context) {
+    if ctx.output(|o| o.cursor_icon) != egui::CursorIcon::Default {
+        return;
+    }
+    let hovered: Vec<Id> = ctx.interaction_snapshot(|i| i.hovered.iter().copied().collect());
+    let clickable = hovered
+        .into_iter()
+        .filter_map(|id| ctx.read_response(id))
+        .any(|r| r.sense.senses_click() && !r.sense.senses_drag() && r.enabled());
+    if clickable {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
 /// Shows `path` in Finder (selected), or opens its folder elsewhere.
 fn reveal(path: &Path) {
     let result = if cfg!(target_os = "macos") {
@@ -1234,6 +1251,7 @@ impl eframe::App for App {
         self.autosave(ctx);
         self.show_notice(ctx, &palette);
         self.show_drop_hint(ctx, &palette);
+        point_at_buttons(ctx);
         self.update_title(ctx);
         self.track_window(ctx);
         if let Some(autopilot) = &mut self.autopilot {
@@ -1853,5 +1871,37 @@ mod tests {
         assert!(!left.editor.is_dragging());
         assert_eq!(left.document.elements()[0].x, 0.0, "the half-done move is undone");
         assert_eq!(file_x(&b), 0.0);
+    }
+
+    #[test]
+    fn buttons_get_the_pointing_hand_but_draggable_areas_dont() {
+        let ctx = Context::default();
+        let cursor_at = |at: egui::Pos2| {
+            let mut cursor = egui::CursorIcon::Default;
+            // Two passes: hover uses the widget rects of the pass before.
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))),
+                    events: vec![egui::Event::PointerMoved(at)],
+                    ..Default::default()
+                };
+                let out = ctx.run(raw, |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        ui.put(
+                            egui::Rect::from_min_size(egui::pos2(10.0, 10.0), vec2(80.0, 30.0)),
+                            egui::Button::new("Go"),
+                        );
+                        let area = egui::Rect::from_min_size(egui::pos2(10.0, 100.0), vec2(200.0, 100.0));
+                        ui.interact(area, Id::new("canvas"), egui::Sense::click_and_drag());
+                    });
+                    point_at_buttons(ctx);
+                });
+                cursor = out.platform_output.cursor_icon;
+            }
+            cursor
+        };
+        assert_eq!(cursor_at(egui::pos2(40.0, 25.0)), egui::CursorIcon::PointingHand);
+        assert_eq!(cursor_at(egui::pos2(100.0, 150.0)), egui::CursorIcon::Default);
+        assert_eq!(cursor_at(egui::pos2(300.0, 25.0)), egui::CursorIcon::Default);
     }
 }

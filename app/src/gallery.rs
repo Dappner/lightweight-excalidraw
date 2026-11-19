@@ -154,6 +154,8 @@ impl Gallery {
         }
         let focused = ui.memory(|m| m.has_focus(self.search_id));
         let (rect, background) = ui.allocate_exact_size(vec2(width, SEARCH), Sense::click());
+        // Clicking anywhere in the field types into it.
+        let background = background.on_hover_cursor(CursorIcon::Text);
         if background.clicked() {
             ui.memory_mut(|m| m.request_focus(self.search_id));
         }
