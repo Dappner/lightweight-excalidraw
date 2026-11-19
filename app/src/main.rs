@@ -15,6 +15,7 @@ mod overlay;
 mod picker;
 mod recents;
 mod render;
+mod style_bar;
 mod text_editor;
 mod theme;
 mod tool;

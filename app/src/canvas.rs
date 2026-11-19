@@ -311,14 +311,26 @@ impl Canvas {
         });
         for (key, m) in presses {
             let plain = !m.command && !m.alt && !m.ctrl;
-            if m.command && !m.alt {
+            if m.command {
                 match key {
-                    Key::D => editor.command(doc, Command::Duplicate),
-                    Key::A => editor.command(doc, Command::SelectAll),
-                    Key::Z if m.shift => editor.command(doc, Command::Redo),
-                    Key::Z => editor.command(doc, Command::Undo),
-                    Key::Y => editor.command(doc, Command::Redo),
-                    Key::Enter => editor.command(doc, Command::Enter),
+                    Key::OpenBracket if m.alt || m.shift => {
+                        doc.change_z_order(excalidraw_edit::ZOrder::SendToBack);
+                    }
+                    Key::OpenBracket => {
+                        doc.change_z_order(excalidraw_edit::ZOrder::SendBackward);
+                    }
+                    Key::CloseBracket if m.alt || m.shift => {
+                        doc.change_z_order(excalidraw_edit::ZOrder::BringToFront);
+                    }
+                    Key::CloseBracket => {
+                        doc.change_z_order(excalidraw_edit::ZOrder::BringForward);
+                    }
+                    Key::D if !m.alt => editor.command(doc, Command::Duplicate),
+                    Key::A if !m.alt => editor.command(doc, Command::SelectAll),
+                    Key::Z if m.shift && !m.alt => editor.command(doc, Command::Redo),
+                    Key::Z if !m.alt => editor.command(doc, Command::Undo),
+                    Key::Y if !m.alt => editor.command(doc, Command::Redo),
+                    Key::Enter if !m.alt => editor.command(doc, Command::Enter),
                     _ => {}
                 }
                 continue;

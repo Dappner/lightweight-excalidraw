@@ -98,12 +98,64 @@ const UNLOCKED: Icon = Icon {
     ],
 };
 
+const MENU: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M4 6h16", "M4 12h16", "M4 18h16"] };
+const PALETTE: Icon = Icon {
+    view: 24.0,
+    stroke: 1.5,
+    paths: &[
+        "M12 3a9 9 0 1 0 9 9c0 1.5 -1 2.5 -2.5 2.5h-2.2a1.3 1.3 0 0 0 -1.3 1.3c0 1.2 1 2.2 2.2 2.2h0.3",
+        "M7.5 10.5a1 1 0 1 0 0.01 0",
+        "M12 7.5a1 1 0 1 0 0.01 0",
+        "M16.5 10.5a1 1 0 1 0 0.01 0",
+    ],
+};
+const DUPLICATE: Icon = Icon {
+    view: 24.0,
+    stroke: 1.5,
+    paths: &[
+        "M8 8h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2z",
+        "M16 8v-2a2 2 0 0 0 -2 -2h-8a2 2 0 0 0 -2 2v8a2 2 0 0 0 2 2h2",
+    ],
+};
+const TRASH: Icon = Icon {
+    view: 24.0,
+    stroke: 1.5,
+    paths: &[
+        "M4 7h16",
+        "M10 11v6",
+        "M14 11v6",
+        "M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12",
+        "M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3",
+    ],
+};
+const UNDO: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M9 14l-4 -4l4 -4", "M5 10h11a4 4 0 1 1 0 8h-1"] };
+const REDO: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M15 14l4 -4l-4 -4", "M19 10h-11a4 4 0 0 0 0 8h1"] };
+const ZOOM_OUT: Icon = Icon { view: 24.0, stroke: 1.75, paths: &["M5 12h14"] };
+const ZOOM_IN: Icon = Icon { view: 24.0, stroke: 1.75, paths: &["M12 5v14", "M5 12h14"] };
+/// Tabler `arrow-bar-to-up`, the bring-to-front icon. The others are the same arrow turned around.
+const LAYER_FRONT: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M12 21v-10", "M16 15l-4 -4l-4 4", "M4 6h16"] };
+const LAYER_FORWARD: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M12 5v14", "M16 9l-4 -4l-4 4"] };
+const LAYER_BACKWARD: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M12 19v-14", "M16 15l-4 4l-4 -4"] };
+const LAYER_BACK: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M12 3v10", "M16 9l-4 4l-4 -4", "M4 18h16"] };
+
 /// What an icon shows.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Glyph {
     Tool(Tool),
     Locked,
     Unlocked,
+    Menu,
+    Palette,
+    Duplicate,
+    Trash,
+    Undo,
+    Redo,
+    ZoomOut,
+    ZoomIn,
+    LayerFront,
+    LayerForward,
+    LayerBackward,
+    LayerBack,
 }
 
 impl Glyph {
@@ -121,6 +173,18 @@ impl Glyph {
             Glyph::Tool(Tool::Eraser) => &ERASER,
             Glyph::Locked => &LOCKED,
             Glyph::Unlocked => &UNLOCKED,
+            Glyph::Menu => &MENU,
+            Glyph::Palette => &PALETTE,
+            Glyph::Duplicate => &DUPLICATE,
+            Glyph::Trash => &TRASH,
+            Glyph::Undo => &UNDO,
+            Glyph::Redo => &REDO,
+            Glyph::ZoomOut => &ZOOM_OUT,
+            Glyph::ZoomIn => &ZOOM_IN,
+            Glyph::LayerFront => &LAYER_FRONT,
+            Glyph::LayerForward => &LAYER_FORWARD,
+            Glyph::LayerBackward => &LAYER_BACKWARD,
+            Glyph::LayerBack => &LAYER_BACK,
         }
     }
 }
@@ -439,7 +503,22 @@ mod tests {
     #[test]
     fn every_icon_parses() {
         let mut glyphs: Vec<Glyph> = crate::tool::TOOLS.iter().map(|t| Glyph::Tool(*t)).collect();
-        glyphs.extend([Glyph::Locked, Glyph::Unlocked]);
+        glyphs.extend([
+            Glyph::Locked,
+            Glyph::Unlocked,
+            Glyph::Menu,
+            Glyph::Palette,
+            Glyph::Duplicate,
+            Glyph::Trash,
+            Glyph::Undo,
+            Glyph::Redo,
+            Glyph::ZoomOut,
+            Glyph::ZoomIn,
+            Glyph::LayerFront,
+            Glyph::LayerForward,
+            Glyph::LayerBackward,
+            Glyph::LayerBack,
+        ]);
         for glyph in glyphs {
             for d in glyph.icon().paths {
                 assert!(parse_path(d).is_some(), "{glyph:?}: {d}");
