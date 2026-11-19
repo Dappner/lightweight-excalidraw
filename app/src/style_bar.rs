@@ -395,12 +395,12 @@ impl StyleBar {
         // below the pivot on the first frame, so the scroll area came out short and stayed short.
         // The panel sits just above the bottom bar, as tall as its content (last frame), and scrolls
         // only when the window can't fit it.
-        let pad = 2.0 * f32::from(PAD_I8);
+        // The frame's inner margin and its outline, top and bottom.
+        let pad = 2.0 * (f32::from(PAD_I8) + ISLAND_RING.width);
         let floor = bar.top() - 8.0;
         let room = (floor - ceiling - pad).max(120.0);
         let wanted = self.panel_content_h.unwrap_or(room).min(room);
         let top = floor - pad - wanted;
-        let max_h = room;
         let mut content_h = wanted;
         let mut picked_stroke = None;
         let mut picked_bg = None;
@@ -414,11 +414,16 @@ impl StyleBar {
             .order(Order::Foreground)
             .fixed_pos(Pos2::new(bar.left(), top))
             .show(ctx, |ui| {
+                // An Area lays its content out within its own size from the frame before (400
+                // points tall at first): without this, the scroll area could never grow past it.
+                ui.set_max_height(wanted + pad);
                 chrome(ui, colors, |ui| {
                     ui.set_max_width(PANEL_WIDTH);
                     ui.set_min_width(232.0);
+                    ui.set_max_height(wanted);
                     content_h = ScrollArea::vertical()
-                        .max_height(max_h)
+                        .max_height(wanted)
+                        .min_scrolled_height(wanted)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing = vec2(GAP, 6.0);
                             color_section(
@@ -1306,4 +1311,56 @@ fn parse_color32(color: &str) -> Option<Color32> {
     let hex = parse_hex(color)?;
     let bytes = u32::from_str_radix(&hex[1..], 16).ok()?;
     Some(Color32::from_rgb((bytes >> 16) as u8, (bytes >> 8) as u8, bytes as u8))
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+
+    /// Runs the style bar for a few frames in a window `height` tall, with a selected rectangle (so
+    /// the panel has every section, Layers included), and returns the panel's rect, its content
+    /// height and the bottom bar's top.
+    fn panel_in(height: f32) -> (Rect, f32, f32) {
+        let ctx = Context::default();
+        let mut bar = StyleBar::default();
+        let mut doc = Document::load_str(
+            r##"{"elements":[{"id":"a","type":"rectangle","x":0,"y":0,"width":100,"height":50,"angle":0,
+            "strokeColor":"#1e1e1e","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":2,
+            "strokeStyle":"solid","roughness":1,"opacity":100,"roundness":{"type":3},"seed":1}]}"##,
+        )
+        .unwrap();
+        doc.select_all();
+        let mut style = ItemStyle::default();
+        let colors = Colors::new(false);
+        let mut bottom_bar = f32::NAN;
+        for _ in 0..4 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, height))),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                bar.canvas_top = 30.0;
+                bar.show(ctx, &colors, &mut doc, Tool::Selection, None, 1.0, &mut style);
+                bottom_bar = ctx.memory(|m| m.area_rect(Id::new("bottom-bar"))).map_or(f32::NAN, |r| r.top());
+            });
+        }
+        (bar.panel_rect.expect("the panel shows"), bar.panel_content_h.unwrap(), bottom_bar)
+    }
+
+    #[test]
+    fn the_panel_fits_its_content_just_above_the_bottom_bar_when_there_is_room() {
+        let (panel, content, bottom_bar) = panel_in(1000.0);
+        assert!(content > 400.0, "the content is taller than egui's default area ({content})");
+        let pad = 2.0 * (f32::from(PAD_I8) + ISLAND_RING.width);
+        assert!((panel.height() - (content + pad)).abs() < 1.5, "no scrolling: {panel:?} for {content}");
+        assert!((bottom_bar - 8.0 - panel.bottom()).abs() < 1.5, "attached: {panel:?}, bar at {bottom_bar}");
+    }
+
+    #[test]
+    fn a_short_window_makes_the_panel_scroll_from_the_top_down_to_the_bar() {
+        let (panel, content, bottom_bar) = panel_in(400.0);
+        assert!(panel.height() < content, "scrolls: {panel:?} for {content}");
+        assert!((panel.top() - 42.0).abs() < 1.5, "from the top of the canvas: {panel:?}");
+        assert!((bottom_bar - 8.0 - panel.bottom()).abs() < 1.5, "to the bar: {panel:?}, bar at {bottom_bar}");
+    }
 }
