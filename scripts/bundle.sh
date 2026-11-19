@@ -96,7 +96,7 @@ if [ "${1:-}" = "--install" ]; then
     mkdir -p "$HOME/Applications"
     ditto "$APP" "$HOME/Applications/$NAME.app"
     # Keep only the installed copy registered, so "Open With" lists the app once.
-    "$LSREGISTER" -u "$APP"
+    "$LSREGISTER" -u "$APP" 2>/dev/null || true  # fails (-10814) when it was never registered
     APP="$HOME/Applications/$NAME.app"
 fi
 
