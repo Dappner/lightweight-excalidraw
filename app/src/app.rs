@@ -61,8 +61,9 @@ pub enum Command {
     Export,
     ZoomIn,
     ZoomOut,
-    ActualSize,
     Fit,
+    /// Shows the tab at this index; past the end shows the last one (⌘9).
+    ShowTab(usize),
     NextTab,
     PreviousTab,
     /// Closes the active tab, or the window when no tab is open.
@@ -89,8 +90,16 @@ const SHORTCUTS: &[(Command, egui::KeyboardShortcut)] = {
         (Command::ZoomIn, Shortcut::new(CMD, Key::Equals)),
         (Command::ZoomIn, Shortcut::new(CMD, Key::Plus)),
         (Command::ZoomOut, Shortcut::new(CMD, Key::Minus)),
-        (Command::ActualSize, Shortcut::new(CMD, Key::Num1)),
         (Command::Fit, Shortcut::new(CMD, Key::Num0)),
+        (Command::ShowTab(0), Shortcut::new(CMD, Key::Num1)),
+        (Command::ShowTab(1), Shortcut::new(CMD, Key::Num2)),
+        (Command::ShowTab(2), Shortcut::new(CMD, Key::Num3)),
+        (Command::ShowTab(3), Shortcut::new(CMD, Key::Num4)),
+        (Command::ShowTab(4), Shortcut::new(CMD, Key::Num5)),
+        (Command::ShowTab(5), Shortcut::new(CMD, Key::Num6)),
+        (Command::ShowTab(6), Shortcut::new(CMD, Key::Num7)),
+        (Command::ShowTab(7), Shortcut::new(CMD, Key::Num8)),
+        (Command::ShowTab(usize::MAX), Shortcut::new(CMD, Key::Num9)),
         (Command::NextTab, Shortcut::new(CMD, Key::PageDown)),
         (Command::PreviousTab, Shortcut::new(CMD, Key::PageUp)),
         (Command::CloseWindow, Shortcut::new(CMD_SHIFT, Key::W)),
@@ -791,7 +800,6 @@ impl App {
             Command::Export => self.export(),
             Command::ZoomIn => self.canvas.zoom_by(ZOOM_STEP),
             Command::ZoomOut => self.canvas.zoom_by(1.0 / ZOOM_STEP),
-            Command::ActualSize => self.canvas.actual_size(),
             Command::Fit => self.canvas.fit(),
             Command::NextTab | Command::PreviousTab if !self.tabs.is_empty() => {
                 let n = self.tabs.len();
@@ -799,6 +807,9 @@ impl App {
                 self.activate((self.active + step) % n);
             }
             Command::NextTab | Command::PreviousTab => {}
+            // As in browsers: ⌘1–8 show that tab, ⌘9 the last one.
+            Command::ShowTab(i) if !self.tabs.is_empty() => self.activate(i.min(self.tabs.len() - 1)),
+            Command::ShowTab(_) => {}
             Command::CloseTab if !self.tabs.is_empty() => self.close_tab(self.active),
             Command::CloseTab | Command::CloseWindow | Command::Quit => {
                 // Stay open if something couldn't be saved; the notice says what.
@@ -1881,6 +1892,10 @@ mod tests {
         assert_eq!(app.active, 0);
         app.run(&Context::default(), Command::PreviousTab);
         assert_eq!(app.active, 1, "wraps around");
+        app.run(&Context::default(), Command::ShowTab(0));
+        assert_eq!(app.active, 0);
+        app.run(&Context::default(), Command::ShowTab(usize::MAX));
+        assert_eq!(app.active, 1, "⌘9 shows the last tab");
     }
 
     #[test]
