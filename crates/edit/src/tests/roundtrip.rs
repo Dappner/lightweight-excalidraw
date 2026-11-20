@@ -101,6 +101,18 @@ fn saving_is_atomic_and_returns_the_bytes() {
 }
 
 #[test]
+fn a_malformed_file_entry_hides_only_itself_and_is_saved_as_it_was() {
+    let text = r#"{"type":"excalidraw","elements":[],"files":{
+        "png1":{"mimeType":"image/png","id":"png1","dataURL":"data:image/png;base64,AAAA"},
+        "bad":{"mimeType":5,"dataURL":["not","a","url"]}}}"#;
+    let doc = Document::load_str(text).unwrap();
+    assert!(doc.scene().files.contains_key("png1") && !doc.scene().files.contains_key("bad"));
+    let scene = excalidraw_render::load_str(text).unwrap();
+    assert!(scene.files.contains_key("png1") && scene.files.len() == 1);
+    assert_eq!(parse(&doc.serialize().unwrap())["files"], parse(text)["files"]);
+}
+
+#[test]
 fn concurrent_saves_to_one_path_do_not_share_a_temporary_file() {
     let dir = std::env::temp_dir().join(format!("exedit-concurrent-save-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

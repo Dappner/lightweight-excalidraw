@@ -22,7 +22,7 @@ pub struct Scene {
     #[serde(default)]
     pub app_state: AppState,
     /// Embedded binary files (images), keyed by `fileId`. Shared between clones of the scene.
-    #[serde(default, deserialize_with = "arc_map")]
+    #[serde(default, deserialize_with = "deserialize_files")]
     pub files: Arc<HashMap<String, BinaryFile>>,
     /// Geometry built from the elements, computed on first use. Not part of the file.
     #[serde(skip)]
@@ -65,8 +65,15 @@ impl Scene {
     }
 }
 
-fn arc_map<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<HashMap<String, BinaryFile>>, D::Error> {
-    Ok(Arc::new(HashMap::deserialize(d)?))
+/// `files`, keyed by `fileId`. Leniently: an entry that is not a valid file is skipped (and a
+/// `files` that is not an object is empty), so one broken attachment does not hide every image.
+/// Also used by the editor, which keeps the raw JSON of every entry for saving.
+pub fn deserialize_files<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<HashMap<String, BinaryFile>>, D::Error> {
+    let serde_json::Value::Object(entries) = serde_json::Value::deserialize(d)? else {
+        return Ok(Arc::default());
+    };
+    let files = entries.into_iter().filter_map(|(id, v)| Some((id, BinaryFile::deserialize(v).ok()?))).collect();
+    Ok(Arc::new(files))
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

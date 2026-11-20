@@ -170,11 +170,13 @@ impl Document {
             raw.push(map);
         }
         let app_state = root.get("appState").and_then(|v| Deserialize::deserialize(v).ok()).unwrap_or_default();
-        let files = root.get("files").and_then(|v| Deserialize::deserialize(v).ok()).unwrap_or_default();
+        // Entry by entry: a broken one is skipped here and kept as it is in `root` for saving.
+        let files =
+            root.get("files").and_then(|v| excalidraw_render::model::deserialize_files(v).ok()).unwrap_or_default();
         let mut scene = Scene::default();
         scene.elements = elements;
         scene.app_state = app_state;
-        scene.files = Arc::new(files);
+        scene.files = files;
         Ok(Document {
             format,
             layout,
