@@ -503,19 +503,24 @@ impl Document {
         self.touch();
     }
 
-    /// Put the elements into `ids` order. Does nothing and returns `false` unless `ids` is a
-    /// permutation of the current ids.
+    /// Put the elements `ids` names into that order, in the positions they occupy now. Elements
+    /// it does not name stay where they are: those created after `ids` was recorded and since
+    /// undone (deleted, but kept). Ids that no longer exist are skipped. Does nothing and returns
+    /// `false` if `ids` repeats an element.
     pub(crate) fn permute_ids(&mut self, ids: &[String]) -> bool {
-        if ids.len() != self.raw.len() {
-            return false;
-        }
-        let pos: HashMap<&str, usize> =
-            self.scene.elements.iter().enumerate().map(|(i, e)| (e.id.as_str(), i)).collect();
-        let mut order = Vec::with_capacity(ids.len());
+        let mut named = vec![false; self.raw.len()];
+        let mut wanted = Vec::with_capacity(ids.len());
         for id in ids {
-            let Some(&i) = pos.get(id.as_str()) else { return false };
-            order.push(i);
+            let Some(&i) = self.index.get(id.as_str()) else { continue };
+            if std::mem::replace(&mut named[i], true) {
+                return false;
+            }
+            wanted.push(i);
         }
+        // The slots of the named elements, refilled with them in `ids` order.
+        let mut wanted = wanted.into_iter();
+        let order: Vec<usize> =
+            (0..named.len()).map(|i| if named[i] { wanted.next().expect("one per named slot") } else { i }).collect();
         self.permute(&order)
     }
 

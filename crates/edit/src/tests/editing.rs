@@ -399,6 +399,27 @@ fn undoing_a_creation_marks_it_deleted_and_the_file_keeps_it() {
 }
 
 #[test]
+fn undoing_a_reorder_after_undoing_a_later_creation() {
+    let mut d = doc(&[
+        rect_json("a", 0.0, 0.0, 10.0, 10.0, ""),
+        rect_json("b", 5.0, 0.0, 10.0, 10.0, ""),
+        rect_json("c", 10.0, 0.0, 10.0, 10.0, ""),
+    ]);
+    d.set_selection(&["a".into()]);
+    assert!(d.change_z_order(crate::ZOrder::BringToFront));
+    let g = d.begin_create(ShapeTool::Rectangle, p(100.0, 100.0), 1.0, NO);
+    d.update_create(&g, p(150.0, 150.0), None, 1.0, NO);
+    let new = d.finish_create(g, 1.0, NO).unwrap();
+    // The undone creation stays as a deleted element; the reorder is still undone around it.
+    assert!(d.undo() && d.undo());
+    assert_eq!(d.element_ids(), ["a", "b", "c", new.as_str()]);
+    assert!(d.element(&new).unwrap().is_deleted);
+    assert!(d.redo() && d.redo());
+    assert_eq!(d.element_ids(), ["b", "c", "a", new.as_str()]);
+    assert!(!d.element(&new).unwrap().is_deleted);
+}
+
+#[test]
 fn delete_and_duplicate() {
     let mut d = doc(&[rect_json("a", 0.0, 0.0, 10.0, 10.0, ""), rect_json("b", 50.0, 0.0, 10.0, 10.0, "")]);
     d.set_selection(&["a".into()]);
