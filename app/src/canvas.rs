@@ -108,7 +108,8 @@ impl Canvas {
         (!self.pending_fit).then_some(self.view)
     }
 
-    /// Drops what's on screen so the next scene starts clean.
+    /// Drops what's on screen so the next scene starts clean: the next frame is a full one, and
+    /// frames asked for before are not shown.
     pub fn forget_frames(&mut self) {
         self.texture = None;
         self.shown = None;
@@ -136,6 +137,11 @@ impl Canvas {
         self.interact(ui, &response, rect, doc, editor);
 
         for frame in self.renderer.poll() {
+            if self.texture.is_none() && !frame.request.fresh {
+                // Asked for before the texture was dropped: stale, and a partial one has nothing to
+                // patch. The full frame asked for since (`Request::fresh`) is on its way.
+                continue;
+            }
             let size = frame.size;
             match frame.update {
                 Update::Full(pixels) => {
@@ -163,7 +169,8 @@ impl Canvas {
         let scene_id = (generation << 32) | (doc.revision() & 0xffff_ffff);
         let margin = margin_for(canvas, ppp);
         let settled = !editor.is_dragging();
-        let want = Request { scene: scene.clone(), scene_id, view: self.view, canvas, margin, ppp, settled };
+        let fresh = self.texture.is_none();
+        let want = Request { scene: scene.clone(), scene_id, view: self.view, canvas, margin, ppp, settled, fresh };
         if self.needs_frame(&want) && !self.submitted.as_ref().is_some_and(|s| s.same_as(&want)) {
             self.renderer.submit(want.clone());
             self.submitted = Some(want);

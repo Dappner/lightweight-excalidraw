@@ -34,6 +34,10 @@ pub struct Request {
     pub ppp: f32,
     /// No gesture is in progress: the frame should be exact, not an approximate partial redraw.
     pub settled: bool,
+    /// The canvas has no texture (it was dropped, or never made): the frame must be a full one,
+    /// since a partial update has nothing to patch. Not part of [`Request::same_as`]: it says where
+    /// the pixels go, not what they look like.
+    pub fresh: bool,
 }
 
 impl Request {
@@ -88,7 +92,11 @@ impl Drawer {
         let started = std::time::Instant::now();
         let size = request.size_px();
         let document = request.scene_id >> 32;
-        if self.size != size || self.document != Some(document) || (request.settled && self.approximate) {
+        if request.fresh
+            || self.size != size
+            || self.document != Some(document)
+            || (request.settled && self.approximate)
+        {
             self.pixels = vec![Color32::TRANSPARENT; size[0] * size[1]];
             self.size = size;
             self.document = Some(document);
@@ -203,7 +211,7 @@ fn worker(queue: &(Mutex<Queue>, Condvar), frames: &Sender<Frame>, ctx: &Context
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use eframe::egui::vec2;
 
@@ -228,6 +236,7 @@ mod tests {
             margin: 10.0,
             ppp,
             settled: true,
+            fresh: false,
         }
     }
 
@@ -290,8 +299,47 @@ mod tests {
         assert_eq!(newest, Some(99));
     }
 
+    /// Tests that flip the process-wide [`excalidraw_render::set_ellipse_hooks`] hold this.
+    pub(crate) static ELLIPSE_HOOKS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn changing_the_ellipse_ends_redraws_the_same_scene_and_a_dropped_texture_gets_a_full_frame() {
+        let _guard = ELLIPSE_HOOKS.lock().unwrap_or_else(|p| p.into_inner());
+        let was = excalidraw_render::ellipse_hooks();
+        let mut req = request(1.0);
+        req.scene = Arc::new(
+            excalidraw_render::load_str(
+                r##"{"elements":[{"id":"e","type":"ellipse","x":10,"y":10,"width":70,"height":40,
+                "strokeColor":"#1e1e1e","backgroundColor":"transparent","fillStyle":"solid",
+                "strokeWidth":2,"roughness":2,"opacity":100,"angle":0,"seed":7}]}"##,
+            )
+            .unwrap(),
+        );
+        let mut drawer = Drawer::default();
+        excalidraw_render::set_ellipse_hooks(true);
+        let hooked = full(&drawer.draw(req.clone())).to_vec();
+
+        // Same scene, same view: the display list cached in the scene must not be reused. (Not
+        // settled, so the next draw isn't a full one anyway.)
+        excalidraw_render::set_ellipse_hooks(false);
+        req.settled = false;
+        let patched = drawer.draw(req.clone());
+        // The canvas dropped its texture: although nothing changed since, the answer is a full frame.
+        req.fresh = true;
+        let fresh = drawer.draw(req.clone());
+        let exact = Drawer::default().draw(req);
+        excalidraw_render::set_ellipse_hooks(was);
+
+        let Update::Partial { size, .. } = patched.update else { panic!("the ellipse alone is redrawn") };
+        assert!(size[0] * size[1] > 0, "the ellipse is redrawn");
+        assert_ne!(full(&fresh), &hooked[..], "the ends changed");
+        assert_eq!(full(&fresh), full(&exact));
+    }
+
     #[test]
     fn moving_one_element_redraws_only_its_rectangle_and_settling_makes_it_exact() {
+        // A change of the ellipse setting mid-test would redraw everything.
+        let _guard = ELLIPSE_HOOKS.lock().unwrap_or_else(|p| p.into_inner());
         use excalidraw_edit::{Document, Modifiers, Point};
         let mut doc = Document::load_str(
             r##"{"type":"excalidraw","version":2,"elements":[
@@ -314,6 +362,7 @@ mod tests {
             margin: 0.0,
             ppp: 1.0,
             settled,
+            fresh: false,
         };
         let mut drawer = Drawer::default();
         let first = drawer.draw(request(&doc, true));
@@ -368,6 +417,7 @@ mod tests {
                 margin,
                 ppp,
                 settled,
+                fresh: false,
             };
             let mut drawer = Drawer::default();
             let first = std::time::Instant::now();

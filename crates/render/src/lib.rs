@@ -162,7 +162,8 @@ impl Default for ExportOptions {
 
 impl Scene {
     pub(crate) fn display(&self) -> &display::DisplayList {
-        self.display.get_or_init(|| display::DisplayList::build(self))
+        // Geometry depends on the ellipse setting, so each value has its own list.
+        self.display[usize::from(ellipse_hooks())].get_or_init(|| display::DisplayList::build(self))
     }
 
     /// Bounds of all visible elements the way Excalidraw's export computes them

@@ -24,9 +24,10 @@ pub struct Scene {
     /// Embedded binary files (images), keyed by `fileId`. Shared between clones of the scene.
     #[serde(default, deserialize_with = "deserialize_files")]
     pub files: Arc<HashMap<String, BinaryFile>>,
-    /// Geometry built from the elements, computed on first use. Not part of the file.
+    /// Geometry built from the elements, computed on first use, one per [`crate::ellipse_hooks`]
+    /// value (index 1: on) so changing the setting never reuses the other one. Not part of the file.
     #[serde(skip)]
-    pub(crate) display: OnceLock<DisplayList>,
+    pub(crate) display: [OnceLock<DisplayList>; 2],
     /// Geometry per element keyed by id and version, shared by all clones of this scene so an
     /// edit only rebuilds the elements that changed.
     #[serde(skip)]
@@ -49,7 +50,7 @@ impl Clone for Scene {
             elements: self.elements.clone(),
             app_state: self.app_state.clone(),
             files: self.files.clone(),
-            display: OnceLock::new(),
+            display: Default::default(),
             cache: self.cache.clone(),
             hidden: self.hidden.clone(),
             faded: self.faded.clone(),
@@ -61,7 +62,7 @@ impl Scene {
     /// Forget the assembled display list after the elements were changed. The per-element
     /// geometry cache stays: unchanged elements (same id and `version`) are not rebuilt.
     pub fn invalidate(&mut self) {
-        self.display = OnceLock::new();
+        self.display = Default::default();
     }
 }
 

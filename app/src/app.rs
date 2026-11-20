@@ -1573,7 +1573,13 @@ mod tests {
         "roughness":0,"opacity":100,"angle":0,"seed":1}],"appState":{"viewBackgroundColor":"#ffffff"}}"##;
 
     fn app_with(files: Vec<PathBuf>) -> App {
-        App::new(&Context::default(), Config::default(), Recents::default(), files)
+        new_app(Config::default(), files)
+    }
+
+    /// `App::new` sets the process-wide ellipse setting, so it waits for tests that flip it.
+    fn new_app(config: Config, files: Vec<PathBuf>) -> App {
+        let _guard = crate::render::tests::ELLIPSE_HOOKS.lock().unwrap_or_else(|p| p.into_inner());
+        App::new(&Context::default(), config, Recents::default(), files)
     }
 
     /// Runs the app's event handling until `done` or five seconds pass.
@@ -2065,7 +2071,7 @@ mod tests {
     fn app_with_drafts(dir: &TempDir) -> App {
         let mut config = Config::default();
         config.settings.drafts_folder = Some(dir.0.join("drafts"));
-        App::new(&Context::default(), config, Recents::default(), vec![])
+        new_app(config, vec![])
     }
 
     #[test]
@@ -2153,7 +2159,7 @@ mod tests {
         let mut config = Config::default();
         config.session =
             crate::config::Session { tabs: vec![a.clone(), dir.0.join("gone.excalidraw"), b.clone()], active: 0 };
-        let mut app = App::new(&Context::default(), config, Recents::default(), vec![]);
+        let mut app = new_app(config, vec![]);
         pump(&mut app, |a| a.tabs.len() == 2 && a.restore_active.is_none());
         assert_eq!(tab_names(&app), ["a.excalidraw", "b.excalidraw"], "files that are gone are skipped");
         assert_eq!(app.doc().unwrap().path, a);
@@ -2290,6 +2296,8 @@ mod tests {
     #[test]
     fn settings_apply_at_once_and_closing_keeps_them() {
         let mut app = app_with(vec![]);
+        let _guard = crate::render::tests::ELLIPSE_HOOKS.lock().unwrap_or_else(|p| p.into_inner());
+        let was = excalidraw_render::ellipse_hooks();
         let ctx = Context::default();
         crate::ui::install_fonts(&ctx);
         app.run(&ctx, Command::Settings);
@@ -2309,6 +2317,7 @@ mod tests {
             let _ = ctx.run(raw, |ctx| app.show_settings(ctx, &palette));
         }
         assert!(!app.settings_open, "Escape closes it");
+        excalidraw_render::set_ellipse_hooks(was);
         assert_eq!(app.config.settings.ellipse_hooks, hooks, "and keeps the change");
     }
 }
