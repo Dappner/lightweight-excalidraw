@@ -377,8 +377,24 @@ pub(crate) fn to_bounds(b: [f64; 4]) -> Bounds {
 
 /// `LinearElementEditor.getBoundTextElementPosition`: where a label sits on a line or arrow
 /// (top-left of the label, scene coordinates). `center` is the line's rotation centre in its local
-/// coordinates. For curved lines the straight-chord midpoint is used rather than the curve's.
+/// coordinates. Generates the line's rough curve when the label sits on a curved middle segment;
+/// [`crate::LinearGeometry::label_position`] reuses one already built.
 pub fn linear_label_position(el: &Element, center: (f64, f64), label: &Element) -> (f64, f64) {
+    label_position(el, center, label, |end| {
+        crate::linear::curve_segment_midpoint(&crate::linear::linear_geometry(el).curves, end)
+    })
+}
+
+/// `getBoundTextElementPosition`. An odd number of points puts the label on the middle point, an
+/// even number on the middle of the middle segment (`getSegmentMidPoint`): the chord midpoint for
+/// two points or sharp lines, the point half way along the rough curve (`curve_mid`, given the
+/// segment's end point in local coordinates) for rounded lines with more than two points.
+pub(crate) fn label_position(
+    el: &Element,
+    center: (f64, f64),
+    label: &Element,
+    curve_mid: impl FnOnce([f64; 2]) -> Option<[f64; 2]>,
+) -> (f64, f64) {
     let c = (el.x + center.0, el.y + center.1);
     let global = |p: [f64; 2]| rotate_point((el.x + p[0], el.y + p[1]), c, el.angle);
     let n = el.points.len();
@@ -388,8 +404,15 @@ pub fn linear_label_position(el: &Element, center: (f64, f64), label: &Element) 
         global(el.points[n / 2])
     } else {
         let i = n / 2 - 1;
-        let (a, b) = (global(el.points[i]), global(el.points[i + 1]));
-        ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+        // Elbow arrows are drawn from their own corner path, not a Catmull-Rom curve.
+        let curved = n > 2 && el.roundness.is_some() && !(el.kind == "arrow" && el.elbowed);
+        match curved.then(|| curve_mid(el.points[i + 1])).flatten() {
+            Some(p) => global(p),
+            None => {
+                let (a, b) = (global(el.points[i]), global(el.points[i + 1]));
+                ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+            }
+        }
     };
     (mid.0 - label.width / 2.0, mid.1 - label.height / 2.0)
 }
@@ -593,6 +616,30 @@ mod tests {
         assert_eq!((b.min_x, b.max_x, b.max_y), (0.0, 200.0, 200.0));
         // the 14px label sits 3px above the frame: 100 - 3 - 17.5
         assert!((b.min_y - 79.5).abs() < 1e-3, "{b:?}");
+    }
+
+    #[test]
+    fn labels_on_curved_lines_sit_half_way_along_the_middle_curve() {
+        // Four points: the label sits on the middle segment (100,100)-(200,100), which bulges down.
+        // With roughness 0 the curve is the exact Catmull-Rom bezier; the expected point follows
+        // Excalidraw 0.18.1's `getSegmentMidPoint` (20 samples, `mapIntervalToBezierT(0.5)`).
+        let line = |roundness: &str| -> Element {
+            serde_json::from_str(&format!(
+                r#"{{"id":"l","type":"line","x":10,"y":20,"width":300,"height":100,"roughness":0,"seed":1,
+                    "roundness":{roundness},"points":[[0,0],[100,100],[200,100],[300,0]]}}"#
+            ))
+            .unwrap()
+        };
+        let label: Element =
+            serde_json::from_str(r#"{"id":"t","type":"text","x":0,"y":0,"width":40,"height":20,"seed":2}"#).unwrap();
+        let curved = line(r#"{"type":2}"#);
+        let (x, y) = linear_label_position(&curved, (150.0, 50.0), &label);
+        assert!((x - (10.0 + 149.71912186574042 - 20.0)).abs() < 1e-9, "{x}");
+        assert!((y - (20.0 + 112.49960553736848 - 10.0)).abs() < 1e-9, "{y}");
+        let geometry = crate::linear::linear_geometry(&curved);
+        assert_eq!(geometry.label_position(&curved, (150.0, 50.0), &label), (x, y));
+        // Sharp lines keep the chord midpoint.
+        assert_eq!(linear_label_position(&line("null"), (150.0, 50.0), &label), (10.0 + 130.0, 20.0 + 90.0));
     }
 
     #[test]

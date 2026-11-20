@@ -71,7 +71,7 @@ impl Document {
     /// `getBoundTextElementPosition` for labels on arrows and lines: top-left of the label.
     pub(crate) fn arrow_label_position(&self, container: &Element, label: &Element) -> (f64, f64) {
         let [_, _, _, _, cx, cy] = self.abs_coords(container);
-        excalidraw_render::linear_label_position(container, (cx - container.x, cy - container.y), label)
+        self.linear_geometry(container).label_position(container, (cx - container.x, cy - container.y), label)
     }
 
     /// `getElementBounds`: the axis-aligned bounding box of the rotated element.
