@@ -572,20 +572,38 @@ fn sync_raw(raw: &mut Map<String, Value>, before: &Element, after: &Element) {
     }
 }
 
-/// Write `bytes` to `path` atomically: a temporary file in the same directory, then a rename.
+/// Write `bytes` to `path` atomically: a temporary file of its own in the same directory, then a
+/// rename. Concurrent saves never share a temporary file; on any failure it is removed and the
+/// destination is left as it was.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    use std::{
+        io::{ErrorKind, Write},
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut attempts = 0;
+    let (tmp, mut file) = loop {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => break (tmp, file),
+            // A leftover of a crashed run of a process with the same id: take the next name.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && attempts < 100 => attempts += 1,
+            Err(e) => return Err(e.into()),
+        }
+    };
     let result = (|| {
-        use std::io::Write;
-        let mut file = std::fs::File::create(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         // Keep the permissions of the file we replace.
-        if let Ok(meta) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(&tmp, meta.permissions());
+        match std::fs::metadata(path) {
+            Ok(meta) => file.set_permissions(meta.permissions())?,
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
+        drop(file);
         std::fs::rename(&tmp, path)
     })();
     if result.is_err() {

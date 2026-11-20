@@ -100,6 +100,27 @@ fn saving_is_atomic_and_returns_the_bytes() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn concurrent_saves_to_one_path_do_not_share_a_temporary_file() {
+    let dir = std::env::temp_dir().join(format!("exedit-concurrent-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("drawing.excalidraw");
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let mut doc = Document::new();
+                (0..20).map(|_| doc.save(&path).unwrap()).last().unwrap()
+            })
+        })
+        .collect();
+    let written: Vec<Vec<u8>> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    assert_eq!(std::fs::read(&path).unwrap(), written[0]);
+    let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+    assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 const MD_HEAD: &str = "---\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n---\n==⚠  Switch to EXCALIDRAW VIEW in the MORE OPTIONS menu of this document. ⚠==\n\n\n# Excalidraw Data\n\n## Text Elements\n";
 const MD_TAIL: &str = "%%\n## Drawing\n";
 
