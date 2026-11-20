@@ -420,6 +420,45 @@ fn undoing_a_reorder_after_undoing_a_later_creation() {
 }
 
 #[test]
+fn a_freehand_stroke_writes_its_raw_json_like_a_full_update() {
+    // The same stroke drawn sample by sample (`append_point`) and with whole-element updates.
+    for simulate in [true, false] {
+        let mut fast = Document::new();
+        let g = fast.begin_create(ShapeTool::Freedraw, p(10.0, 10.0), 1.0, NO);
+        let mut full = Document::new();
+        let h = full.begin_create(ShapeTool::Freedraw, p(10.0, 10.0), 1.0, NO);
+        fast.update(g.id(), |e| e.simulate_pressure = simulate);
+        full.update(h.id(), |e| e.simulate_pressure = simulate);
+        for i in 1..50 {
+            let f = f64::from(i);
+            let q = p(10.0 - f * 1.5, 10.0 + (f * 0.7).sin() * 20.0);
+            fast.update_create(&g, q, Some(0.3), 1.0, NO);
+            full.update(h.id(), |e| {
+                let mut points = std::mem::take(&mut e.points);
+                points.push([q.x - e.x, q.y - e.y]);
+                if !simulate {
+                    e.pressures.push(0.3);
+                }
+                crate::linear::set_points(e, points);
+            });
+        }
+        assert_eq!(fast.element(g.id()).unwrap().points.len(), 50);
+        // Everything but what is random or a timestamp, in the same key order.
+        let stable = |d: &Document, id: &str| -> Vec<(String, serde_json::Value)> {
+            let skip = ["id", "seed", "versionNonce", "updated"];
+            let raw = d.raw_element(id).unwrap();
+            raw.iter().filter(|(k, _)| !skip.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
+        };
+        assert_eq!(stable(&fast, g.id()), stable(&full, h.id()), "simulated pressure: {simulate}");
+        let typed = |d: &Document, id: &str| {
+            let e = d.element(id).unwrap();
+            (e.points.clone(), e.pressures.clone(), e.width, e.height, e.version)
+        };
+        assert_eq!(typed(&fast, g.id()), typed(&full, h.id()));
+    }
+}
+
+#[test]
 fn delete_and_duplicate() {
     let mut d = doc(&[rect_json("a", 0.0, 0.0, 10.0, 10.0, ""), rect_json("b", 50.0, 0.0, 10.0, 10.0, "")]);
     d.set_selection(&["a".into()]);

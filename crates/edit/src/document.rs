@@ -358,10 +358,14 @@ impl Document {
         ElementState { raw: self.raw[idx].clone(), typed: self.scene.elements[idx].clone() }
     }
 
-    /// Record the element's pre-image for the undo entry of the current gesture.
-    fn record_before(&mut self, id: &str, state: Option<ElementState>) {
-        let selection = self.selection.clone();
-        self.history.record_before(id, state, &selection);
+    /// Record the element's pre-image for the undo entry of the current gesture. Only the first
+    /// change of an element in a gesture is recorded, so the snapshot is only taken then.
+    fn record_before(&mut self, id: &str, state: impl FnOnce(&Self) -> Option<ElementState>) {
+        if self.history.is_recorded(id) {
+            return;
+        }
+        let state = state(self);
+        self.history.record_before(id, state, &self.selection);
     }
 
     /// Note that something changed: invalidates cached output and the pristine original.
@@ -380,13 +384,57 @@ impl Document {
         if after == self.scene.elements[idx] {
             return false;
         }
-        self.record_before(id, Some(self.state_at(idx)));
+        self.record_before(id, |d| Some(d.state_at(idx)));
         after.version += 1.0;
         after.version_nonce = random_integer();
         after.updated = now_ms();
-        let before = self.scene.elements[idx].clone();
-        sync_raw(&mut self.raw[idx], &before, &after);
+        sync_raw(&mut self.raw[idx], &self.scene.elements[idx], &after);
         self.scene_mut().elements[idx] = after;
+        self.touch();
+        true
+    }
+
+    /// Append a point (and, unless the pressure is simulated, its pressure) to a line or stroke:
+    /// the same change, raw JSON and undo record as [`Document::update`] with
+    /// [`crate::linear::set_points`], without copying and re-serialising the whole element for
+    /// every pointer sample. Only the new values are written into the raw JSON, which assumes its
+    /// `points` / `pressures` are what `update` wrote (true for an element created in this
+    /// gesture, the only caller); a raw array of another length is rewritten whole.
+    pub(crate) fn append_point(&mut self, id: &str, point: [f64; 2], pressure: Option<f64>) -> bool {
+        let Some(&idx) = self.index.get(id) else { return false };
+        self.record_before(id, |d| Some(d.state_at(idx)));
+        let el = &mut self.scene_mut().elements[idx];
+        let (old_w, old_h) = (el.width, el.height);
+        let (old_version, old_nonce, old_updated) = (el.version, el.version_nonce, el.updated);
+        let old_len = el.points.len();
+        el.points.push(point);
+        let pressure = (!el.simulate_pressure).then(|| pressure.unwrap_or(0.5));
+        if let Some(p) = pressure {
+            el.pressures.push(p);
+        }
+        let (w, h) = crate::linear::size_from_points(&el.points);
+        el.width = w;
+        el.height = h;
+        el.version += 1.0;
+        el.version_nonce = random_integer();
+        el.updated = now_ms();
+        let el = &self.scene.elements[idx];
+        // What `sync_raw` writes for this change, in the same (field) order.
+        let raw = &mut self.raw[idx];
+        set_changed(raw, "width", old_w, w);
+        set_changed(raw, "height", old_h, h);
+        append_to(raw, "points", old_len, Value::Array(vec![number(point[0]), number(point[1])]), || {
+            Value::Array(el.points.iter().map(|p| Value::Array(vec![number(p[0]), number(p[1])])).collect())
+        });
+        if let Some(p) = pressure {
+            let old_len = el.pressures.len() - 1;
+            append_to(raw, "pressures", old_len, number(p), || {
+                Value::Array(el.pressures.iter().copied().map(number).collect())
+            });
+        }
+        set_changed(raw, "version", old_version, el.version);
+        set_changed(raw, "versionNonce", old_nonce, el.version_nonce);
+        set_changed(raw, "updated", old_updated, el.updated);
         self.touch();
         true
     }
@@ -414,7 +462,7 @@ impl Document {
         let typed = Element::deserialize(&v)?;
         let Value::Object(raw) = v else { unreachable!() };
         let id = typed.id.clone();
-        self.record_before(&id, None);
+        self.record_before(&id, |_| None);
         self.scene_mut().elements.insert(position, typed);
         self.raw.insert(position, raw);
         self.reindex();
@@ -570,6 +618,25 @@ fn sync_raw(raw: &mut Map<String, Value>, before: &Element, after: &Element) {
     for (key, value) in a {
         if b.get(&key) != Some(&value) {
             raw.insert(key, normalize(value));
+        }
+    }
+}
+
+/// `sync_raw` for one number field: write `new` if it serialises differently from `old`.
+fn set_changed(raw: &mut Map<String, Value>, key: &str, old: f64, new: f64) {
+    let new = number(new);
+    if number(old) != new {
+        raw.insert(key.into(), new);
+    }
+}
+
+/// `sync_raw` for an array that grew by `item`: push it if the raw array still mirrors the old
+/// typed one (same length), otherwise write the whole array.
+fn append_to(raw: &mut Map<String, Value>, key: &str, old_len: usize, item: Value, full: impl FnOnce() -> Value) {
+    match raw.get_mut(key) {
+        Some(Value::Array(a)) if a.len() == old_len => a.push(item),
+        _ => {
+            raw.insert(key.into(), full());
         }
     }
 }

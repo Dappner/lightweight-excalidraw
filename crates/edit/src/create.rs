@@ -156,20 +156,13 @@ impl Document {
                 None
             }
             ShapeTool::Freedraw => {
-                let el = self.element(&g.id)?.clone();
+                // One sample at a time: no copy of the whole stroke per pointer move.
+                let el = self.element(&g.id)?;
                 let p = [pointer.x - el.x, pointer.y - el.y];
                 if el.points.last() == Some(&p) {
                     return None;
                 }
-                let simulate = el.simulate_pressure;
-                self.update(&g.id, |e| {
-                    let mut points = std::mem::take(&mut e.points);
-                    points.push(p);
-                    if !simulate {
-                        e.pressures.push(pressure.unwrap_or(0.5));
-                    }
-                    set_points(e, points);
-                });
+                self.append_point(&g.id, p, pressure);
                 None
             }
         }

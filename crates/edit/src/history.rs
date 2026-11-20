@@ -55,6 +55,11 @@ pub struct History {
 }
 
 impl History {
+    /// Whether `id` already has a pre-image in the current gesture.
+    pub(crate) fn is_recorded(&self, id: &str) -> bool {
+        self.pending_ids.contains(id)
+    }
+
     /// Remember what `id` looked like before the first change of the current gesture.
     pub(crate) fn record_before(&mut self, id: &str, state: Option<ElementState>, selection: &[String]) {
         if self.pending_ids.insert(id.to_string()) {
