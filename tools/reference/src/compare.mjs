@@ -1,5 +1,7 @@
 // Compare our renderer (crates/exrender) against the Excalidraw reference PNGs.
 // Usage: node src/compare.mjs [--skip-render] [--strict] [fixture...]   (or scripts/compare.sh)
+//   --strict  exit 3 on a size mismatch, 4 when a fixture's tiles score exceeds its tolerance
+//             (or it has none) in tests/reference/tolerances.json
 //
 // For each fixture:
 //   1. cargo run --release --bin exrender -- tests/fixtures/<name>.excalidraw out/compare/<name>.ours.png --scale 2
@@ -11,6 +13,9 @@
 //   mismatch %  pixelmatch (threshold 0.1) mismatching pixels / total pixels of the union canvas
 //   tolerant    mean absolute RGB difference (0-100 %) after a ~3 px blur, so wobble that is
 //               "close" to the reference is forgiven but missing/misplaced shapes are not
+//   tiles       the regression metric shared with crates/render/tests/fixtures.rs (`block_diff`):
+//               tiles of block x block px (tolerances.json) whose mean colour over white differs
+//               by more than `threshold` levels (mean of the per-channel absolute differences)
 // If the two images differ in size, both are placed top-left on a union canvas; the missing area is
 // drawn magenta in the side-by-side and counts as fully mismatching. That is also reported loudly:
 // a size mismatch means wrong bounds or padding, which makes every other number meaningless.
@@ -20,6 +25,8 @@ import { spawnSync, spawn } from "node:child_process";
 import { PNG } from "pngjs";
 import pixelmatch from "pixelmatch";
 import { ROOT, REFERENCE_DIR, COMPARE_DIR, resolveFixtures, heartbeat } from "./common.mjs";
+
+const TOLERANCES = JSON.parse(fs.readFileSync(path.join(REFERENCE_DIR, "tolerances.json"), "utf8"));
 
 const SCALE = 2;
 const BLUR_RADIUS = 3; // box radius in px, applied 3 times (~gaussian, sigma ~3.5 px)
@@ -55,6 +62,41 @@ function toCanvas(img, w, h) {
     }
   }
   return { rgb, valid, w, h };
+}
+
+/**
+ * Mean colour over white of each block x block tile, as [r, g, b] per tile, row-major. Over white is
+ * computed as premultiplied `c * a / 255 + 255 - a` without rounding, matching the Rust test's
+ * premultiplied pixmaps up to their own rounding.
+ */
+function blockMeans(img, block) {
+  const bw = Math.ceil(img.width / block);
+  const bh = Math.ceil(img.height / block);
+  const sums = new Float64Array(bw * bh * 4);
+  for (let y = 0; y < img.height; y++) {
+    for (let x = 0; x < img.width; x++) {
+      const s = (y * img.width + x) * 4;
+      const a = img.data[s + 3];
+      const t = (Math.floor(y / block) * bw + Math.floor(x / block)) * 4;
+      for (let c = 0; c < 3; c++) sums[t + c] += (img.data[s + c] * a) / 255 + 255 - a;
+      sums[t + 3]++;
+    }
+  }
+  return { sums, n: bw * bh };
+}
+
+/** The `tiles` score: tiles whose mean colours differ by more than the threshold. Same-size images only. */
+function blockDiff(ref, ours) {
+  const { block, threshold } = TOLERANCES;
+  const A = blockMeans(ref, block);
+  const B = blockMeans(ours, block);
+  let count = 0;
+  for (let t = 0; t < A.n; t++) {
+    let d = 0;
+    for (let c = 0; c < 3; c++) d += Math.abs(A.sums[t * 4 + c] / A.sums[t * 4 + 3] - B.sums[t * 4 + c] / B.sums[t * 4 + 3]);
+    if (d / 3 > threshold) count++;
+  }
+  return count;
 }
 
 /** In-place 1D box blur along rows (stride 1) or columns, one channel as Float32Array. */
@@ -235,6 +277,8 @@ function compareOne(fx) {
     sizeMismatch,
     mismatchPct,
     tolerant,
+    tiles: sizeMismatch ? null : blockDiff(ref, ours),
+    maxTiles: TOLERANCES.fixtures[fx.name]?.max ?? null,
     side: path.relative(ROOT, path.join(COMPARE_DIR, fx.name + ".side.png")),
   };
 }
@@ -259,15 +303,16 @@ function formatTable(results) {
     r.sizeMismatch ? "MISMATCH" : "ok",
     r.mismatchPct.toFixed(2) + "%",
     r.tolerant.toFixed(2) + "%",
+    `${r.tiles ?? "-"}/${r.maxTiles ?? "?"}`,
   ]);
-  const head = ["fixture", "ref size", "our size", "size", "mismatch", "tolerant"];
+  const head = ["fixture", "ref size", "our size", "size", "mismatch", "tolerant", "tiles/max"];
   const widths = head.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)));
   const line = (cols) => cols.map((c, i) => (i === 0 ? c.padEnd(widths[i]) : c.padStart(widths[i]))).join("  ");
   const lines = [line(head), widths.map((w) => "-".repeat(w)).join("  "), ...rows.map(line)];
   if (results.length > 1) {
     const avg = (k) => (results.reduce((s, r) => s + r[k], 0) / results.length).toFixed(2) + "%";
     lines.push(widths.map((w) => "-".repeat(w)).join("  "));
-    lines.push(line(["mean", "", "", "", avg("mismatchPct"), avg("tolerant")]));
+    lines.push(line(["mean", "", "", "", avg("mismatchPct"), avg("tolerant"), ""]));
   }
   return lines.join("\n");
 }
@@ -322,7 +367,10 @@ async function main() {
     }
     const r = compareOne(fx);
     results.push(r);
-    console.log(`${fx.name}: mismatch ${r.mismatchPct.toFixed(2)}%  tolerant ${r.tolerant.toFixed(2)}%  (${((Date.now() - t) / 1000).toFixed(1)}s)`);
+    console.log(
+      `${fx.name}: mismatch ${r.mismatchPct.toFixed(2)}%  tolerant ${r.tolerant.toFixed(2)}%  ` +
+        `tiles ${r.tiles ?? "-"}/${r.maxTiles ?? "?"}  (${((Date.now() - t) / 1000).toFixed(1)}s)`,
+    );
   }
 
   console.log("");
@@ -352,6 +400,15 @@ async function main() {
     process.exit(1);
   }
   if (flags.has("--strict") && mismatches.length) process.exit(3);
+  const overTolerance = results.filter((r) => r.maxTiles === null || r.tiles > r.maxTiles);
+  for (const r of overTolerance) {
+    console.log(
+      r.maxTiles === null
+        ? `NO TOLERANCE ${r.name}: add it to tests/reference/tolerances.json`
+        : `OVER TOLERANCE ${r.name}: ${r.tiles} tiles differ, max ${r.maxTiles} (tests/reference/tolerances.json)`,
+    );
+  }
+  if (flags.has("--strict") && overTolerance.length) process.exit(4);
 }
 
 await main();

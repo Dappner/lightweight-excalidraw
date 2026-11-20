@@ -68,6 +68,13 @@ is magenta and counts as fully different, so the scores are not meaningful until
 `--strict` the script exits with status 3 on any size mismatch. Other failures (exrender error, missing
 reference PNG) exit 1.
 
+**Tolerances.** The `tiles` column is the regression metric shared with `crates/render/tests/fixtures.rs`:
+the number of 8 x 8 px tiles whose mean colour (over white) differs from the reference's by more than
+32 levels. Each fixture's reviewed maximum is in `tests/reference/tolerances.json`; a fixture over it
+(or without an entry) prints `OVER TOLERANCE` / `NO TOLERANCE`, and with `--strict` the script exits
+with status 4. `cargo test` enforces the same numbers. When a change is meant to move pixels, look at
+the side-by-side images, then update `measured` and `max` (measured + max(2, 15 %)).
+
 `--skip-render` reuses the existing `out/compare/<name>.ours.png` (handy to re-score or tweak the
 tool). Long steps print a heartbeat roughly every 10 s.
 

@@ -1,0 +1,21 @@
+{
+  "_comment": [
+    "Reviewed pixel tolerances for each fixture against its Excalidraw reference PNG (scale 2).",
+    "Metric (crates/render/tests/fixtures.rs block_diff and tools/reference/src/compare.mjs blockDiff):",
+    "composite both images over white, average each block x block tile, and count the tiles whose",
+    "mean colour differs by more than threshold levels (mean of the per-channel absolute differences).",
+    "measured: the count when the tolerance was last reviewed. max: measured + max(2, 15%).",
+    "text is noisy (font rasterization differs from Chromium), so there only large regressions fail."
+  ],
+  "block": 8,
+  "threshold": 32,
+  "fixtures": {
+    "synthetic/diagram": { "measured": 10, "max": 12 },
+    "synthetic/frames": { "measured": 306, "max": 352 },
+    "synthetic/freedraw": { "measured": 34, "max": 40 },
+    "synthetic/images": { "measured": 97, "max": 112 },
+    "synthetic/lines-arrows": { "measured": 5, "max": 7 },
+    "synthetic/shapes": { "measured": 0, "max": 2 },
+    "synthetic/text": { "measured": 1557, "max": 1791 }
+  }
+}
