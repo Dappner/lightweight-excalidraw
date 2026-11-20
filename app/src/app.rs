@@ -1,6 +1,5 @@
 //! The viewer: one window with a tab per open drawing, or the start screen when none is open.
 
-use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,8 +39,6 @@ const NOTICE_LIFETIME: Duration = Duration::from_secs(4);
 const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 /// A save that failed is tried again this long after.
 const SAVE_RETRY: Duration = Duration::from_secs(3);
-/// How many of our own writes are remembered, to recognise them when the file watcher reports them.
-const OWN_WRITES_KEPT: usize = 8;
 /// PNG exports are drawn at this many pixels per scene unit.
 const EXPORT_SCALE: f32 = 2.0;
 /// What the New Drawing dialog suggests.
@@ -168,6 +165,15 @@ fn hash(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
+/// A drawing read from disk, with the hash of the bytes read (see [`Doc::on_disk`]).
+type LoadResult = Result<(Box<Document>, u64), String>;
+
+fn read_drawing(path: &Path) -> LoadResult {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let document = Document::load_str(&text).map_err(|e| e.to_string())?;
+    Ok((Box::new(document), hash(text.as_bytes())))
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
@@ -185,7 +191,8 @@ enum Event {
     Loaded {
         id: u64,
         path: PathBuf,
-        result: Result<Box<Document>, String>,
+        /// The document and the hash of the bytes it was read from.
+        result: LoadResult,
     },
     /// A file chosen in the Open dialog.
     Picked(PathBuf),
@@ -215,8 +222,9 @@ struct Doc {
     seen_revision: u64,
     /// When the pending edits are written.
     save_at: Option<Instant>,
-    /// Hashes of the bytes we wrote last, so the file watcher can ignore our own writes.
-    own_writes: VecDeque<u64>,
+    /// Hash of the bytes the app last read from or wrote to the file: what it expects on disk.
+    /// Anything else there is an outside change, which a save must not overwrite.
+    on_disk: u64,
     /// The file changed on disk under unsaved edits. Autosave is paused until the user keeps
     /// their edits or loads the outside version, so neither is lost silently.
     conflict: bool,
@@ -236,6 +244,11 @@ impl Doc {
     /// Edits not yet written to the file, including a gesture or text editor still open.
     fn has_unsaved_edits(&self) -> bool {
         self.document.is_dirty() || self.save_at.is_some() || self.editor.is_busy(&self.document)
+    }
+
+    /// Whether the file holds what the app last read or wrote. `None` if it can't be read.
+    fn disk_is_ours(&self) -> Option<bool> {
+        std::fs::read(&self.path).ok().map(|bytes| hash(&bytes) == self.on_disk)
     }
 }
 
@@ -282,7 +295,7 @@ pub struct App {
     next_load: u64,
     loading: Vec<Loading>,
     /// Loads that finished before an earlier explicit one, held so tabs open in the order asked.
-    finished: Vec<(Loading, PathBuf, Result<Box<Document>, String>)>,
+    finished: Vec<(Loading, PathBuf, LoadResult)>,
     next_scene_id: u64,
     title: String,
     window_dirty_since: Option<Instant>,
@@ -295,10 +308,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &Context, config: Config, recents: Recents, files: Vec<PathBuf>) -> Self {
+    pub fn new(ctx: &Context, mut config: Config, recents: Recents, files: Vec<PathBuf>) -> Self {
         crate::ui::install_fonts(ctx);
         crate::ui::chrome::style_egui(ctx);
         let (events_tx, events) = channel();
+        config.own_drafts.retain(|p| p.exists());
         let mut gallery = Gallery::new(ctx, &recents, crate::config::support_file("thumbnails"));
         gallery.drafts = config.drafts_dir().map(|d| canonical(&d));
         let mut app = Self {
@@ -383,7 +397,7 @@ impl App {
         self.loading.push(Loading { id, path: path.clone(), explicit, discard_edits, revision });
         let (tx, ctx) = (self.events_tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let result = Document::load(&path).map(Box::new).map_err(|e| e.to_string());
+            let result = read_drawing(&path);
             let _ = tx.send(Event::Loaded { id, path, result });
             ctx.request_repaint();
         });
@@ -437,10 +451,10 @@ impl App {
         }
     }
 
-    fn loaded(&mut self, path: PathBuf, result: Result<Box<Document>, String>, loading: Loading) {
+    fn loaded(&mut self, path: PathBuf, result: LoadResult, loading: Loading) {
         let explicit = loading.explicit;
-        let mut document = match result {
-            Ok(document) => *document,
+        let (mut document, on_disk) = match result {
+            Ok((document, on_disk)) => (*document, on_disk),
             Err(e) => {
                 // Keep showing the last good scene (if any); the next good load clears this.
                 let verb = if explicit { "open" } else { "reload" };
@@ -471,7 +485,7 @@ impl App {
                 doc.generation = generation;
                 doc.seen_revision = seen_revision;
                 doc.save_at = None;
-                doc.own_writes.clear();
+                doc.on_disk = on_disk;
                 doc.conflict = false;
                 doc.copied_revision = None;
                 doc.editor.reset_after_reload();
@@ -491,7 +505,7 @@ impl App {
                     generation,
                     seen_revision,
                     save_at: None,
-                    own_writes: VecDeque::new(),
+                    on_disk,
                     conflict: false,
                     copied_revision: None,
                     editor: Editor::default(),
@@ -532,12 +546,17 @@ impl App {
     /// typed counts (and an empty new text is dropped, not saved), and its edits are written now.
     /// Returns whether everything is on disk.
     fn leave(&mut self, i: usize) -> bool {
+        self.settle(i);
+        self.save_now(i)
+    }
+
+    /// Cancels a drag in progress on tab `i` and finishes text still being typed.
+    fn settle(&mut self, i: usize) {
         let doc = &mut self.tabs[i];
         if doc.editor.is_dragging() {
             doc.editor.cancel(&mut doc.document);
         }
         doc.editor.finish_text(&mut doc.document);
-        self.save_now(i)
     }
 
     fn close_tab(&mut self, i: usize) {
@@ -588,24 +607,45 @@ impl App {
             .and_then(|()| Document::new().to_bytes().map_err(|e| e.to_string()))
             .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
         match result {
-            Ok(()) => self.open(&path, true),
+            Ok(()) => {
+                self.config.own_drafts.push(canonical(&path));
+                self.config.save();
+                self.open(&path, true);
+            }
             Err(e) => self.notify(format!("Couldn't start a drawing in {}: {e}", dir.display()), true),
         }
     }
 
-    /// Whether `path` is a draft (in the drafts folder).
+    /// Whether `path` is in the drafts folder: Save names it first, and dialogs start elsewhere.
+    /// Not proof the app made it (see [`Self::is_own_draft`]).
     fn is_draft(&self, path: &Path) -> bool {
         self.config.drafts_dir().is_some_and(|dir| path.starts_with(canonical(&dir)))
+    }
+
+    /// Whether tab `i`'s file is a draft New Drawing made and still holds only what the app last
+    /// read or wrote, so removing it can't lose anything of anyone else's.
+    fn is_own_draft(&self, i: usize) -> bool {
+        let doc = &self.tabs[i];
+        self.config.own_drafts.contains(&doc.path) && doc.disk_is_ours() == Some(true)
+    }
+
+    fn forget_own_draft(&mut self, path: &Path) {
+        let before = self.config.own_drafts.len();
+        self.config.own_drafts.retain(|p| p != path);
+        if self.config.own_drafts.len() != before {
+            self.config.save();
+        }
     }
 
     /// A draft closed with nothing drawn in it isn't worth keeping.
     fn discard_if_empty_draft(&mut self, i: usize) {
         let doc = &self.tabs[i];
-        if !self.is_draft(&doc.path) || doc.document.elements().iter().any(|e| !e.is_deleted) {
+        if doc.document.elements().iter().any(|e| !e.is_deleted) || !self.is_own_draft(i) {
             return;
         }
         let path = doc.path.clone();
         let _ = std::fs::remove_file(&path);
+        self.forget_own_draft(&path);
         self.recents.remove(&path);
         self.gallery.refresh(&self.recents);
     }
@@ -640,47 +680,55 @@ impl App {
         );
     }
 
-    /// Puts tab `tab`'s drawing at `target` (the dialog already asked before replacing a file): a
-    /// draft moves there, any other drawing is copied there. The tab then edits the new file.
+    /// Writes tab `tab`'s drawing, as the tab shows it, to `target` (the dialog already asked
+    /// before replacing a file); the tab then edits the new file. A draft the app made moves
+    /// there; any other file stays, with the latest edits written to it first, unless it changed
+    /// on disk under them (a conflict), when it's left as the outside version.
     fn save_as(&mut self, tab: u64, target: PathBuf) {
         let target = new_drawing_path(target);
         let Some(i) = self.tabs.iter().position(|d| d.tab == tab) else { return };
         if canonical(&target) == self.tabs[i].path {
-            self.save_now(i);
+            self.leave(i);
             return;
         }
-        if !self.leave(i) {
-            return;
-        }
+        self.settle(i);
         // Another tab showing the file being replaced would reload it as ours anyway.
         if let Some(j) = self.tab_of(&canonical(&target)) {
             self.close_tab(j);
         }
         let Some(i) = self.tabs.iter().position(|d| d.tab == tab) else { return };
         let from = self.tabs[i].path.clone();
-        let draft = self.is_draft(&from);
-        let result = if draft {
-            std::fs::rename(&from, &target).or_else(|_| {
-                // Across disks a rename fails; copy, then drop the draft.
-                std::fs::copy(&from, &target).and_then(|_| std::fs::remove_file(&from))
-            })
-        } else {
-            std::fs::copy(&from, &target).map(|_| ())
-        };
-        if let Err(e) = result {
-            return self.notify(format!("Couldn't save {}: {e}", file_name(&target)), true);
+        let own_draft = self.config.own_drafts.contains(&from);
+        if !own_draft && !self.tabs[i].conflict {
+            // Best effort: the edits are going to `target` anyway, and a failure here (or an
+            // outside change found now) mustn't stop that.
+            self.save(i, false);
         }
+        let doc = &mut self.tabs[i];
+        let bytes = match doc.document.save(&target) {
+            Ok(bytes) => bytes,
+            Err(e) => return self.notify(format!("Couldn't save {}: {e}", file_name(&target)), true),
+        };
         let to = canonical(&target);
-        if draft {
-            self.recents.rename(&from, &to);
+        if own_draft {
+            // Only if it still holds what the app wrote; otherwise someone else's version stays.
+            if self.is_own_draft(i) {
+                let _ = std::fs::remove_file(&from);
+                self.recents.rename(&from, &to);
+            }
+            self.forget_own_draft(&from);
         }
         self.recents.visit(&to, now_secs());
         let watcher = self.watch(&to);
         let doc = &mut self.tabs[i];
         doc.path = to.clone();
         doc._watcher = watcher;
-        doc.own_writes.clear();
+        doc.on_disk = hash(&bytes);
+        doc.seen_revision = doc.document.revision();
+        doc.save_at = None;
         doc.reload_at = None;
+        doc.conflict = false;
+        doc.copied_revision = None;
         self.gallery.refresh(&self.recents);
         self.notify(format!("Saved as {}", file_name(&to)), false);
     }
@@ -715,6 +763,11 @@ impl App {
         }
         let to = canonical(&to);
         self.recents.rename(from, &to);
+        // Still the app's draft, by another name. An open tab's expected bytes are unchanged.
+        if let Some(own) = self.config.own_drafts.iter_mut().find(|p| p.as_path() == from) {
+            *own = to.clone();
+            self.config.save();
+        }
         if let Some(i) = self.tab_of(from) {
             let watcher = self.watch(&to);
             let doc = &mut self.tabs[i];
@@ -791,9 +844,11 @@ impl App {
                 };
             }
             Command::Reload => {
-                // Edits are written first (to a copy during a conflict), so the reload may replace them.
-                if let Some(path) = self.doc().map(|d| d.path.clone()) {
-                    self.save_now(self.active);
+                // Edits are written first (to a copy during a conflict), so the reload may replace
+                // them; if they couldn't be, nothing is reloaded (the notice says why).
+                if let Some(path) = self.doc().map(|d| d.path.clone())
+                    && self.leave(self.active)
+                {
                     self.load(&path, false, true);
                 }
             }
@@ -811,11 +866,11 @@ impl App {
             Command::ShowTab(i) if !self.tabs.is_empty() => self.activate(i.min(self.tabs.len() - 1)),
             Command::ShowTab(_) => {}
             Command::CloseTab if !self.tabs.is_empty() => self.close_tab(self.active),
+            // Saving happens when the close request comes back (see `handle_close_request`), the
+            // same as for the window's close button.
             Command::CloseTab | Command::CloseWindow | Command::Quit => {
-                // Stay open if something couldn't be saved; the notice says what.
-                if self.save_all() {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                ctx.request_repaint();
             }
         }
     }
@@ -827,6 +882,14 @@ impl App {
             saved &= self.leave(i);
         }
         saved
+    }
+
+    /// The window is asked to close (its close button, Quit, ⌘⇧W): every tab is saved first, and
+    /// the window stays open if something couldn't be (the notice says what).
+    fn handle_close_request(&mut self, ctx: &Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.save_all() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
     }
 
     /// Asks where to save; the answer comes back as [`Event::ExportTo`].
@@ -910,9 +973,7 @@ impl App {
             }
             doc.reload_at = None;
             // Our own save raises file events too: recognise it by the bytes.
-            if let Ok(bytes) = std::fs::read(&doc.path)
-                && doc.own_writes.contains(&hash(&bytes))
-            {
+            if doc.disk_is_ours() == Some(true) {
                 continue;
             }
             if doc.has_unsaved_edits() {
@@ -945,7 +1006,8 @@ impl App {
             } else if doc.editor.is_busy(&doc.document) {
                 ctx.request_repaint_after(AUTOSAVE_DEBOUNCE / 3);
             } else {
-                self.save_now(i);
+                // A conflict found now pauses autosave; the copy is written when the tab is left.
+                self.save(i, false);
             }
         }
     }
@@ -954,10 +1016,24 @@ impl App {
     /// During a conflict the file on disk is someone else's, so the edits go to a copy next to it.
     /// Returns whether the edits are safe on disk; a failed write is tried again later.
     fn save_now(&mut self, i: usize) -> bool {
+        self.save(i, true)
+    }
+
+    /// [`Self::save_now`], except that during a conflict, `copy: false` leaves the edits unsaved
+    /// (and returns false) instead of writing the "(my edits)" copy. A file that changed on disk
+    /// since the app last read or wrote it is never replaced: that starts a conflict. A file
+    /// that's gone (deleted or moved away) is written again.
+    fn save(&mut self, i: usize, copy: bool) -> bool {
         let Some(doc) = self.tabs.get_mut(i) else { return true };
         doc.save_at = None;
         if !doc.document.is_dirty() {
             return true;
+        }
+        if !doc.conflict && doc.disk_is_ours() == Some(false) {
+            doc.conflict = true;
+        }
+        if doc.conflict && !copy {
+            return false;
         }
         if doc.conflict {
             if doc.copied_revision == Some(doc.document.revision()) {
@@ -987,10 +1063,7 @@ impl App {
         }
         match doc.document.save(&doc.path) {
             Ok(bytes) => {
-                doc.own_writes.push_back(hash(&bytes));
-                while doc.own_writes.len() > OWN_WRITES_KEPT {
-                    doc.own_writes.pop_front();
-                }
+                doc.on_disk = hash(&bytes);
                 true
             }
             Err(e) => {
@@ -1006,6 +1079,10 @@ impl App {
     fn keep_mine(&mut self) {
         let Some(doc) = self.doc_mut() else { return };
         doc.conflict = false;
+        // The outside version is the one to replace now.
+        if let Ok(bytes) = std::fs::read(&doc.path) {
+            doc.on_disk = hash(&bytes);
+        }
         self.save_now(self.active);
     }
 
@@ -1320,6 +1397,7 @@ impl eframe::App for App {
         }
         self.handle_events();
         self.reload_when_due(ctx);
+        self.handle_close_request(ctx);
 
         let mut commands = Vec::new();
         #[cfg(target_os = "macos")]
@@ -1837,6 +1915,33 @@ mod tests {
     }
 
     #[test]
+    fn a_save_never_replaces_an_outside_change_it_has_not_seen() {
+        let (mut app, _dir, path) = open_drawing("save-race");
+        nudge(&mut app, 3.0);
+        app.autosave(&Context::default());
+        // Changed outside, and the autosave comes due before the watcher's debounce has run.
+        std::fs::write(&path, DRAWING.replace("\"x\":0", "\"x\":500")).unwrap();
+        app.doc_mut().unwrap().save_at = Some(Instant::now());
+        app.autosave(&Context::default());
+        assert_eq!(file_x(&path), 500.0, "the outside version is kept");
+        assert!(app.doc().unwrap().conflict, "and the user gets to choose");
+    }
+
+    #[test]
+    fn save_as_during_a_conflict_saves_what_the_tab_shows() {
+        let (mut app, dir, path, _) = conflicted("save-as-conflict");
+        let tab = app.doc().unwrap().tab;
+        app.save_as(tab, dir.0.join("Mine"));
+        let saved = std::fs::canonicalize(dir.0.join("Mine.excalidraw")).unwrap();
+        assert_eq!(file_x(&saved), 3.0, "our edits, not the outside version");
+        assert_eq!(file_x(&path), 500.0, "which stays where it was");
+        assert!(!path.with_file_name("edit (my edits).excalidraw").exists(), "no copy needed");
+        let doc = app.doc().unwrap();
+        assert_eq!(doc.path, saved);
+        assert!(!doc.conflict);
+    }
+
+    #[test]
     fn closing_saves_pending_edits_at_once() {
         let (mut app, _dir, path) = open_drawing("save-on-close");
         nudge(&mut app, 9.0);
@@ -2019,6 +2124,29 @@ mod tests {
     }
 
     #[test]
+    fn only_the_app_s_own_unchanged_drafts_are_deleted_when_closed_empty() {
+        let dir = TempDir::new("foreign-draft");
+        let mut app = app_with_drafts(&dir);
+        // The drafts folder can be any folder: a file the user put there is theirs.
+        std::fs::create_dir_all(dir.0.join("drafts")).unwrap();
+        let note = dir.0.join("drafts/Note.excalidraw");
+        std::fs::write(&note, r#"{"elements":[],"appState":{"note":"mine"}}"#).unwrap();
+        app.open(&note, true);
+        pump(&mut app, |a| a.tabs.len() == 1);
+        assert_eq!(app.tabs.len(), 1);
+        app.close_tab(0);
+        assert!(note.exists(), "not made by the app: kept");
+
+        // A draft the app made, but changed on disk since, is kept too.
+        app.run(&Context::default(), Command::NewDrawing);
+        pump(&mut app, |a| a.tabs.len() == 1);
+        let draft = app.doc().unwrap().path.clone();
+        std::fs::write(&draft, r#"{"elements":[],"appState":{"note":"theirs"}}"#).unwrap();
+        app.close_tab(0);
+        assert!(draft.exists());
+    }
+
+    #[test]
     fn the_last_session_s_tabs_reopen_with_the_same_one_showing() {
         let dir = TempDir::new("session");
         let (a, b) = (write_drawing(&dir, "a.excalidraw"), write_drawing(&dir, "b.excalidraw"));
@@ -2103,6 +2231,11 @@ mod tests {
         assert_eq!(app.tabs.len(), 1, "closing would lose the edit");
         assert!(app.notice.as_ref().is_some_and(|n| n.error));
         assert!(app.doc().unwrap().save_at.is_some(), "and it's tried again");
+
+        // Reload would replace the edit with the file: not while it isn't saved.
+        app.run(&Context::default(), Command::Reload);
+        assert!(app.loading.is_empty());
+        assert_eq!(app.doc().unwrap().document.elements()[0].x, 1.0);
     }
 
     #[test]

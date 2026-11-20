@@ -19,6 +19,9 @@ pub struct Config {
     pub settings: Settings,
     /// The tabs open when the app last changed them, to reopen on launch.
     pub session: Session,
+    /// The drafts New Drawing created (canonical paths). Only these are ever deleted, when closed
+    /// empty: the drafts folder can be any folder, with the user's own files in it.
+    pub own_drafts: Vec<PathBuf>,
     /// Where the settings are saved; `None` keeps them in memory only (tests).
     #[serde(skip)]
     path: Option<PathBuf>,
