@@ -16,7 +16,7 @@ use crate::{
     findex::generate_key_between,
     history::{ElementState, History},
     markdown::{self, Markdown},
-    random::{now_ms, random_integer},
+    random::{now_ms, random_id, random_integer},
 };
 
 /// The on-disk container of a drawing. Saving keeps the container it was loaded from.
@@ -143,13 +143,29 @@ impl Document {
         let raw_elements = match root.get_mut("elements") {
             Some(Value::Array(a)) => std::mem::take(a),
             Some(_) => return Err(Error::Format("`elements` is not an array".into())),
-            None => Vec::new(),
+            None => return Err(Error::Format("the drawing has no `elements` array".into())),
         };
         let mut raw = Vec::with_capacity(raw_elements.len());
         let mut elements = Vec::with_capacity(raw_elements.len());
-        for v in raw_elements {
-            let el = Element::deserialize(&v)?;
-            let Value::Object(map) = v else { unreachable!("deserialising an Element needs an object") };
+        let mut index = HashMap::with_capacity(raw_elements.len());
+        for (i, v) in raw_elements.into_iter().enumerate() {
+            // Checked first: serde would also read an `Element` from an array.
+            if !v.is_object() {
+                return Err(Error::Format(format!("element {i} is not a JSON object")));
+            }
+            let mut el = Element::deserialize(&v).map_err(|e| {
+                let id = v.get("id").and_then(Value::as_str).map(|id| format!(" (`{id}`)")).unwrap_or_default();
+                Error::Format(format!("element {i}{id}: {e}"))
+            })?;
+            let Value::Object(mut map) = v else { unreachable!("checked above") };
+            // Like Excalidraw's `restoreElements`: a repeated id gets a fresh random one. Only in
+            // memory: the document is not dirty, an untouched file is written back as it was, and
+            // the new id is saved with the first edit.
+            if index.contains_key(&el.id) {
+                el.id = random_id();
+                map.insert("id".into(), Value::String(el.id.clone()));
+            }
+            index.insert(el.id.clone(), i);
             elements.push(el);
             raw.push(map);
         }
@@ -159,7 +175,6 @@ impl Document {
         scene.elements = elements;
         scene.app_state = app_state;
         scene.files = Arc::new(files);
-        let index = scene.elements.iter().enumerate().map(|(i, e)| (e.id.clone(), i)).collect();
         Ok(Document {
             format,
             layout,
@@ -450,8 +465,14 @@ impl Document {
         self.scene.elements.iter().map(|e| e.id.clone()).collect()
     }
 
-    /// Reorder the elements. `order[new]` is the old position.
-    pub(crate) fn permute(&mut self, order: &[usize]) {
+    /// Reorder the elements. `order[new]` is the old position. Does nothing and returns `false`
+    /// unless `order` uses every position exactly once.
+    pub(crate) fn permute(&mut self, order: &[usize]) -> bool {
+        let mut seen = vec![false; self.raw.len()];
+        if order.len() != seen.len() || !order.iter().all(|&i| i < seen.len() && !std::mem::replace(&mut seen[i], true))
+        {
+            return false;
+        }
         let scene = Arc::make_mut(&mut self.scene);
         scene.invalidate();
         let old_elements = std::mem::take(&mut scene.elements);
@@ -463,6 +484,7 @@ impl Document {
             self.raw.push(slots_raw[i].take().expect("each element is moved once"));
         }
         self.reindex();
+        true
     }
 
     /// Write `appState.viewBackgroundColor` without an undo entry of its own.
@@ -481,7 +503,8 @@ impl Document {
         self.touch();
     }
 
-    /// Put the elements into `ids` order. `ids` must be a permutation of the current ids.
+    /// Put the elements into `ids` order. Does nothing and returns `false` unless `ids` is a
+    /// permutation of the current ids.
     pub(crate) fn permute_ids(&mut self, ids: &[String]) -> bool {
         if ids.len() != self.raw.len() {
             return false;
@@ -493,8 +516,7 @@ impl Document {
             let Some(&i) = pos.get(id.as_str()) else { return false };
             order.push(i);
         }
-        self.permute(&order);
-        true
+        self.permute(&order)
     }
 
     /// Drop selected ids that no longer exist or are deleted.

@@ -167,3 +167,19 @@ fn obsidian_text_elements_section_follows_the_text() {
     let saved = String::from_utf8(doc.to_bytes().unwrap()).unwrap();
     assert!(!saved.contains("^t1xxxxxx"), "{saved}");
 }
+
+#[test]
+fn malformed_drawings_are_errors_and_repeated_ids_are_renamed_in_memory() {
+    // Not a drawing, and an element serde could read from an array: errors, not a panic.
+    assert!(Document::load_str(r#"{"type":"excalidraw"}"#).is_err());
+    assert!(Document::load_str(r#"{"elements":[["a","rectangle"]]}"#).is_err());
+    // A repeated id gets a fresh one, like `restoreElements`; the untouched file is unchanged.
+    let text = r#"{"elements":[{"id":"a","type":"rectangle"},{"id":"a","type":"ellipse"}]}"#;
+    let mut doc = Document::load_str(text).unwrap();
+    let ids = doc.element_ids();
+    assert!(ids[0] == "a" && ids[1] != "a" && !doc.is_dirty());
+    assert_eq!(doc.raw_element(&ids[1]).unwrap()["id"], ids[1].as_str());
+    assert_eq!(doc.to_bytes().unwrap(), text.as_bytes());
+    assert!(doc.permute_ids(&[ids[1].clone(), ids[0].clone()]));
+    assert!(!doc.permute_ids(&[ids[0].clone(), ids[0].clone()]), "not a permutation");
+}

@@ -5,6 +5,11 @@
 
 use std::collections::BTreeMap;
 
+use excalidraw_render::{
+    fence::{Lang, drawing_block},
+    obsidian::decompress,
+};
+
 use crate::Error;
 
 /// A parsed Obsidian file: the text before the block, the block's flavour and layout, the text after.
@@ -22,19 +27,16 @@ pub(crate) struct Markdown {
     pub chunk_separator: &'static str,
 }
 
-/// Split an Obsidian file into its text, the drawing JSON and the layout of the block.
+/// Split an Obsidian file into its text, the drawing JSON and the layout of the block. The block
+/// is the one the Obsidian plugin reads (see [`excalidraw_render::fence`]).
 pub(crate) fn parse(text: &str) -> Result<(Markdown, String), Error> {
-    let (lang, body_start, body_end) = if let Some((s, e)) = find_block(text, "compressed-json") {
-        ("compressed-json", s, e)
-    } else if let Some((s, e)) = find_block(text, "json") {
-        ("json", s, e)
-    } else {
-        return Err(Error::Format("no compressed-json or json drawing block found".into()));
-    };
+    let block =
+        drawing_block(text).ok_or_else(|| Error::Format("no compressed-json or json drawing block found".into()))?;
+    let (body_start, body_end) = (block.body.start, block.body.end);
     let body = &text[body_start..body_end];
     let trimmed_end = body.trim_end();
     let tail = &body[trimmed_end.len()..];
-    let compressed = lang == "compressed-json";
+    let compressed = block.lang == Lang::CompressedJson;
 
     let (json, chunk, chunk_separator) = if compressed {
         let lines: Vec<&str> = trimmed_end.trim_start().split('\n').map(str::trim).collect();
@@ -42,12 +44,7 @@ pub(crate) fn parse(text: &str) -> Result<(Markdown, String), Error> {
         let chunk =
             if non_empty.len() > 1 { non_empty[0].len() } else { 1024.max(non_empty.first().map_or(0, |l| l.len())) };
         let separator = if lines.len() > 1 && lines[1].is_empty() { "\n\n" } else { "\n" };
-        let b64: String = trimmed_end.chars().filter(|c| !c.is_whitespace()).collect();
-        let units = lz_str::decompress_from_base64(&b64)
-            .ok_or_else(|| Error::Format("could not decompress the compressed-json block".into()))?;
-        let json = String::from_utf16(&units)
-            .map_err(|_| Error::Format("compressed-json block is not valid UTF-16".into()))?;
-        (json, chunk, separator)
+        (decompress(trimmed_end)?, chunk, separator)
     } else {
         (trimmed_end.to_string(), 0, "\n")
     };
@@ -63,28 +60,6 @@ pub(crate) fn parse(text: &str) -> Result<(Markdown, String), Error> {
         },
         json,
     ))
-}
-
-/// `(body start, body end)` of the first ```` ```lang ```` block.
-fn find_block(text: &str, lang: &str) -> Option<(usize, usize)> {
-    let fence = format!("```{lang}");
-    let mut search = 0;
-    while let Some(rel) = text[search..].find(&fence) {
-        let start = search + rel;
-        let after = start + fence.len();
-        let rest = &text[after..];
-        let line_end = rest.find('\n')?;
-        // The info string must end here (so `json` does not match `jsonc`), and the fence must
-        // start its line.
-        let at_line_start = start == 0 || text[..start].ends_with('\n');
-        if rest[..line_end].trim().is_empty() && at_line_start {
-            let body_start = after + line_end + 1;
-            let end = text[body_start..].find("```")?;
-            return Some((body_start, body_start + end));
-        }
-        search = after;
-    }
-    None
 }
 
 impl Markdown {

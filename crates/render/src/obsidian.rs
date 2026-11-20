@@ -1,41 +1,29 @@
 //! Obsidian's `.excalidraw.md`: the drawing JSON lives in a fenced code block, either
 //! `compressed-json` (LZ-String `compressToBase64`) or plain `json`.
 
-use crate::Error;
+use crate::{
+    Error,
+    fence::{Lang, drawing_block},
+};
 
-/// Pull the drawing JSON out of an Obsidian Excalidraw markdown file.
+/// Pull the drawing JSON out of an Obsidian Excalidraw markdown file (see [`crate::fence`] for
+/// which block that is).
 pub fn extract_json(markdown: &str) -> Result<String, Error> {
-    if let Some(block) = fenced_block(markdown, "compressed-json") {
-        let b64: String = block.chars().filter(|c| !c.is_whitespace()).collect();
-        let units = lz_str::decompress_from_base64(&b64)
-            .ok_or_else(|| Error::Format("could not decompress the compressed-json block".into()))?;
-        return String::from_utf16(&units)
-            .map_err(|_| Error::Format("compressed-json block is not valid UTF-16".into()));
+    let block = drawing_block(markdown)
+        .ok_or_else(|| Error::Format("no compressed-json or json drawing block found".into()))?;
+    let body = &markdown[block.body];
+    match block.lang {
+        Lang::Json => Ok(body.to_string()),
+        Lang::CompressedJson => decompress(body),
     }
-    if let Some(block) = fenced_block(markdown, "json") {
-        return Ok(block.to_string());
-    }
-    Err(Error::Format("no compressed-json or json drawing block found".into()))
 }
 
-/// The content of the first ```` ```lang ```` fenced block.
-fn fenced_block<'a>(text: &'a str, lang: &str) -> Option<&'a str> {
-    let fence = format!("```{lang}");
-    let mut search = 0;
-    while let Some(rel) = text[search..].find(&fence) {
-        let start = search + rel;
-        let after = start + fence.len();
-        // The info string must end here (so `json` does not match `jsonc`).
-        let rest = &text[after..];
-        let line_end = rest.find('\n')?;
-        if rest[..line_end].trim().is_empty() {
-            let body = &rest[line_end + 1..];
-            let end = body.find("```")?;
-            return Some(&body[..end]);
-        }
-        search = after;
-    }
-    None
+/// Decode a `compressed-json` body (LZ-String base64, whitespace ignored).
+pub fn decompress(body: &str) -> Result<String, Error> {
+    let b64: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    let units = lz_str::decompress_from_base64(&b64)
+        .ok_or_else(|| Error::Format("could not decompress the compressed-json block".into()))?;
+    String::from_utf16(&units).map_err(|_| Error::Format("compressed-json block is not valid UTF-16".into()))
 }
 
 #[cfg(test)]

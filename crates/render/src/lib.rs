@@ -9,11 +9,12 @@
 mod arrow;
 pub mod color;
 pub mod display;
+pub mod fence;
 mod freedraw;
 mod image;
 mod linear;
 pub mod model;
-mod obsidian;
+pub mod obsidian;
 mod raster;
 mod renderer;
 pub mod rough;
@@ -111,6 +112,16 @@ pub fn load_str(text: &str) -> Result<Scene, Error> {
         &owned
     };
     let mut scene: Scene = serde_json::from_str(json)?;
+    if scene.elements.is_empty() {
+        // `Scene` defaults a missing `elements`; a drawing must have the array (like the editor).
+        #[derive(serde::Deserialize)]
+        struct Drawing {
+            #[allow(dead_code)]
+            elements: Vec<serde::de::IgnoredAny>,
+        }
+        serde_json::from_str::<Drawing>(json)
+            .map_err(|_| Error::Format("the drawing has no `elements` array".into()))?;
+    }
     // Like Excalidraw's `restoreElements`: drop deleted, legacy `selection` and invisibly small elements.
     scene.elements.retain(|e| !e.is_deleted && e.kind != "selection" && !e.is_invisibly_small());
     Ok(scene)
