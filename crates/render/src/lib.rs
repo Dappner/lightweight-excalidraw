@@ -68,6 +68,13 @@ pub enum Error {
     Io(std::io::Error),
     Json(serde_json::Error),
     Format(String),
+    /// [`render_to_pixmap`]: the scene has nothing to draw.
+    Empty,
+    /// [`render_to_pixmap`]: the image would be `width` x `height` pixels, over [`MAX_EXPORT_PIXELS`].
+    TooLarge {
+        width: u64,
+        height: u64,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -76,6 +83,15 @@ impl std::fmt::Display for Error {
             Error::Io(e) => write!(f, "{e}"),
             Error::Json(e) => write!(f, "invalid excalidraw JSON: {e}"),
             Error::Format(m) => f.write_str(m),
+            Error::Empty => f.write_str("the drawing is empty"),
+            Error::TooLarge { width, height } if width.max(height) == &u64::MAX => {
+                f.write_str("the drawing is too large to export: its size is not a finite number")
+            }
+            Error::TooLarge { width, height } => write!(
+                f,
+                "the drawing is {width}×{height} px at this scale, over the limit of {MAX_EXPORT_PIXELS} pixels \
+                 (16384×16384); export at a smaller scale"
+            ),
         }
     }
 }
@@ -172,19 +188,31 @@ pub fn render(scene: &Scene, pixmap: &mut tiny_skia::PixmapMut<'_>, transform: t
     raster::draw(scene.display(), pixmap, transform);
 }
 
-/// Render the whole scene to a new pixmap, cropped to its bounds plus padding.
-pub fn render_to_pixmap(scene: &Scene, opts: &ExportOptions) -> Option<tiny_skia::Pixmap> {
-    let b = scene.bounds()?;
-    let w = ((b.width() + 2.0 * opts.padding) * opts.scale).ceil().max(1.0) as u32;
-    let h = ((b.height() + 2.0 * opts.padding) * opts.scale).ceil().max(1.0) as u32;
-    let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
+/// Most pixels [`render_to_pixmap`] allocates: 16384 x 16384 (1 GiB of RGBA), the canvas area
+/// limit of Safari and Chrome.
+pub const MAX_EXPORT_PIXELS: u64 = 16384 * 16384;
+
+/// Render the whole scene to a new pixmap, cropped to its bounds plus padding. Fails with
+/// [`Error::Empty`] when there is nothing to draw and [`Error::TooLarge`] when the image would be
+/// over [`MAX_EXPORT_PIXELS`].
+pub fn render_to_pixmap(scene: &Scene, opts: &ExportOptions) -> Result<tiny_skia::Pixmap, Error> {
+    let b = scene.bounds().ok_or(Error::Empty)?;
+    // Sized in f32 as before (so normal exports keep their exact size); a huge scene or scale then
+    // becomes infinity, which the budget check rejects. The area is computed in f64.
+    let side = |extent: f32| f64::from(((extent + 2.0 * opts.padding) * opts.scale).ceil().max(1.0));
+    let (w, h) = (side(b.width()), side(b.height()));
+    let too_large = Error::TooLarge { width: w as u64, height: h as u64 };
+    if w * h > MAX_EXPORT_PIXELS as f64 {
+        return Err(too_large);
+    }
+    let mut pixmap = tiny_skia::Pixmap::new(w as u32, h as u32).ok_or(too_large)?;
     if opts.background {
         pixmap.fill(scene.background());
     }
     let transform = tiny_skia::Transform::from_translate(opts.padding - b.min_x, opts.padding - b.min_y)
         .post_scale(opts.scale, opts.scale);
     render(scene, &mut pixmap.as_mut(), transform);
-    Some(pixmap)
+    Ok(pixmap)
 }
 
 /// Render the whole scene as a standalone SVG document, cropped to its bounds plus padding.

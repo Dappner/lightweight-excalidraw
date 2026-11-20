@@ -36,8 +36,8 @@ pub struct ImagePaint {
     /// Decoded pixels, `None` when the data is missing or in an unsupported format (the element is
     /// then drawn as a grey placeholder, like Excalidraw's canvas does).
     pub pixmap: Option<Arc<tiny_skia::Pixmap>>,
-    /// The original `data:` URL, embedded as is in SVG output.
-    pub data_url: Option<Arc<str>>,
+    /// The image file the pixels were decoded from, for SVG output; present whenever `pixmap` is.
+    pub encoded: Option<EncodedImage>,
     pub width: f32,
     pub height: f32,
     pub natural: Option<(u32, u32)>,
@@ -48,6 +48,22 @@ pub struct ImagePaint {
     pub radius: f32,
     /// Mirrored horizontally / vertically.
     pub flip: (bool, bool),
+}
+
+/// An embedded image's original file: bytes that decoded successfully and the MIME type of the
+/// format they were detected as, never the file's own `data:` URL text.
+#[derive(Debug, Clone)]
+pub struct EncodedImage {
+    pub mime: &'static str,
+    pub bytes: Arc<[u8]>,
+}
+
+impl EncodedImage {
+    /// A canonical `data:<mime>;base64,<bytes>` URL (only base64 characters after the header).
+    pub fn data_url(&self) -> String {
+        use base64::Engine;
+        format!("data:{};base64,{}", self.mime, base64::engine::general_purpose::STANDARD.encode(&self.bytes))
+    }
 }
 
 #[derive(Debug, Clone)]

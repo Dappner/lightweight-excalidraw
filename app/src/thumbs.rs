@@ -145,7 +145,11 @@ fn render(key: &Key, cache: Option<&Path>) -> Rendered {
     let padding = 0.06 * w.max(h);
     let scale = (SIZE[0] as f32 / (w + 2.0 * padding)).min(SIZE[1] as f32 / (h + 2.0 * padding)).min(MAX_SCALE);
     let opts = ExportOptions { scale, padding, background: true };
-    let Some(pixmap) = excalidraw_render::render_to_pixmap(&scene, &opts) else { return Rendered::Empty };
+    let pixmap = match excalidraw_render::render_to_pixmap(&scene, &opts) {
+        Ok(pixmap) => pixmap,
+        Err(excalidraw_render::Error::Empty) => return Rendered::Empty,
+        Err(_) => return Rendered::Failed,
+    };
     if let (Some(dir), Some(file)) = (cache, cached) {
         let _ = std::fs::create_dir_all(dir);
         // Older versions of this file's thumbnail are no longer needed.

@@ -46,8 +46,17 @@ fn flatness(points: &[Point], offset: usize) -> f64 {
     ux + uy
 }
 
-fn bezier_with_splitting(points: &[Point], offset: usize, tolerance: f64, out: &mut Vec<Point>) {
-    if flatness(points, offset) < tolerance {
+/// Deepest a Bezier is halved while flattening (points-on-curve has no limit). Each halving cuts
+/// the flatness about 16-fold, so 16 levels cover curves bulging some 4e9 units at tolerance 1;
+/// without it a file-supplied huge (or infinite) curve splits into billions of points or recurses
+/// until the stack overflows.
+const MAX_SPLIT_DEPTH: u32 = 16;
+
+/// `getPointsOnBezierCurveWithSplitting`.
+fn split_bezier(points: &[Point], offset: usize, tolerance: f64, out: &mut Vec<Point>, depth: u32) {
+    let flatness = flatness(points, offset);
+    // A NaN flatness (non-finite input) counts as flat.
+    if flatness < tolerance || flatness.is_nan() || depth >= MAX_SPLIT_DEPTH {
         let p0 = points[offset];
         if let Some(&last) = out.last() {
             if distance(last, p0) > 1.0 {
@@ -69,8 +78,8 @@ fn bezier_with_splitting(points: &[Point], offset: usize, tolerance: f64, out: &
         let r1 = lerp(q1, q2, t);
         let r2 = lerp(q2, q3, t);
         let red = lerp(r1, r2, t);
-        bezier_with_splitting(&[p1, q1, r1, red], 0, tolerance, out);
-        bezier_with_splitting(&[red, r2, q3, p4], 0, tolerance, out);
+        split_bezier(&[p1, q1, r1, red], 0, tolerance, out, depth + 1);
+        split_bezier(&[red, r2, q3, p4], 0, tolerance, out, depth + 1);
     }
 }
 
@@ -109,7 +118,7 @@ pub fn points_on_bezier_curves(points: &[Point], tolerance: f64, distance: Optio
     let mut out = Vec::new();
     let num_segments = (points.len().saturating_sub(1)) / 3;
     for i in 0..num_segments {
-        bezier_with_splitting(points, i * 3, tolerance, &mut out);
+        split_bezier(points, i * 3, tolerance, &mut out, 0);
     }
     match distance {
         Some(d) if d > 0.0 && !out.is_empty() => {

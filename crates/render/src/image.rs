@@ -6,26 +6,29 @@ use base64::Engine;
 use tiny_skia::Pixmap;
 
 use crate::{
-    display::ImagePaint,
+    display::{EncodedImage, ImagePaint},
     model::Element,
     shape::{Built, ShapeContext, box_bounds, corner_radius},
 };
 
-/// Decode a `data:` URL into pixels. Supports PNG and JPEG; anything else (SVG, WebP, GIF, broken
-/// data) returns `None` and the element is drawn as a placeholder.
-pub fn decode_data_url(data_url: &str) -> Option<Pixmap> {
+/// Decode a `data:` URL into pixels plus the verified original bytes (for SVG export). Supports
+/// PNG and JPEG; anything else (SVG, WebP, GIF, broken data) returns `None` and the element is
+/// drawn as a placeholder.
+pub fn decode_data_url(data_url: &str) -> Option<(Pixmap, EncodedImage)> {
     let rest = data_url.strip_prefix("data:")?;
     let (header, payload) = rest.split_once(',')?;
     if !header.contains(";base64") {
         return None;
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(payload.trim()).ok()?;
-    decode_bytes(&bytes)
+    let (pixmap, mime) = decode_bytes(&bytes)?;
+    Some((pixmap, EncodedImage { mime, bytes: bytes.into() }))
 }
 
-fn decode_bytes(bytes: &[u8]) -> Option<Pixmap> {
+/// The pixels and the MIME type of what the bytes actually are.
+fn decode_bytes(bytes: &[u8]) -> Option<(Pixmap, &'static str)> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-        return Pixmap::decode_png(bytes).ok();
+        return Some((Pixmap::decode_png(bytes).ok()?, "image/png"));
     }
     if bytes.starts_with(&[0xFF, 0xD8]) {
         let mut decoder = jpeg_decoder::Decoder::new(bytes);
@@ -62,7 +65,7 @@ fn decode_bytes(bytes: &[u8]) -> Option<Pixmap> {
                 }
             }
         }
-        return Some(pixmap);
+        return Some((pixmap, "image/jpeg"));
     }
     None
 }
@@ -70,13 +73,13 @@ fn decode_bytes(bytes: &[u8]) -> Option<Pixmap> {
 pub fn build_image(el: &Element, ctx: &ShapeContext) -> Option<Built> {
     let file = el.file_id.as_deref().and_then(|id| ctx.scene.files.get(id));
     let data_url = file.and_then(|f| f.data_url.as_deref());
-    let pixmap = data_url.and_then(decode_data_url);
+    let (pixmap, encoded) = data_url.and_then(decode_data_url).unzip();
     let natural = pixmap.as_ref().map(|p| (p.width(), p.height()));
     let radius = if el.roundness.is_some() { corner_radius(el.width.min(el.height), el) } else { 0.0 };
     let scale = el.scale.unwrap_or([1.0, 1.0]);
     let paint = ImagePaint {
         pixmap: pixmap.map(Arc::new),
-        data_url: data_url.filter(|u| u.starts_with("data:")).map(Arc::from),
+        encoded,
         width: el.width as f32,
         height: el.height as f32,
         natural,
@@ -107,9 +110,23 @@ mod tests {
         let scene = crate::load_str(text).unwrap();
         for (id, (w, h)) in [("png1", (160, 100)), ("jpg1", (120, 120))] {
             let url = scene.files[id].data_url.as_deref().unwrap();
-            let pixmap = decode_data_url(url).unwrap_or_else(|| panic!("{id} did not decode"));
+            let (pixmap, encoded) = decode_data_url(url).unwrap_or_else(|| panic!("{id} did not decode"));
             assert_eq!((pixmap.width(), pixmap.height()), (w, h), "{id}");
+            assert_eq!(encoded.data_url(), url, "{id}: the canonical URL of a normal data URL is the same");
         }
+    }
+
+    #[test]
+    fn svg_embeds_a_canonical_url_not_the_files_text() {
+        let text = include_str!("../../../tests/fixtures/synthetic/images.excalidraw");
+        let url = crate::load_str(text).unwrap().files["png1"].data_url.clone().unwrap();
+        let payload = url.split_once(',').unwrap().1;
+        // Still a decodable PNG, but the header breaks out of the `href` attribute.
+        let evil = format!("data:image/png\\\"/><script>alert(1)</script><x a=\\\";base64,{payload}");
+        let scene = crate::load_str(&text.replace(&url, &evil)).unwrap();
+        let svg = crate::render_to_svg(&scene, &crate::ExportOptions::default());
+        assert!(!svg.contains("<script"), "markup from the file reached the SVG");
+        assert!(svg.contains(&format!("href=\"data:image/png;base64,{payload}\"")));
     }
 
     #[test]

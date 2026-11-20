@@ -107,6 +107,14 @@ fn straight_hachure_lines(polygons: &[Vec<Point>], gap: f64, step_offset: f64) -
     if edges.is_empty() {
         return lines;
     }
+    // hachure-fill scans every `step_offset` (usually 1 unit) from the top to the bottom with no
+    // limit; a file-supplied shape millions of units tall (or with a non-finite size) is left unfilled.
+    let top = edges[0].ymin;
+    let bottom = edges.iter().fold(f64::NEG_INFINITY, |m, e| m.max(e.ymax));
+    let scans = (bottom - top) / step_offset;
+    if scans.is_nan() || scans > MAX_SCAN_STEPS as f64 {
+        return Vec::new();
+    }
 
     let mut active: Vec<(f64, Edge)> = Vec::new();
     let mut y = edges[0].ymin;
@@ -155,9 +163,22 @@ fn straight_hachure_lines(polygons: &[Vec<Point>], gap: f64, step_offset: f64) -
             e.x += step_offset * e.islope;
         }
         iteration += 1;
+        // Far from the origin `y += step_offset` can stop advancing, and many crossing edges can
+        // emit many lines per scan line: give up on the fill rather than loop or allocate without end.
+        if iteration > 2 * MAX_SCAN_STEPS || lines.len() > MAX_LINES {
+            return Vec::new();
+        }
     }
     lines
 }
+
+/// Most scan lines one fill may take (hachure-fill has no limit): a shape a million units tall at
+/// the usual step of 1. Real drawings are a few thousand to a hundred thousand units across.
+const MAX_SCAN_STEPS: u64 = 1_000_000;
+
+/// Most hachure lines one fill may produce: a 10,000-unit square with Excalidraw's thinnest stroke
+/// (gap 4) has about 3,500, so this is only reached by absurd sizes or file-supplied tiny gaps.
+const MAX_LINES: usize = 200_000;
 
 /// `Math.round`: rounds half up (towards +infinity), unlike `f64::round`.
 fn js_round(x: f64) -> f64 {

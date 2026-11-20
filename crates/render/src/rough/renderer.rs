@@ -56,9 +56,21 @@ pub struct EllipseResult {
     pub opset: OpSet,
 }
 
+/// Most steps round an ellipse (Rough.js has no limit). With the default `curveStepCount` of 9 it
+/// is reached at an RMS radius of about 39 million units, so real drawings never get near it; it
+/// keeps a file-supplied absurd size (or an infinite circumference estimate) from making the step
+/// zero and the point loop endless.
+const MAX_ELLIPSE_STEPS: f64 = 10_000.0;
+
+/// Most iterations of one point loop in [`compute_ellipse_points`]: a step count of
+/// [`MAX_ELLIPSE_STEPS`] at the quarter step the roughness-0 loop uses, plus slack. It only bites
+/// when the angle stops advancing (a huge file-supplied roughness pushes the start angle so far
+/// that `angle + increment == angle`).
+const MAX_ELLIPSE_LOOP: usize = 4 * MAX_ELLIPSE_STEPS as usize + 8;
+
 pub fn generate_ellipse_params(width: f64, height: f64, o: &mut Options) -> EllipseParams {
     let psq = (PI * 2.0 * (((width / 2.0).powi(2) + (height / 2.0).powi(2)) / 2.0).sqrt()).sqrt();
-    let step_count = o.curve_step_count.max(o.curve_step_count / 200f64.sqrt() * psq).ceil();
+    let step_count = o.curve_step_count.max(o.curve_step_count / 200f64.sqrt() * psq).ceil().min(MAX_ELLIPSE_STEPS);
     let increment = (PI * 2.0) / step_count;
     let mut rx = (width / 2.0).abs();
     let mut ry = (height / 2.0).abs();
@@ -282,7 +294,7 @@ fn compute_ellipse_points(
         let increment = increment / 4.0;
         all_points.push([cx + rx * (-increment).cos(), cy + ry * (-increment).sin()]);
         let mut angle = 0.0;
-        while angle <= PI * 2.0 {
+        while angle <= PI * 2.0 && core_points.len() < MAX_ELLIPSE_LOOP {
             let p = [cx + rx * angle.cos(), cy + ry * angle.sin()];
             core_points.push(p);
             all_points.push(p);
@@ -304,7 +316,7 @@ fn compute_ellipse_points(
         }
         let end_angle = PI * 2.0 + rad_offset - 0.01;
         let mut angle = rad_offset;
-        while angle < end_angle {
+        while angle < end_angle && core_points.len() < MAX_ELLIPSE_LOOP {
             let x = offset_opt(offset, o, 1.0) + cx + rx * angle.cos();
             let y = offset_opt(offset, o, 1.0) + cy + ry * angle.sin();
             let p = [x, y];

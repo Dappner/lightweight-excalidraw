@@ -44,7 +44,7 @@ fn output_size_matches_excalidraw_reference() {
         }
         let scene = load(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let pixmap = render_to_pixmap(&scene, &ExportOptions { scale: 2.0, ..ExportOptions::default() })
-            .unwrap_or_else(|| panic!("{}: empty render", path.display()));
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         assert_eq!((pixmap.width(), pixmap.height()), png_size(&reference), "{}", path.display());
         checked += 1;
     }
@@ -138,4 +138,31 @@ fn degenerate_elements_do_not_panic() {
     let pixmap = render_to_pixmap(&scene, &ExportOptions::default()).expect("something to draw");
     assert!(pixmap.width() > 0);
     let _ = render_to_svg(&scene, &ExportOptions::default());
+}
+
+#[test]
+fn absurd_sizes_build_quickly_and_refuse_to_export() {
+    // Huge ellipses (step count / non-advancing angle), a tall hachured rounded rectangle (scan
+    // lines, Bezier splitting), an infinite width and a huge roughness: each used to loop or
+    // allocate without end.
+    let el = |id: &str, kind: &str, w: &str, h: &str, roughness: &str| {
+        format!(
+            r##"{{"id":"{id}","type":"{kind}","x":0,"y":0,"width":{w},"height":{h},"angle":0,"strokeColor":"#000",
+            "backgroundColor":"#f00","fillStyle":"hachure","strokeWidth":1,"strokeStyle":"solid","roughness":{roughness},
+            "opacity":100,"seed":7,"roundness":{{"type":3}}}}"##
+        )
+    };
+    let elements = [
+        el("a", "ellipse", "1e15", "1e15", "1"),
+        el("b", "ellipse", "1e150", "1e150", "1"),
+        el("c", "rectangle", "100", "1e15", "1"),
+        el("d", "rectangle", "1e300", "1e300", "1"),
+        el("e", "ellipse", "100", "100", "2e16"),
+    ];
+    let json = format!(r#"{{"type":"excalidraw","elements":[{}],"appState":{{}}}}"#, elements.join(","));
+    let scene = excalidraw_render::load_str(&json).unwrap();
+    let mut viewport = excalidraw_render::tiny_skia::Pixmap::new(64, 64).unwrap();
+    excalidraw_render::render(&scene, &mut viewport.as_mut(), excalidraw_render::tiny_skia::Transform::identity());
+    let err = render_to_pixmap(&scene, &ExportOptions::default()).unwrap_err();
+    assert!(matches!(err, excalidraw_render::Error::TooLarge { .. }), "{err}");
 }

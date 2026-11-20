@@ -16,6 +16,26 @@ fn num(v: f32) -> String {
     if s.is_empty() || s == "-0" { "0".into() } else { s.into() }
 }
 
+/// Escape `s` for an XML attribute value or text node. Every string the writer emits that is not
+/// a number, a hex colour or a generated id goes through this.
+fn escape(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains(['&', '<', '>', '"', '\'']) {
+        return s.into();
+    }
+    let mut out = String::with_capacity(s.len() + 16);
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out.into()
+}
+
 fn path_data(path: &Path) -> String {
     let mut d = String::new();
     for seg in path.segments() {
@@ -170,8 +190,8 @@ fn write_image(out: &mut String, image: &ImagePaint, opacity: f32, clip_id: &mut
         None
     };
     let op = if opacity < 0.999 { format!(" opacity=\"{opacity:.3}\"") } else { String::new() };
-    match (&image.pixmap, &image.data_url, image.natural) {
-        (Some(pm), Some(url), Some(_)) => {
+    match (&image.pixmap, &image.encoded, image.natural) {
+        (Some(pm), Some(encoded), Some(_)) => {
             let t = image_transform(image, (pm.width(), pm.height()));
             let _ = write!(out, "<g");
             if let Some(id) = clip {
@@ -179,7 +199,8 @@ fn write_image(out: &mut String, image: &ImagePaint, opacity: f32, clip_id: &mut
             }
             let _ = writeln!(
                 out,
-                "><image href=\"{url}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" transform=\"matrix({} {} {} {} {} {})\"{op}/></g>",
+                "><image href=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" transform=\"matrix({} {} {} {} {} {})\"{op}/></g>",
+                escape(&encoded.data_url()),
                 pm.width(),
                 pm.height(),
                 num(t.sx),

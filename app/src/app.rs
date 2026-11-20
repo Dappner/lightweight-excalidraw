@@ -1300,7 +1300,7 @@ fn export_file(scene: &Scene, target: &Path) -> Result<(), String> {
     if target.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         std::fs::write(target, excalidraw_render::render_to_svg(scene, &opts)).map_err(|e| e.to_string())
     } else {
-        let pixmap = excalidraw_render::render_to_pixmap(scene, &opts).ok_or("the drawing is empty")?;
+        let pixmap = excalidraw_render::render_to_pixmap(scene, &opts).map_err(|e| e.to_string())?;
         pixmap.save_png(target).map_err(|e| e.to_string())
     }
 }

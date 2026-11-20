@@ -27,8 +27,8 @@ fn main() -> ExitCode {
         std::fs::write(output, excalidraw_render::render_to_svg(&scene, &opts)).map_err(|e| e.to_string())
     } else {
         match excalidraw_render::render_to_pixmap(&scene, &opts) {
-            Some(p) => p.save_png(output).map_err(|e| e.to_string()),
-            None => Err("empty scene".into()),
+            Ok(p) => p.save_png(output).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
         }
     };
     if let Err(e) = result {
