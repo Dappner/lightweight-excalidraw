@@ -60,6 +60,16 @@ const TEXT: Icon = Icon {
     stroke: 1.5,
     paths: &["M4 20L7 20", "M14 20L21 20", "M6.9 15L13.8 15", "M10.2 6.3L16 20", "M5 20L11 4L13 4L20 20"],
 };
+const IMAGE: Icon = Icon {
+    view: 20.0,
+    stroke: 1.25,
+    paths: &[
+        "M12.5 6.667h.01",
+        "M4.91 2.625h10.18a2.284 2.284 0 0 1 2.285 2.284v10.182a2.284 2.284 0 0 1-2.284 2.284H4.909a2.284 2.284 0 0 1-2.284-2.284V4.909a2.284 2.284 0 0 1 2.284-2.284Z",
+        "m3.333 12.5 3.334-3.333c.773-.745 1.726-.745 2.5 0l4.166 4.166",
+        "m11.667 11.667.833-.834c.774-.744 1.726-.744 2.5 0l1.667 1.667",
+    ],
+};
 const ERASER: Icon = Icon {
     view: 24.0,
     stroke: 1.5,
@@ -175,6 +185,7 @@ impl Glyph {
             Glyph::Tool(Tool::Line) => &LINE,
             Glyph::Tool(Tool::Freedraw) => &FREEDRAW,
             Glyph::Tool(Tool::Text) => &TEXT,
+            Glyph::Tool(Tool::Image) => &IMAGE,
             Glyph::Tool(Tool::Eraser) => &ERASER,
             Glyph::Locked => &LOCKED,
             Glyph::Unlocked => &UNLOCKED,

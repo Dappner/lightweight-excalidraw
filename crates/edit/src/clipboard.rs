@@ -6,8 +6,8 @@
 //! (`actionCopy`, `actionCut`) and `App.tsx` (`addElementsFromPasteOrLibrary`,
 //! `addTextFromPaste`) and `frame.ts` (see [`crate::frame`]: pasted elements and lines join the
 //! frame under the cursor). A plain paste (Cmd+Shift+V) keeps text as one element and keeps the
-//! seeds of pasted elements (`retainSeed`). Not ported: spreadsheet, image, embeddable-link,
-//! Mermaid and HTML pastes.
+//! seeds of pasted elements (`retainSeed`). A pasted image goes through [`crate::image`] (the app
+//! reads it from the clipboard). Not ported: spreadsheet, embeddable-link, Mermaid and HTML pastes.
 
 use std::collections::HashMap;
 

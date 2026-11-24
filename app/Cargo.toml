@@ -21,6 +21,8 @@ egui-wgpu = { version = "0.33.3", default-features = false }
 # Live reload.
 notify = "8.2.0"
 rfd = "0.17.2"
+# Images on the clipboard (egui reads only text). Already in the tree through egui-winit.
+arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 
 # The native menu bar, Finder open events and the process footprint.
 # Elsewhere the crate still builds, so the portable core can be tested and run.
@@ -29,10 +31,13 @@ rfd = "0.17.2"
 wgpu = { version = "27.0.1", default-features = false, features = ["metal"] }
 block2 = { version = "0.6.2", default-features = false, features = ["std"] }
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSEvent"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSEvent", "NSWindow", "NSView"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL"] }
 
 # winit needs a windowing backend to build elsewhere.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 eframe = { version = "0.33.3", default-features = false, features = ["x11", "wayland"] }
 wgpu = { version = "27.0.1", default-features = false, features = ["vulkan"] }
+# Wayland's clipboard without going through XWayland, where the compositor has the data-control
+# protocol (arboard falls back to X11 elsewhere).
+arboard = { version = "3.7.0", default-features = false, features = ["image-data", "wayland-data-control"] }

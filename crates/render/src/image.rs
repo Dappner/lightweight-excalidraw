@@ -21,12 +21,14 @@ pub fn decode_data_url(data_url: &str) -> Option<(Pixmap, EncodedImage)> {
         return None;
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(payload.trim()).ok()?;
-    let (pixmap, mime) = decode_bytes(&bytes)?;
+    let (pixmap, mime) = decode_image(&bytes)?;
     Some((pixmap, EncodedImage { mime, bytes: bytes.into() }))
 }
 
-/// The pixels and the MIME type of what the bytes actually are.
-fn decode_bytes(bytes: &[u8]) -> Option<(Pixmap, &'static str)> {
+/// Decode the bytes of a PNG or JPEG file: the pixels (premultiplied, as tiny-skia keeps them) and
+/// the MIME type of what the bytes actually are, whatever the file was called. `None` for anything
+/// else or broken data.
+pub fn decode_image(bytes: &[u8]) -> Option<(Pixmap, &'static str)> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         return Some((Pixmap::decode_png(bytes).ok()?, "image/png"));
     }

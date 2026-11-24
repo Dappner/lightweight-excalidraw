@@ -12,7 +12,8 @@ Build from source with Rust 1.90+; no prebuilt binaries yet. macOS first, Linux 
 - Renders like excalidraw.com: Rough.js strokes from each element's `seed`, fills, dashes,
   arrowheads, freedraw, frames, images, bundled fonts. Checked against Excalidraw's own export.
 - Edits like excalidraw.com: select, move, resize, rotate, duplicate, copy/paste, undo, bound
-  arrows, text, layers, style panel. Ported from Excalidraw's interaction code.
+  arrows, text, images (paste, drop, or `9`), layers, style panel. Ported from Excalidraw's
+  interaction code.
 - Lossless autosave to the same file. Obsidian `.excalidraw.md` files work too.
 - Tabs, PNG/SVG export, and an `exrender` CLI (`exrender in.excalidraw out.png|out.svg [--scale N]`).
 
@@ -45,7 +46,7 @@ Cmd on macOS, Ctrl elsewhere.
 
 | Keys | Action |
 | --- | --- |
-| `V` `R` `D` `O` `A` `L` `P` `T` `E` (or `1`-`8`, `0`), `H` | Select, rectangle, diamond, ellipse, arrow, line, draw, text, eraser; hand |
+| `V` `R` `D` `O` `A` `L` `P` `T` `E` (or `1`-`8`, `0`), `9`, `H` | Select, rectangle, diamond, ellipse, arrow, line, draw, text, eraser; image; hand |
 | Cmd+Z, Cmd+Shift+Z | Undo, redo |
 | Cmd+C, Cmd+X, Cmd+V | Copy, cut, paste (Excalidraw's clipboard format, or text; Shift: text as one element) |
 | Cmd+D, Delete | Duplicate, delete |

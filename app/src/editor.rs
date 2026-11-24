@@ -11,8 +11,8 @@ use std::collections::HashSet;
 
 use eframe::egui::CursorIcon;
 use excalidraw_edit::{
-    CreateGesture, Document, HandleKind, HoverTarget, Modifiers, MoveGesture, Point, PointDragGesture, Rect,
-    ResizeGesture, RotateGesture, ShapeTool, TextEdit, TextTarget,
+    CreateGesture, Document, HandleKind, HoverTarget, ImageError, ImagePlacement, ImageSource, Modifiers, MoveGesture,
+    Point, PointDragGesture, Rect, ResizeGesture, RotateGesture, ShapeTool, TextEdit, TextTarget,
 };
 
 use crate::cursors::{self, Handle};
@@ -603,6 +603,42 @@ impl Editor {
             self.set_tool(doc, Tool::Selection);
             doc.set_selection(&pasted);
         }
+    }
+
+    /// Pastes the clipboard's image under the pointer, or at `fallback` (the middle of the canvas).
+    /// Like the image branch of `pasteFromClipboard`, the tool stays as it is. `Ok(false)` if
+    /// nothing could be pasted just now.
+    pub fn paste_image(
+        &mut self,
+        doc: &mut Document,
+        source: ImageSource<'_>,
+        fallback: Point,
+        canvas_height: f64,
+    ) -> Result<bool, ImageError> {
+        if self.is_dragging() || self.text.is_some() {
+            return Ok(false);
+        }
+        let at = self.pointer.unwrap_or(fallback);
+        self.insert_image(doc, source, at, canvas_height, true).map(|id| id.is_some())
+    }
+
+    /// Inserts an image centred on `at` (a drop, or the image tool) and selects it; an open text
+    /// editor is closed first. `into_frame`: join the frame under `at`. The new element's id, or
+    /// `None` during a drag.
+    pub fn insert_image(
+        &mut self,
+        doc: &mut Document,
+        source: ImageSource<'_>,
+        at: Point,
+        canvas_height: f64,
+        into_frame: bool,
+    ) -> Result<Option<String>, ImageError> {
+        if self.is_dragging() {
+            return Ok(None);
+        }
+        self.finish_text(doc);
+        let place = ImagePlacement { at, canvas_height, zoom: self.zoom, into_frame };
+        doc.insert_image(source, place).map(Some)
     }
 
     // ---- presentation ----
