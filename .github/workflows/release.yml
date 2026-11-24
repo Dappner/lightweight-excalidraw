@@ -1,0 +1,41 @@
+# Pushing a tag like v0.1.0 builds the macOS app and attaches it to a GitHub release.
+# The app is ad-hoc signed, not notarised: on first launch, right-click it and choose Open.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Check the tag matches the version in Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+      - name: Build and bundle each architecture
+        run: |
+          for arch in aarch64 x86_64; do
+            CARGO_BUILD_TARGET="$arch-apple-darwin" scripts/bundle.sh
+          done
+      - name: Zip the apps
+        run: |
+          for arch in aarch64 x86_64; do
+            app="target/$arch-apple-darwin/release/Lightweight Excalidraw.app"
+            ditto -c -k --keepParent "$app" "Lightweight-Excalidraw-$GITHUB_REF_NAME-macos-$arch.zip"
+          done
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" Lightweight-Excalidraw-*.zip --title "$GITHUB_REF_NAME" --generate-notes
