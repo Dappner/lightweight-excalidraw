@@ -59,6 +59,7 @@ mod curves;
 pub mod document;
 mod elements;
 mod findex;
+mod frame;
 pub mod gesture;
 pub mod handles;
 pub mod history;

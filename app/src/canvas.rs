@@ -407,6 +407,8 @@ impl Canvas {
     /// Copy, cut and paste. egui turns the platform's shortcuts into these events and reads the
     /// system clipboard for the paste.
     fn clipboard(&mut self, ui: &Ui, doc: &mut Document, editor: &mut Editor) {
+        // egui-winit turns Cmd+V and Cmd+Shift+V alike into `Event::Paste`; Shift tells them apart.
+        let plain = ui.input(|i| i.modifiers.shift);
         let events: Vec<Event> = ui.input(|i| {
             i.events.iter().filter(|e| matches!(e, Event::Copy | Event::Cut | Event::Paste(_))).cloned().collect()
         });
@@ -425,7 +427,7 @@ impl Canvas {
                 Event::Paste(text) => {
                     let centre = self.view.canvas_to_scene((self.size / 2.0).to_pos2());
                     let centre = Point::new(f64::from(centre.x), f64::from(centre.y));
-                    editor.paste(doc, &text, centre, f64::from(self.size.x / self.view.zoom));
+                    editor.paste(doc, &text, centre, f64::from(self.size.x / self.view.zoom), plain);
                 }
                 _ => {}
             }
@@ -845,6 +847,18 @@ mod tests {
         h.frame(vec![Event::Paste("hello".into())]);
         let [id] = h.doc.selection() else { panic!("the pasted text is selected") };
         assert_eq!(h.doc.element(id).unwrap().text, "hello");
+
+        // Shift held (Cmd+Shift+V reaches egui as the same event): one element for all the lines.
+        let text_elements = |h: &Harness| h.doc.elements().iter().filter(|e| e.kind == "text" && !e.is_deleted).count();
+        let before = text_elements(&h);
+        h.frame(vec![Event::Paste("one\ntwo".into())]);
+        assert_eq!(text_elements(&h), before + 2, "a plain Cmd+V pastes a line each");
+        h.modifiers = EguiModifiers::SHIFT;
+        h.frame(vec![Event::Paste("one\ntwo".into())]);
+        h.modifiers = EguiModifiers::NONE;
+        assert_eq!(text_elements(&h), before + 3, "Shift pastes them as one element");
+        let [id] = h.doc.selection() else { panic!("the pasted text is selected") };
+        assert_eq!(h.doc.element(id).unwrap().text, "one\ntwo");
     }
 
     #[test]

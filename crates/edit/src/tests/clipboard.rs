@@ -47,7 +47,7 @@ fn paste_gives_fresh_ids_and_remaps_or_drops_references() {
     let mut d = bound_scene();
     select(&mut d, &["a", "w"]);
     let clip = d.copy_selection().unwrap();
-    assert!(d.paste(&clip, Point::new(1000.0, 1000.0), 2000.0));
+    assert!(d.paste(&clip, Point::new(1000.0, 1000.0), 2000.0, false));
     let all = ids(&d);
     assert_eq!(all.len(), 7, "a, its text and the arrow were added on top");
     let new: Vec<_> = all[4..].iter().map(|id| d.element(id).unwrap().clone()).collect();
@@ -89,7 +89,7 @@ fn cut_is_copy_then_delete_in_one_undo_step() {
     let clip = d.cut_selection().unwrap();
     assert_eq!(ids(&d), ["a", "t", "w"]);
     assert!(d.element("w").unwrap().end_binding.is_none(), "the arrow lets go of the cut shape");
-    assert!(d.paste(&clip, Point::new(0.0, 0.0), 1000.0));
+    assert!(d.paste(&clip, Point::new(0.0, 0.0), 1000.0, false));
     assert_eq!(ids(&d).len(), 4);
     assert!(d.undo() && d.undo());
     assert_eq!(ids(&d), ["a", "t", "b", "w"]);
@@ -105,7 +105,7 @@ fn paste_accepts_a_whole_file_and_carries_image_files_along() {
         rect_json("gone", 0.0, 0.0, 10.0, 10.0, "").replace(r#""isDeleted":false"#, r#""isDeleted":true"#),
     );
     let mut d = doc(&[]);
-    assert!(d.paste(&file, Point::new(50.0, 50.0), 1000.0));
+    assert!(d.paste(&file, Point::new(50.0, 50.0), 1000.0, false));
     assert_eq!(ids(&d).len(), 1, "the deleted element stays behind");
     let saved: Value = serde_json::from_str(&d.serialize().unwrap()).unwrap();
     assert_eq!(saved["files"]["f1"]["dataURL"], "data:image/png;base64,AAAA");
@@ -120,9 +120,9 @@ fn paste_accepts_a_whole_file_and_carries_image_files_along() {
 #[test]
 fn other_text_becomes_one_text_element_per_line() {
     let mut d = doc(&[]);
-    assert!(!d.paste("  \n\n", Point::new(0.0, 0.0), 1000.0), "blank text pastes nothing");
+    assert!(!d.paste("  \n\n", Point::new(0.0, 0.0), 1000.0, false), "blank text pastes nothing");
     assert!(!d.is_dirty());
-    assert!(d.paste("first\r\nsecond line\n\n{\"type\":\"other\"}", Point::new(500.0, 300.0), 1000.0));
+    assert!(d.paste("first\r\nsecond line\n\n{\"type\":\"other\"}", Point::new(500.0, 300.0), 1000.0, false));
     let els: Vec<_> = d.elements().to_vec();
     let texts: Vec<&str> = els.iter().map(|e| e.text.as_str()).collect();
     assert_eq!(texts, ["first", "second line", "{\"type\":\"other\"}"]);
@@ -143,7 +143,7 @@ fn other_text_becomes_one_text_element_per_line() {
 fn long_pasted_text_wraps_at_half_the_visible_width() {
     let mut d = doc(&[]);
     let long = "word ".repeat(60);
-    assert!(d.paste(&long, Point::new(0.0, 0.0), 600.0));
+    assert!(d.paste(&long, Point::new(0.0, 0.0), 600.0, false));
     let e = &d.elements()[0];
     assert!(e.text.contains('\n'), "wrapped");
     assert!(e.width <= 300.0 + 1e-6, "no wider than half of what is visible: {}", e.width);
@@ -158,8 +158,156 @@ fn pasting_into_another_document_uses_that_document_s_id_style() {
     let clip = src.copy_selection().unwrap();
     let mut plain = Document::load(&super::fixtures()[0]).unwrap();
     let before = ids(&plain).len();
-    assert!(plain.paste(&clip, Point::new(0.0, 0.0), 1000.0));
+    assert!(plain.paste(&clip, Point::new(0.0, 0.0), 1000.0, false));
     assert_eq!(ids(&plain).len(), before + 1);
     let [id] = plain.selection() else { panic!("one element pasted") };
     assert_eq!(id.len(), 21, "a nanoid in a plain file");
+}
+
+#[test]
+fn plain_paste_keeps_all_the_text_as_one_element() {
+    let mut d = doc(&[]);
+    assert!(!d.paste("  \n\n", Point::new(0.0, 0.0), 1000.0, true), "blank text pastes nothing");
+    assert!(d.paste("first\r\n\n  second line  \n", Point::new(500.0, 300.0), 1000.0, true));
+    let [e] = d.elements() else { panic!("one element for all the text") };
+    assert_eq!(e.text, "first\n\n  second line");
+    assert_eq!(e.original_text.as_deref(), Some("first\n\n  second line"));
+    assert!(e.auto_resize);
+    // Three lines tall, centred on the paste point.
+    let line = 20.0 * 1.25;
+    assert!((e.height - 3.0 * line).abs() < 1e-6, "{}", e.height);
+    assert!((e.x + e.width / 2.0 - 500.0).abs() < 1e-6 && (e.y + e.height / 2.0 - 300.0).abs() < 1e-6);
+    assert_eq!(d.selection(), std::slice::from_ref(&e.id));
+    assert!(d.undo());
+    assert!(ids(&d).is_empty());
+
+    // Wrapped as a whole at half the visible width, line breaks kept.
+    let long = format!("short\n{}", "word ".repeat(60));
+    assert!(d.paste(&long, Point::new(0.0, 0.0), 600.0, true));
+    let e = d.elements().iter().find(|e| !e.is_deleted).unwrap();
+    assert!(e.text.starts_with("short\nword") && e.text.lines().count() > 2);
+    assert!(e.width <= 300.0 + 1e-6 && !e.auto_resize);
+}
+
+#[test]
+fn plain_paste_of_elements_keeps_their_seeds() {
+    let mut src = doc(&[rect_json("a", 0.0, 0.0, 10.0, 10.0, "").replace(r#""seed":1"#, r#""seed":777"#)]);
+    select(&mut src, &["a"]);
+    let clip = src.copy_selection().unwrap();
+    let mut d = doc(&[]);
+    assert!(d.paste(&clip, Point::new(0.0, 0.0), 1000.0, true));
+    assert_eq!(d.elements()[0].seed, 777.0, "`retainSeed`");
+    assert!(d.paste(&clip, Point::new(0.0, 0.0), 1000.0, false));
+    assert_ne!(d.elements()[1].seed, 777.0);
+}
+
+fn frame_json(id: &str, x: f64, y: f64, w: f64, h: f64) -> String {
+    rect_json(id, x, y, w, h, r#","name":null"#).replace(r#""type":"rectangle""#, r#""type":"frame""#)
+}
+
+fn clip_of(elements: &[String], ids: &[&str]) -> String {
+    let mut src = doc(elements);
+    select(&mut src, ids);
+    src.copy_selection().unwrap()
+}
+
+fn frame_of(d: &Document, id: &str) -> Option<String> {
+    d.element(id).unwrap().frame_id.clone()
+}
+
+#[test]
+fn pasted_elements_join_the_top_layer_frame_under_the_cursor() {
+    let mut d = doc(&[
+        frame_json("f1", 0.0, 0.0, 500.0, 500.0),
+        frame_json("f2", 0.0, 0.0, 300.0, 300.0),
+        rect_json("other", 900.0, 900.0, 10.0, 10.0, ""),
+    ]);
+    let before = ids(&d);
+    let clip = clip_of(&[rect_json("a", 0.0, 0.0, 50.0, 50.0, "")], &["a"]);
+
+    // Both frames hold the point; the later one is on top.
+    assert!(d.paste(&clip, Point::new(100.0, 100.0), 1000.0, false));
+    let [id] = d.selection() else { panic!() };
+    assert_eq!(frame_of(&d, id).as_deref(), Some("f2"));
+    // Only the frame's edge counts as inside, and only f1 reaches there.
+    assert!(d.paste(&clip, Point::new(400.0, 400.0), 1000.0, false));
+    let [id] = d.selection() else { panic!() };
+    assert_eq!(frame_of(&d, id).as_deref(), Some("f1"));
+    // Outside every frame: not adopted, even though it overlaps nothing.
+    assert!(d.paste(&clip, Point::new(700.0, 700.0), 1000.0, false));
+    let [id] = d.selection() else { panic!() };
+    assert_eq!(frame_of(&d, id), None);
+
+    // The paste goes on top; adopting changes no z-order. One undo per paste.
+    let after = ids(&d);
+    assert_eq!(after[..before.len()], before[..]);
+    assert_eq!(after.len(), before.len() + 3);
+    assert!(d.undo() && d.undo());
+    assert_eq!(ids(&d).len(), before.len() + 1);
+    assert!(d.undo());
+    assert_eq!(ids(&d), before);
+    assert!(d.redo());
+    let [pasted] = &ids(&d)[before.len()..] else { panic!() };
+    assert_eq!(frame_of(&d, pasted).as_deref(), Some("f2"), "redo brings the membership back");
+}
+
+#[test]
+fn only_pasted_elements_that_overlap_the_frame_join_it() {
+    let frame = frame_json("f", 0.0, 0.0, 500.0, 500.0);
+    let plain_row = [
+        rect_json("a", 0.0, 0.0, 100.0, 100.0, ""),
+        rect_json("b", 1500.0, 0.0, 100.0, 100.0, ""),
+        rect_json("c", 3000.0, 0.0, 100.0, 100.0, ""),
+    ];
+    // Centred on the cursor, `b` lands in the frame and `a` and `c` far to either side.
+    let mut d = doc(std::slice::from_ref(&frame));
+    assert!(d.paste(&clip_of(&plain_row, &["a", "b", "c"]), Point::new(250.0, 250.0), 1000.0, false));
+    let pasted: Vec<String> = ids(&d)[1..].to_vec();
+    let members: Vec<bool> = pasted.iter().map(|id| frame_of(&d, id).is_some()).collect();
+    assert_eq!(members, [false, true, false]);
+
+    // Grouped, the whole group goes in when any member overlaps.
+    let grouped: Vec<String> = plain_row.iter().map(|r| r.replace(r#""groupIds":[]"#, r#""groupIds":["g"]"#)).collect();
+    let mut d = doc(std::slice::from_ref(&frame));
+    assert!(d.paste(&clip_of(&grouped, &["a", "b", "c"]), Point::new(250.0, 250.0), 1000.0, false));
+    assert!(ids(&d)[1..].iter().all(|id| frame_of(&d, id).as_deref() == Some("f")));
+
+    // An element around the whole frame overlaps it too, and its bound text comes along.
+    let big = rect_json("big", 0.0, 0.0, 2000.0, 2000.0, "")
+        .replace(r#""boundElements":null"#, r#""boundElements":[{"id":"t","type":"text"}]"#);
+    let text = r##"{"id":"t","type":"text","x":900,"y":950,"width":40,"height":25,"angle":0,"strokeColor":"#1e1e1e","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":2,"strokeStyle":"solid","roughness":1,"opacity":100,"groupIds":[],"frameId":null,"roundness":null,"seed":1,"version":1,"versionNonce":1,"isDeleted":false,"boundElements":null,"updated":1,"link":null,"locked":false,"text":"hi","fontSize":20,"fontFamily":5,"textAlign":"center","verticalAlign":"middle","containerId":"big","originalText":"hi","autoResize":true,"lineHeight":1.25}"##;
+    let mut d = doc(std::slice::from_ref(&frame));
+    assert!(d.paste(&clip_of(&[big, text.to_string()], &["big"]), Point::new(250.0, 250.0), 1000.0, false));
+    let all = ids(&d);
+    assert_eq!(frame_of(&d, &all[1]).as_deref(), Some("f"), "the container");
+    assert_eq!(frame_of(&d, &all[2]).as_deref(), Some("f"), "its text");
+}
+
+#[test]
+fn a_pasted_frame_is_not_adopted_and_keeps_its_own_children() {
+    let clip = clip_of(
+        &[
+            frame_json("g", 0.0, 0.0, 100.0, 100.0),
+            rect_json("c", 10.0, 10.0, 20.0, 20.0, r#","frameId":"g""#).replace(r#""frameId":null,"#, ""),
+        ],
+        &["g"],
+    );
+    let mut d = doc(&[frame_json("f", 0.0, 0.0, 500.0, 500.0)]);
+    assert!(d.paste(&clip, Point::new(250.0, 250.0), 1000.0, false));
+    let all = ids(&d);
+    assert_eq!(all.len(), 3);
+    assert_eq!(frame_of(&d, &all[1]), None, "frames do not nest");
+    assert_eq!(frame_of(&d, &all[2]).as_deref(), Some(all[1].as_str()), "the child stays in the pasted frame");
+}
+
+#[test]
+fn pasted_text_lines_each_join_the_frame_at_their_own_position() {
+    let mut d = doc(&[frame_json("f", 0.0, 0.0, 400.0, 40.0)]);
+    assert!(d.paste("inside\nbelow the frame", Point::new(200.0, 10.0), 1000.0, false));
+    let all = ids(&d);
+    assert_eq!(frame_of(&d, &all[1]).as_deref(), Some("f"));
+    assert_eq!(frame_of(&d, &all[2]), None, "the second line starts at y = 45");
+    // One plain element is placed once, at the cursor.
+    assert!(d.paste("one\ntwo", Point::new(200.0, 10.0), 1000.0, true));
+    assert_eq!(frame_of(&d, ids(&d).last().unwrap()).as_deref(), Some("f"));
 }

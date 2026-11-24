@@ -858,6 +858,7 @@ impl StyleBar {
             (format!("{cmd}Z"), "Undo"),
             (format!("{cmd}Shift+Z"), "Redo"),
             (format!("{cmd}C / {cmd}X / {cmd}V"), "Copy, cut, paste"),
+            (format!("{cmd}Shift+V"), "Paste text as one element"),
             (format!("{cmd}D"), "Duplicate"),
             (format!("{cmd}A"), "Select all"),
             ("Delete".into(), "Delete"),

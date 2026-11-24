@@ -47,7 +47,7 @@ Cmd on macOS, Ctrl elsewhere.
 | --- | --- |
 | `V` `R` `D` `O` `A` `L` `P` `T` `E` (or `1`-`8`, `0`), `H` | Select, rectangle, diamond, ellipse, arrow, line, draw, text, eraser; hand |
 | Cmd+Z, Cmd+Shift+Z | Undo, redo |
-| Cmd+C, Cmd+X, Cmd+V | Copy, cut, paste (Excalidraw's clipboard format, or plain text) |
+| Cmd+C, Cmd+X, Cmd+V | Copy, cut, paste (Excalidraw's clipboard format, or text; Shift: text as one element) |
 | Cmd+D, Delete | Duplicate, delete |
 | Cmd+[, Cmd+] | Send backward, bring forward (with Shift: to back, to front) |
 | Arrows, Space+drag | Nudge the selection; pan |

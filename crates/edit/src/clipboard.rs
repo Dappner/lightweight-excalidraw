@@ -4,8 +4,10 @@
 //! Ported from `clipboard.ts` (`serializeAsClipboardJSON`, `parseClipboard`,
 //! `clipboardContainsElements`), `duplicate.ts` (`duplicateElements`), `actionClipboard.tsx`
 //! (`actionCopy`, `actionCut`) and `App.tsx` (`addElementsFromPasteOrLibrary`,
-//! `addTextFromPaste`). Not ported: spreadsheet and image pastes, and adopting pasted elements
-//! into the frame under the cursor.
+//! `addTextFromPaste`) and `frame.ts` (see [`crate::frame`]: pasted elements and lines join the
+//! frame under the cursor). A plain paste (Cmd+Shift+V) keeps text as one element and keeps the
+//! seeds of pasted elements (`retainSeed`). Not ported: spreadsheet, image, embeddable-link,
+//! Mermaid and HTML pastes.
 
 use std::collections::HashMap;
 
@@ -16,6 +18,7 @@ use crate::{
     Document, Element, Point,
     document::number,
     elements::{NewText, new_text},
+    frame::is_frame,
     random::{now_ms, random_id, random_integer},
     text_edit::{measure_text, normalize_text, wrap_text},
 };
@@ -85,13 +88,19 @@ impl Document {
 
     /// Paste clipboard text (Cmd+V) centred on `at`, and select what was pasted: Excalidraw
     /// elements if the text is clipboard JSON or a whole `.excalidraw` file, otherwise the text
-    /// itself, one text element per line in the creation style. `visible_width` is the width of
-    /// the visible scene, which caps how wide pasted text may be before it wraps. One undo entry.
-    /// Returns whether anything was pasted.
-    pub fn paste(&mut self, clipboard: &str, at: Point, visible_width: f64) -> bool {
+    /// itself, one text element per line in the creation style (one element for all of it if
+    /// `plain`, Cmd+Shift+V). `visible_width` is the width of the visible scene, which caps how
+    /// wide pasted text may be before it wraps. One undo entry. Returns whether anything was
+    /// pasted.
+    ///
+    /// In Excalidraw `parseClipboard(event, isPlainPaste)` also fills `text` with the elements'
+    /// JSON for a plain paste, but `pasteFromClipboard` checks `data.elements` first and never
+    /// reaches the text, so a plain paste of elements pastes elements (`retainSeed`: with their
+    /// own seeds, so they keep their hand-drawn look).
+    pub fn paste(&mut self, clipboard: &str, at: Point, visible_width: f64, plain: bool) -> bool {
         let pasted = match parse_elements(clipboard) {
-            Some((elements, files)) => self.paste_elements(elements, &files, at),
-            None => self.paste_text(clipboard, at, visible_width),
+            Some((elements, files)) => self.paste_elements(elements, &files, at, plain),
+            None => self.paste_text(clipboard, at, visible_width, plain),
         };
         if pasted {
             self.commit();
@@ -100,12 +109,14 @@ impl Document {
     }
 
     /// `addElementsFromPasteOrLibrary`: fresh ids and seeds, references remapped to the copies or
-    /// dropped, the group centred on `at`, on top of everything else.
+    /// dropped, the group centred on `at`, on top of everything else, then adopted into the frame
+    /// under `at`. A fresh seed each unless `retain_seed`.
     fn paste_elements(
         &mut self,
         elements: Vec<(Map<String, Value>, Element)>,
         files: &Map<String, Value>,
         at: Point,
+        retain_seed: bool,
     ) -> bool {
         // The common bounds need the document's geometry code: measure the elements in a scratch
         // document, where they keep their own ids.
@@ -116,12 +127,17 @@ impl Document {
         let renamed = |id: Option<&str>| id.and_then(|id| new_ids.get(id)).cloned();
         let mut groups: HashMap<String, String> = HashMap::new();
         let mut selection: Vec<String> = Vec::new();
+        let mut inserted: Vec<String> = Vec::new();
+        // `getTopLayerFrameAtSceneCoords`, before the pasted elements (frames too) are in the scene.
+        let frame = self.top_layer_frame_at(at);
         for (mut raw, el) in elements {
             let id = new_ids[&el.id].clone();
             raw.insert("id".into(), json!(id));
             raw.insert("x".into(), number(el.x + dx));
             raw.insert("y".into(), number(el.y + dy));
-            raw.insert("seed".into(), number(random_integer()));
+            if !retain_seed {
+                raw.insert("seed".into(), number(random_integer()));
+            }
             raw.insert("version".into(), number(el.version + 1.0));
             raw.insert("versionNonce".into(), number(random_integer()));
             raw.insert("updated".into(), number(now_ms()));
@@ -157,9 +173,16 @@ impl Document {
             // (`excludeElementsInFramesFromSelection`).
             let stands_alone =
                 renamed(el.container_id.as_deref()).is_none() && renamed(el.frame_id.as_deref()).is_none();
-            if self.insert(raw).is_ok() && stands_alone {
-                selection.push(id);
+            if self.insert(raw).is_ok() {
+                if stands_alone {
+                    selection.push(id.clone());
+                }
+                inserted.push(id);
             }
+        }
+        if let Some(frame) = frame {
+            let eligible = self.eligible_as_frame_children(&inserted, &frame);
+            self.add_elements_to_frame(&eligible, &frame);
         }
         self.add_files(files);
         self.selection = selection;
@@ -167,13 +190,14 @@ impl Document {
     }
 
     /// `addTextFromPaste`: each non-empty line becomes a text element centred on `at`, one below
-    /// the other, wrapped if it is wider than half the visible scene (between 200 and 800).
-    fn paste_text(&mut self, text: &str, at: Point, visible_width: f64) -> bool {
+    /// the other, wrapped if it is wider than half the visible scene (between 200 and 800). All
+    /// of the text is one element if `plain`. Each joins the frame at its own position.
+    fn paste_text(&mut self, text: &str, at: Point, visible_width: f64, plain: bool) -> bool {
         let (family, size) = (self.creation.font_family, self.creation.font_size);
         let line_height = excalidraw_render::text::metrics(family).line_height;
         let max_width = (visible_width * 0.5).clamp(200.0, 800.0);
         let text = normalize_text(text);
-        let lines: Vec<&str> = text.split('\n').collect();
+        let lines: Vec<&str> = if plain { vec![text.as_str()] } else { text.split('\n').collect() };
         let mut y = at.y;
         let mut created: Vec<String> = Vec::new();
         for (i, line) in lines.iter().enumerate() {
@@ -191,6 +215,7 @@ impl Document {
             if wrapped {
                 (width, height) = measure_text(&shown, family, size, line_height);
             }
+            let frame = self.top_layer_frame_at(Point::new(at.x, y));
             let id = self.new_id();
             let mut raw = new_text(NewText {
                 id: id.clone(),
@@ -210,6 +235,7 @@ impl Document {
             });
             raw.insert("originalText".into(), json!(original));
             raw.insert("autoResize".into(), json!(!wrapped));
+            raw.insert("frameId".into(), json!(frame));
             crate::style::stamp_new_element(&mut raw, &self.creation.clone(), "text");
             if self.insert(raw).is_ok() {
                 created.push(id);
@@ -222,10 +248,6 @@ impl Document {
         self.selection = created;
         true
     }
-}
-
-fn is_frame(e: &Element) -> bool {
-    matches!(e.kind.as_str(), "frame" | "magicframe")
 }
 
 /// `parseClipboard` + `clipboardContainsElements`: the elements and files of clipboard JSON, or
