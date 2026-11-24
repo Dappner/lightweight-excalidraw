@@ -287,6 +287,33 @@ impl Document {
         self.index.get(id).map(|&i| &self.raw[i])
     }
 
+    /// The raw JSON of an embedded file (an image), by `fileId`.
+    pub(crate) fn raw_file(&self, id: &str) -> Option<&Value> {
+        self.root.get("files")?.as_object()?.get(id)
+    }
+
+    /// Add embedded files the document does not have yet (`addMissingFiles`). Files are not part
+    /// of the undo history: an unused one is harmless.
+    pub(crate) fn add_files(&mut self, files: &Map<String, Value>) {
+        let missing: Vec<(&String, &Value)> = files.iter().filter(|(id, _)| self.raw_file(id).is_none()).collect();
+        if missing.is_empty() {
+            return;
+        }
+        let mut typed = (*self.scene.files).clone();
+        if !self.root.get("files").is_some_and(Value::is_object) {
+            self.root.insert("files".into(), Value::Object(Map::new()));
+        }
+        let Some(Value::Object(root_files)) = self.root.get_mut("files") else { return };
+        for (id, value) in missing {
+            root_files.insert(id.clone(), value.clone());
+            if let Ok(file) = excalidraw_render::model::BinaryFile::deserialize(value) {
+                typed.insert(id.clone(), file);
+            }
+        }
+        self.scene_mut().files = Arc::new(typed);
+        self.touch();
+    }
+
     /// The live text element bound to a container (shape or arrow), if it has one.
     pub fn bound_text(&self, container_id: &str) -> Option<&Element> {
         let container = self.element(container_id)?;

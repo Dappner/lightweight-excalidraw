@@ -1,0 +1,267 @@
+//! Copy, cut and paste through the system clipboard, in Excalidraw's own clipboard format, so
+//! elements travel between this app, excalidraw.com and Obsidian.
+//!
+//! Ported from `clipboard.ts` (`serializeAsClipboardJSON`, `parseClipboard`,
+//! `clipboardContainsElements`), `duplicate.ts` (`duplicateElements`), `actionClipboard.tsx`
+//! (`actionCopy`, `actionCut`) and `App.tsx` (`addElementsFromPasteOrLibrary`,
+//! `addTextFromPaste`). Not ported: spreadsheet and image pastes, and adopting pasted elements
+//! into the frame under the cursor.
+
+use std::collections::HashMap;
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::{
+    Document, Element, Point,
+    document::number,
+    elements::{NewText, new_text},
+    random::{now_ms, random_id, random_integer},
+    text_edit::{measure_text, normalize_text, wrap_text},
+};
+
+/// `EXPORT_DATA_TYPES`: what a clipboard payload or a file calls itself.
+const CLIPBOARD_TYPE: &str = "excalidraw/clipboard";
+const ELEMENT_TYPES: [&str; 3] = ["excalidraw", CLIPBOARD_TYPE, "excalidraw-api/clipboard"];
+/// `LINE_GAP` of `addTextFromPaste`: the space between pasted lines.
+const LINE_GAP: f64 = 10.0;
+
+impl Document {
+    /// The selection as Excalidraw clipboard JSON (Cmd+C), with bound text, the children of
+    /// selected frames and the image files they use. `None` if nothing is selected.
+    pub fn copy_selection(&self) -> Option<String> {
+        // `getSelectedElements({ includeBoundTextElement, includeElementsInFrames })`.
+        let mut want: Vec<String> = Vec::new();
+        let mut add = |id: &str, doc: &Document| {
+            if doc.element(id).is_some_and(|e| !e.is_deleted) && !want.iter().any(|w| w == id) {
+                want.push(id.to_string());
+                true
+            } else {
+                false
+            }
+        };
+        for id in &self.selection {
+            if !add(id, self) {
+                continue;
+            }
+            if let Some(text) = self.bound_text(id) {
+                add(&text.id, self);
+            }
+            if self.element(id).is_some_and(is_frame) {
+                for child in self.elements().iter().filter(|e| e.frame_id.as_deref() == Some(id.as_str())) {
+                    add(&child.id, self);
+                    if let Some(text) = self.bound_text(&child.id) {
+                        add(&text.id, self);
+                    }
+                }
+            }
+        }
+        if want.is_empty() {
+            return None;
+        }
+        let mut elements: Vec<Value> = Vec::new();
+        let mut files = Map::new();
+        // In z-order, as `getSelectedElements` returns them.
+        for el in self.elements().iter().filter(|e| want.contains(&e.id)) {
+            let mut raw = self.raw_element(&el.id)?.clone();
+            // An element whose frame stays behind leaves it.
+            if el.frame_id.as_ref().is_some_and(|f| !want.contains(f)) {
+                raw.insert("frameId".into(), Value::Null);
+            }
+            if let Some(file) = el.file_id.as_deref().and_then(|id| Some((id, self.raw_file(id)?))) {
+                files.insert(file.0.to_string(), file.1.clone());
+            }
+            elements.push(Value::Object(raw));
+        }
+        Some(json!({ "type": CLIPBOARD_TYPE, "elements": elements, "files": files }).to_string())
+    }
+
+    /// Copy the selection, then delete it (Cmd+X): one undo entry. `None` if nothing is selected.
+    pub fn cut_selection(&mut self) -> Option<String> {
+        let copied = self.copy_selection()?;
+        self.delete_selection();
+        Some(copied)
+    }
+
+    /// Paste clipboard text (Cmd+V) centred on `at`, and select what was pasted: Excalidraw
+    /// elements if the text is clipboard JSON or a whole `.excalidraw` file, otherwise the text
+    /// itself, one text element per line in the creation style. `visible_width` is the width of
+    /// the visible scene, which caps how wide pasted text may be before it wraps. One undo entry.
+    /// Returns whether anything was pasted.
+    pub fn paste(&mut self, clipboard: &str, at: Point, visible_width: f64) -> bool {
+        let pasted = match parse_elements(clipboard) {
+            Some((elements, files)) => self.paste_elements(elements, &files, at),
+            None => self.paste_text(clipboard, at, visible_width),
+        };
+        if pasted {
+            self.commit();
+        }
+        pasted
+    }
+
+    /// `addElementsFromPasteOrLibrary`: fresh ids and seeds, references remapped to the copies or
+    /// dropped, the group centred on `at`, on top of everything else.
+    fn paste_elements(
+        &mut self,
+        elements: Vec<(Map<String, Value>, Element)>,
+        files: &Map<String, Value>,
+        at: Point,
+    ) -> bool {
+        // The common bounds need the document's geometry code: measure the elements in a scratch
+        // document, where they keep their own ids.
+        let Some(bounds) = scratch_bounds(&elements) else { return false };
+        let (dx, dy) = (at.x - (bounds.x + bounds.width / 2.0), at.y - (bounds.y + bounds.height / 2.0));
+
+        let new_ids: HashMap<String, String> = elements.iter().map(|(_, e)| (e.id.clone(), self.new_id())).collect();
+        let renamed = |id: Option<&str>| id.and_then(|id| new_ids.get(id)).cloned();
+        let mut groups: HashMap<String, String> = HashMap::new();
+        let mut selection: Vec<String> = Vec::new();
+        for (mut raw, el) in elements {
+            let id = new_ids[&el.id].clone();
+            raw.insert("id".into(), json!(id));
+            raw.insert("x".into(), number(el.x + dx));
+            raw.insert("y".into(), number(el.y + dy));
+            raw.insert("seed".into(), number(random_integer()));
+            raw.insert("version".into(), number(el.version + 1.0));
+            raw.insert("versionNonce".into(), number(random_integer()));
+            raw.insert("updated".into(), number(now_ms()));
+            raw.insert("index".into(), Value::Null);
+            if !el.group_ids.is_empty() {
+                let ids: Vec<String> =
+                    el.group_ids.iter().map(|g| groups.entry(g.clone()).or_insert_with(random_id).clone()).collect();
+                raw.insert("groupIds".into(), json!(ids));
+            }
+            if el.container_id.is_some() {
+                raw.insert("containerId".into(), json!(renamed(el.container_id.as_deref())));
+            }
+            if let Some(bound) = &el.bound_elements {
+                let kept: Vec<Value> =
+                    bound.iter().filter_map(|b| Some(json!({ "id": renamed(Some(&b.id))?, "type": b.kind }))).collect();
+                raw.insert("boundElements".into(), json!(kept));
+            }
+            for (key, binding) in [("startBinding", &el.start_binding), ("endBinding", &el.end_binding)] {
+                let Some(binding) = binding else { continue };
+                match (renamed(Some(&binding.element_id)), raw.get_mut(key)) {
+                    (Some(target), Some(Value::Object(b))) => {
+                        b.insert("elementId".into(), json!(target));
+                    }
+                    _ => {
+                        raw.insert(key.into(), Value::Null);
+                    }
+                }
+            }
+            if el.frame_id.is_some() {
+                raw.insert("frameId".into(), json!(renamed(el.frame_id.as_deref())));
+            }
+            // Bound text stands behind its container and frame children behind their frame
+            // (`excludeElementsInFramesFromSelection`).
+            let stands_alone =
+                renamed(el.container_id.as_deref()).is_none() && renamed(el.frame_id.as_deref()).is_none();
+            if self.insert(raw).is_ok() && stands_alone {
+                selection.push(id);
+            }
+        }
+        self.add_files(files);
+        self.selection = selection;
+        true
+    }
+
+    /// `addTextFromPaste`: each non-empty line becomes a text element centred on `at`, one below
+    /// the other, wrapped if it is wider than half the visible scene (between 200 and 800).
+    fn paste_text(&mut self, text: &str, at: Point, visible_width: f64) -> bool {
+        let (family, size) = (self.creation.font_family, self.creation.font_size);
+        let line_height = excalidraw_render::text::metrics(family).line_height;
+        let max_width = (visible_width * 0.5).clamp(200.0, 800.0);
+        let text = normalize_text(text);
+        let lines: Vec<&str> = text.split('\n').collect();
+        let mut y = at.y;
+        let mut created: Vec<String> = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let original = line.trim();
+            if original.is_empty() {
+                // A blank line after a line of text leaves a line's worth of room.
+                if i > 0 && !lines[i - 1].trim().is_empty() {
+                    y += size * line_height + LINE_GAP;
+                }
+                continue;
+            }
+            let (mut width, mut height) = measure_text(original, family, size, line_height);
+            let wrapped = width > max_width;
+            let shown = if wrapped { wrap_text(original, family, size, max_width) } else { original.to_string() };
+            if wrapped {
+                (width, height) = measure_text(&shown, family, size, line_height);
+            }
+            let id = self.new_id();
+            let mut raw = new_text(NewText {
+                id: id.clone(),
+                x: at.x - width / 2.0,
+                y: y - height / 2.0,
+                width,
+                height,
+                text: shown,
+                font_size: size,
+                font_family: family,
+                text_align: "left",
+                vertical_align: "top",
+                container_id: None,
+                line_height,
+                angle: 0.0,
+                group_ids: Vec::new(),
+            });
+            raw.insert("originalText".into(), json!(original));
+            raw.insert("autoResize".into(), json!(!wrapped));
+            crate::style::stamp_new_element(&mut raw, &self.creation.clone(), "text");
+            if self.insert(raw).is_ok() {
+                created.push(id);
+                y += height + LINE_GAP;
+            }
+        }
+        if created.is_empty() {
+            return false;
+        }
+        self.selection = created;
+        true
+    }
+}
+
+fn is_frame(e: &Element) -> bool {
+    matches!(e.kind.as_str(), "frame" | "magicframe")
+}
+
+/// `parseClipboard` + `clipboardContainsElements`: the elements and files of clipboard JSON, or
+/// `None` if the text is something else. Elements that are deleted or not valid are left out.
+#[allow(clippy::type_complexity)]
+fn parse_elements(text: &str) -> Option<(Vec<(Map<String, Value>, Element)>, Map<String, Value>)> {
+    let Value::Object(mut root) = serde_json::from_str::<Value>(text).ok()? else { return None };
+    if !root.get("type").and_then(Value::as_str).is_some_and(|t| ELEMENT_TYPES.contains(&t)) {
+        return None;
+    }
+    let Some(Value::Array(list)) = root.remove("elements") else { return None };
+    let mut seen: Vec<String> = Vec::new();
+    let elements = list
+        .into_iter()
+        .filter_map(|v| {
+            let el = Element::deserialize(&v).ok()?;
+            let Value::Object(raw) = v else { return None };
+            if el.is_deleted || el.id.is_empty() || seen.contains(&el.id) {
+                return None;
+            }
+            seen.push(el.id.clone());
+            Some((raw, el))
+        })
+        .collect();
+    let files = match root.remove("files") {
+        Some(Value::Object(files)) => files,
+        _ => Map::new(),
+    };
+    Some((elements, files))
+}
+
+/// `getCommonBounds` of elements that are not in a document yet.
+fn scratch_bounds(elements: &[(Map<String, Value>, Element)]) -> Option<crate::Rect> {
+    let raw: Vec<Value> = elements.iter().map(|(raw, _)| Value::Object(raw.clone())).collect();
+    let text = json!({ "type": "excalidraw", "version": 2, "elements": raw, "appState": {}, "files": {} }).to_string();
+    let scratch = Document::load_str(&text).ok()?;
+    let ids: Vec<String> = scratch.elements().iter().map(|e| e.id.clone()).collect();
+    scratch.common_bounds(&ids)
+}

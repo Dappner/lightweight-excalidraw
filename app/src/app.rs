@@ -1385,7 +1385,7 @@ fn export_file(scene: &Scene, target: &Path) -> Result<(), String> {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
         if let Some(autopilot) = &mut self.autopilot {
-            autopilot.feed(ctx, &self.canvas.view, raw_input, &mut self.canvas.render_ms);
+            autopilot.feed(ctx, &self.canvas.view, self.canvas.origin, raw_input, &mut self.canvas.render_ms);
         }
     }
 

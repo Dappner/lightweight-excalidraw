@@ -572,6 +572,38 @@ impl Editor {
         }
     }
 
+    // ---- clipboard ----
+
+    /// The selection as clipboard text (Cmd+C). `None` if there is nothing to copy just now.
+    pub fn copy(&self, doc: &Document) -> Option<String> {
+        if self.is_dragging() || self.text.is_some() {
+            return None;
+        }
+        doc.copy_selection()
+    }
+
+    /// Copies the selection and deletes it (Cmd+X).
+    pub fn cut(&mut self, doc: &mut Document) -> Option<String> {
+        if self.is_dragging() || self.text.is_some() {
+            return None;
+        }
+        doc.cut_selection()
+    }
+
+    /// Pastes clipboard text (Cmd+V) under the pointer, or at `fallback` (the middle of the
+    /// canvas) when the pointer is elsewhere, and switches to the selection tool like Excalidraw.
+    pub fn paste(&mut self, doc: &mut Document, clipboard: &str, fallback: Point, visible_width: f64) {
+        if self.is_dragging() || self.text.is_some() {
+            return;
+        }
+        let at = self.pointer.unwrap_or(fallback);
+        if doc.paste(clipboard, at, visible_width) && self.tool != Tool::Selection {
+            let pasted = doc.selection().to_vec();
+            self.set_tool(doc, Tool::Selection);
+            doc.set_selection(&pasted);
+        }
+    }
+
     // ---- presentation ----
 
     /// What the toolbar's hint line needs to know.

@@ -35,6 +35,8 @@ pub struct Canvas {
     submitted: Option<Request>,
     /// Canvas size at the last frame, in points.
     size: Vec2,
+    /// The canvas' top-left corner in the window at the last frame, in points.
+    pub origin: Pos2,
     /// Fit the drawing as soon as the canvas size is known.
     pending_fit: bool,
     /// The view is still the fitted one, so it refits when the canvas is resized (a window
@@ -59,6 +61,7 @@ impl Canvas {
             shown: None,
             submitted: None,
             size: Vec2::ZERO,
+            origin: Pos2::ZERO,
             pending_fit: true,
             fit_follows_size: false,
             pan: None,
@@ -125,6 +128,7 @@ impl Canvas {
         let canvas = rect.size();
         let resized = canvas != self.size;
         self.size = canvas;
+        self.origin = rect.min;
         let ppp = ui.ctx().pixels_per_point();
         let scene = doc.snapshot();
 
@@ -260,6 +264,7 @@ impl Canvas {
         let keyboard_free = !ctx.wants_keyboard_input() && !editor.is_editing_text();
         if keyboard_free {
             self.keys(ui, doc, editor);
+            self.clipboard(ui, doc, editor);
         }
         let (space, time) = ui.input(|i| (i.key_down(Key::Space), i.time));
         let events = ui.input(|i| i.events.clone());
@@ -399,6 +404,34 @@ impl Canvas {
         }
     }
 
+    /// Copy, cut and paste. egui turns the platform's shortcuts into these events and reads the
+    /// system clipboard for the paste.
+    fn clipboard(&mut self, ui: &Ui, doc: &mut Document, editor: &mut Editor) {
+        let events: Vec<Event> = ui.input(|i| {
+            i.events.iter().filter(|e| matches!(e, Event::Copy | Event::Cut | Event::Paste(_))).cloned().collect()
+        });
+        for event in events {
+            match event {
+                Event::Copy => {
+                    if let Some(text) = editor.copy(doc) {
+                        ui.ctx().copy_text(text);
+                    }
+                }
+                Event::Cut => {
+                    if let Some(text) = editor.cut(doc) {
+                        ui.ctx().copy_text(text);
+                    }
+                }
+                Event::Paste(text) => {
+                    let centre = self.view.canvas_to_scene((self.size / 2.0).to_pos2());
+                    let centre = Point::new(f64::from(centre.x), f64::from(centre.y));
+                    editor.paste(doc, &text, centre, f64::from(self.size.x / self.view.zoom));
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Whether the texture on screen is too stale or too small for `want`.
     fn needs_frame(&self, want: &Request) -> bool {
         let Some(shown) = &self.shown else { return true };
@@ -470,6 +503,8 @@ mod tests {
         modifiers: EguiModifiers,
         /// A stand-in for the toolbar: a clickable area over the top strip of the canvas.
         cover: bool,
+        /// What the app last put on the clipboard.
+        copied: Option<String>,
     }
 
     impl Harness {
@@ -493,6 +528,7 @@ mod tests {
                 size: vec2(800.0, 600.0),
                 modifiers: EguiModifiers::NONE,
                 cover: false,
+                copied: None,
             };
             // Two frames: the first lays the canvas out, the second can hit-test against it.
             h.frame(vec![]);
@@ -510,7 +546,7 @@ mod tests {
                 ..Default::default()
             };
             let Self { ctx, canvas, doc, editor, cover, .. } = self;
-            let _ = ctx.run(raw, |ctx| {
+            let output = ctx.run(raw, |ctx| {
                 CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| canvas.show(ui, doc, editor, 1));
                 if *cover {
                     eframe::egui::Area::new(eframe::egui::Id::new("cover"))
@@ -521,6 +557,11 @@ mod tests {
                         });
                 }
             });
+            for command in output.platform_output.commands {
+                if let eframe::egui::OutputCommand::CopyText(text) = command {
+                    self.copied = Some(text);
+                }
+            }
         }
 
         fn frames(&mut self, n: usize) {
@@ -770,6 +811,40 @@ mod tests {
         assert!(h.doc.elements().iter().all(|e| e.is_deleted));
         h.key_with(Key::Z, EguiModifiers::COMMAND);
         assert!(h.doc.elements().iter().all(|e| !e.is_deleted));
+    }
+
+    #[test]
+    fn copy_cut_and_paste_through_the_clipboard_events() {
+        let mut h = Harness::new();
+        h.key_with(Key::A, EguiModifiers::COMMAND);
+        h.frame(vec![Event::Copy]);
+        let copied = h.copied.take().expect("the selection is on the clipboard");
+        assert!(copied.contains("excalidraw/clipboard"));
+
+        // Paste lands centred under the pointer and is selected.
+        let at = pos2(200.0, 150.0);
+        h.hover(at);
+        let scene = h.scene_under(at);
+        h.frame(vec![Event::Paste(copied)]);
+        let live = |h: &Harness| h.doc.elements().iter().filter(|e| !e.is_deleted).count();
+        assert_eq!(live(&h), 2);
+        let [id] = h.doc.selection() else { panic!("one pasted element is selected") };
+        let pasted = h.doc.element(id).unwrap();
+        assert_ne!(pasted.id, "a");
+        let centre = pos2((pasted.x + pasted.width / 2.0) as f32, (pasted.y + pasted.height / 2.0) as f32);
+        assert!(close(centre, scene), "pasted at {centre:?}, pointer at {scene:?}");
+
+        // Cut removes it and leaves it on the clipboard; one undo brings it back.
+        h.frame(vec![Event::Cut]);
+        assert!(h.copied.take().is_some());
+        assert_eq!(live(&h), 1);
+        h.key_with(Key::Z, EguiModifiers::COMMAND);
+        assert_eq!(live(&h), 2);
+
+        // Anything that isn't Excalidraw's clipboard JSON is pasted as text.
+        h.frame(vec![Event::Paste("hello".into())]);
+        let [id] = h.doc.selection() else { panic!("the pasted text is selected") };
+        assert_eq!(h.doc.element(id).unwrap().text, "hello");
     }
 
     #[test]
