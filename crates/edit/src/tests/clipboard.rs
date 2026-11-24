@@ -311,3 +311,18 @@ fn pasted_text_lines_each_join_the_frame_at_their_own_position() {
     assert!(d.paste("one\ntwo", Point::new(200.0, 10.0), 1000.0, true));
     assert_eq!(frame_of(&d, ids(&d).last().unwrap()).as_deref(), Some("f"));
 }
+
+#[test]
+fn a_pasted_binding_keeps_fields_this_program_does_not_know() {
+    let mut d = bound_scene();
+    let clip =
+        d.serialize().unwrap().replace(r#"{"id":"t","type":"text"}"#, r#"{"id":"t","type":"text","note":"keep"}"#);
+    let mut target = Document::new();
+    assert!(target.paste(&clip, Point::new(0.0, 0.0), 1000.0, false));
+    let all = ids(&target);
+    let bound = target.raw_element(&all[0]).unwrap()["boundElements"].as_array().unwrap().clone();
+    assert_eq!(bound.len(), 2);
+    assert_eq!(bound[0]["id"], all[1].as_str());
+    assert_eq!(bound[0]["note"], "keep");
+    d.undo();
+}

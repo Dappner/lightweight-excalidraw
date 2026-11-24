@@ -492,7 +492,13 @@ impl Document {
         self.record_before(&id, |_| None);
         self.scene_mut().elements.insert(position, typed);
         self.raw.insert(position, raw);
-        self.reindex();
+        // Appending (a paste of thousands of elements does it thousands of times) only adds one
+        // entry; anything else shifts the positions above it.
+        if position + 1 == self.raw.len() {
+            self.index.insert(id.clone(), position);
+        } else {
+            self.reindex();
+        }
         self.touch();
         Ok(id)
     }
@@ -527,7 +533,7 @@ impl Document {
             None => {
                 self.raw.push(state.raw);
                 self.scene_mut().elements.push(state.typed);
-                self.reindex();
+                self.index.insert(id.to_string(), self.raw.len() - 1);
             }
         }
         self.touch();

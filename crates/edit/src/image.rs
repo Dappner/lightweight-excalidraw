@@ -145,13 +145,19 @@ impl Document {
                     return Ok(Prepared { id, mime, natural, data_url: None });
                 }
                 let (pixmap, _) = excalidraw_render::decode_image(bytes).ok_or(ImageError::Broken)?;
-                match reduced_size(pixmap.width(), pixmap.height()) {
-                    Some((w, h)) => {
-                        let small = downscale(&pixmap, w, h).ok_or(ImageError::Broken)?;
-                        drop(pixmap);
-                        (id, mime, encode(&small, mime)?, (w, h))
+                // A camera's JPEG can be stored on its side with the way up in its EXIF data.
+                // image-blob-reduce turns the pixels and drops the tag; so does this.
+                let orientation = if mime == "image/jpeg" { exif_orientation(bytes) } else { 1 };
+                match (reduced_size(pixmap.width(), pixmap.height()), orientation) {
+                    (None, 1) => (id, mime, bytes.to_vec(), (pixmap.width(), pixmap.height())),
+                    (reduced, _) => {
+                        let pixmap = match reduced {
+                            Some((w, h)) => downscale(&pixmap, w, h).ok_or(ImageError::Broken)?,
+                            None => pixmap,
+                        };
+                        let upright = oriented(pixmap, orientation).ok_or(ImageError::Broken)?;
+                        (id, mime, encode(&upright, mime)?, (upright.width(), upright.height()))
                     }
-                    None => (id, mime, bytes.to_vec(), (pixmap.width(), pixmap.height())),
                 }
             }
             ImageSource::Rgba { width, height, pixels } => {
@@ -296,6 +302,77 @@ fn coverage(src: usize, dst: usize) -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
+/// The EXIF orientation (1 to 8) of a JPEG file; 1 (upright) when it has none.
+fn exif_orientation(jpeg: &[u8]) -> u8 {
+    find_exif_orientation(jpeg).filter(|o| (1..=8).contains(o)).unwrap_or(1)
+}
+
+fn find_exif_orientation(jpeg: &[u8]) -> Option<u8> {
+    // Walk the segments after the SOI marker to the APP1 segment that holds "Exif".
+    let mut at = 2;
+    let tiff = loop {
+        let header = jpeg.get(at..at + 4)?;
+        if header[0] != 0xFF || header[1] == 0xDA {
+            return None; // not a marker, or the image data has started
+        }
+        let len = usize::from(u16::from_be_bytes([header[2], header[3]]));
+        let body = jpeg.get(at + 4..at + 2 + len)?;
+        if header[1] == 0xE1 && body.starts_with(b"Exif\0\0") {
+            break &body[6..];
+        }
+        at += 2 + len;
+    };
+    // A TIFF header (byte order, 42, the offset of the first directory), then 12-byte entries.
+    let little = match tiff.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |i: usize| {
+        let b: [u8; 2] = tiff.get(i..i + 2)?.try_into().ok()?;
+        Some(if little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+    };
+    let u32_at = |i: usize| {
+        let b: [u8; 4] = tiff.get(i..i + 4)?.try_into().ok()?;
+        Some(if little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+    };
+    let directory = usize::try_from(u32_at(4)?).ok()?;
+    let entries = usize::from(u16_at(directory)?);
+    (0..entries)
+        .map(|i| directory.checked_add(2 + i * 12))
+        .find_map(|entry| (u16_at(entry?)? == 0x0112).then(|| u16_at(entry? + 8)))
+        .flatten()
+        .and_then(|o| u8::try_from(o).ok())
+}
+
+/// The pixmap turned and mirrored the way EXIF `orientation` says it is meant to be seen.
+fn oriented(src: Pixmap, orientation: u8) -> Option<Pixmap> {
+    if !(2..=8).contains(&orientation) {
+        return Some(src);
+    }
+    let (sw, sh) = (src.width() as usize, src.height() as usize);
+    let turned = orientation >= 5;
+    let (w, h) = if turned { (sh, sw) } else { (sw, sh) };
+    let mut out = Pixmap::new(w as u32, h as u32)?;
+    let (from, _) = src.data().as_chunks::<4>();
+    let (to, _) = out.data_mut().as_chunks_mut::<4>();
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = match orientation {
+                2 => (sw - 1 - x, y),
+                3 => (sw - 1 - x, sh - 1 - y),
+                4 => (x, sh - 1 - y),
+                5 => (y, x),
+                6 => (y, sh - 1 - x),
+                7 => (sw - 1 - y, sh - 1 - x),
+                _ => (sw - 1 - y, x),
+            };
+            to[y * w + x] = from[sy * sw + sx];
+        }
+    }
+    Some(out)
+}
+
 /// Encode a pixmap as PNG or JPEG.
 fn encode(pixmap: &Pixmap, mime: &str) -> Result<Vec<u8>, ImageError> {
     if mime == "image/jpeg" {
@@ -362,6 +439,62 @@ mod tests {
         let p = premultiplied(1, 1, &[255, 0, 100, 128]).unwrap();
         assert_eq!(p.data(), &[128, 0, 50, 128]);
         assert!(premultiplied(2, 2, &[0; 12]).is_none());
+    }
+
+    /// A JPEG header with an EXIF orientation, in either byte order.
+    fn jpeg_with_orientation(orientation: u8, little: bool) -> Vec<u8> {
+        let o = u16::from(orientation);
+        let two: fn(u16) -> [u8; 2] = if little { u16::to_le_bytes } else { u16::to_be_bytes };
+        let four: fn(u32) -> [u8; 4] = if little { u32::to_le_bytes } else { u32::to_be_bytes };
+        let mut tiff = if little { b"II".to_vec() } else { b"MM".to_vec() };
+        tiff.extend(two(42));
+        tiff.extend(four(8));
+        tiff.extend(two(1)); // one entry: tag 0x0112, type SHORT, count 1, value
+        tiff.extend(two(0x0112));
+        tiff.extend(two(3));
+        tiff.extend(four(1));
+        tiff.extend(two(o));
+        tiff.extend(two(0));
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, b'J', b'F', 0xFF, 0xE1];
+        jpeg.extend(u16::try_from(tiff.len() + 8).unwrap().to_be_bytes());
+        jpeg.extend(b"Exif\0\0");
+        jpeg.extend(tiff);
+        jpeg.extend([0xFF, 0xDA]);
+        jpeg
+    }
+
+    #[test]
+    fn reads_the_exif_orientation_in_either_byte_order() {
+        for little in [true, false] {
+            for o in 1..=8 {
+                assert_eq!(exif_orientation(&jpeg_with_orientation(o, little)), o);
+            }
+            assert_eq!(exif_orientation(&jpeg_with_orientation(9, little)), 1, "out of range");
+        }
+        assert_eq!(exif_orientation(&[0xFF, 0xD8, 0xFF, 0xDA]), 1, "no EXIF");
+        let whole = jpeg_with_orientation(6, true);
+        for cut in 0..whole.len() - 2 {
+            assert_eq!(exif_orientation(&whole[..cut]), 1, "truncated at {cut}");
+        }
+    }
+
+    #[test]
+    fn turns_pixels_the_way_exif_says() {
+        // A 2x1 image: red then green.
+        let (r, g) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+        let src = || premultiplied(2, 1, &[r, g].concat()).unwrap();
+        let look = |o: u8| {
+            let p = oriented(src(), o).unwrap();
+            (p.width(), p.height(), p.data().to_vec())
+        };
+        assert_eq!(look(1), (2, 1, [r, g].concat()));
+        assert_eq!(look(2), (2, 1, [g, r].concat()), "mirrored");
+        assert_eq!(look(3), (2, 1, [g, r].concat()), "upside down");
+        assert_eq!(look(4), (2, 1, [r, g].concat()), "flipped top to bottom");
+        assert_eq!(look(5), (1, 2, [r, g].concat()), "transposed");
+        assert_eq!(look(6), (1, 2, [r, g].concat()), "a quarter turn clockwise: the left end goes up");
+        assert_eq!(look(7), (1, 2, [g, r].concat()), "transverse");
+        assert_eq!(look(8), (1, 2, [g, r].concat()), "a quarter turn the other way");
     }
 
     #[test]

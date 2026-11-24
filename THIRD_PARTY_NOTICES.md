@@ -46,3 +46,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Independent JPEG Group
+
+Images larger than 1440 pixels are re-encoded with the
+[`jpeg-encoder`](https://github.com/vstroebel/jpeg-encoder) crate, which is licensed
+"(MIT OR Apache-2.0) AND IJG". This software is based in part on the work of the Independent JPEG
+Group.

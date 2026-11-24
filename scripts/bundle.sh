@@ -28,6 +28,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$RELEASE/$EXECUTABLE" "$APP/Contents/MacOS/"
 cp assets/AppIcon.icns "$APP/Contents/Resources/"
+# The licenses travel with the app: a downloaded copy has no checkout to look them up in.
+cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+cp assets/fonts/LICENSES.md "$APP/Contents/Resources/FONT_LICENSES.md"
 
 # LSEnvironment: LaunchServices starts the app with MallocSpaceEfficient=1 already set, so
 # it needs no relaunch (see app/src/memory.rs).

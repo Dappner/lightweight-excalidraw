@@ -25,18 +25,32 @@ pub fn decode_data_url(data_url: &str) -> Option<(Pixmap, EncodedImage)> {
     Some((pixmap, EncodedImage { mime, bytes: bytes.into() }))
 }
 
+/// The most pixels an image may have and still be decoded (400 MB as RGBA). The size is read from
+/// the file's header first, so a small file that claims to be enormous costs nothing.
+pub const MAX_IMAGE_PIXELS: u64 = 100_000_000;
+
 /// Decode the bytes of a PNG or JPEG file: the pixels (premultiplied, as tiny-skia keeps them) and
 /// the MIME type of what the bytes actually are, whatever the file was called. `None` for anything
-/// else or broken data.
+/// else, broken data, or more than [`MAX_IMAGE_PIXELS`].
 pub fn decode_image(bytes: &[u8]) -> Option<(Pixmap, &'static str)> {
+    let fits = |w: u32, h: u32| u64::from(w) * u64::from(h) <= MAX_IMAGE_PIXELS;
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        // The IHDR chunk comes first: width and height, big-endian, at bytes 16 and 20.
+        let side = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+        if !fits(side(16)?, side(20)?) {
+            return None;
+        }
         return Some((Pixmap::decode_png(bytes).ok()?, "image/png"));
     }
     if bytes.starts_with(&[0xFF, 0xD8]) {
         let mut decoder = jpeg_decoder::Decoder::new(bytes);
-        let pixels = decoder.decode().ok()?;
+        decoder.read_info().ok()?;
         let info = decoder.info()?;
         let (w, h) = (u32::from(info.width), u32::from(info.height));
+        if !fits(w, h) {
+            return None;
+        }
+        let pixels = decoder.decode().ok()?;
         let mut pixmap = Pixmap::new(w, h)?;
         let (dst, _) = pixmap.data_mut().as_chunks_mut::<4>();
         match info.pixel_format {
@@ -135,5 +149,16 @@ mod tests {
     fn rejects_garbage() {
         assert!(decode_data_url("data:image/png;base64,AAAA").is_none());
         assert!(decode_data_url("not a data url").is_none());
+    }
+
+    #[test]
+    fn an_image_claiming_to_be_enormous_is_not_decoded() {
+        // A PNG signature and an IHDR chunk for 20000 x 20000 pixels (1.6 GB as RGBA).
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        png.extend(b"IHDR");
+        png.extend(20000u32.to_be_bytes());
+        png.extend(20000u32.to_be_bytes());
+        assert!(decode_image(&png).is_none());
+        assert!(decode_image(&png[..18]).is_none(), "cut off inside the header");
     }
 }

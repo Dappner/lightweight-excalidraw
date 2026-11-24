@@ -479,6 +479,15 @@ impl Canvas {
     fn clipboard(&mut self, ui: &Ui, doc: &mut Document, editor: &mut Editor, image_paste: bool) {
         // egui-winit turns Cmd+V and Cmd+Shift+V alike into `Event::Paste`; Shift tells them apart.
         let plain = ui.input(|i| i.modifiers.shift);
+        // The editor remembers the pointer in scene units as of its last move. The view may have
+        // scrolled under it since (or it moved earlier in this frame), and a paste goes where the
+        // pointer is now, like `pasteFromClipboard` converting the last viewport position.
+        if editor.pointer.is_some()
+            && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
+        {
+            let p = self.view.canvas_to_scene((pos - self.origin).to_pos2());
+            editor.pointer = Some(Point::new(f64::from(p.x), f64::from(p.y)));
+        }
         let events: Vec<Event> = ui.input(|i| {
             i.events.iter().filter(|e| matches!(e, Event::Copy | Event::Cut | Event::Paste(_))).cloned().collect()
         });

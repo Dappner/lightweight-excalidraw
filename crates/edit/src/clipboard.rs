@@ -150,10 +150,15 @@ impl Document {
             if el.container_id.is_some() {
                 raw.insert("containerId".into(), json!(renamed(el.container_id.as_deref())));
             }
-            if let Some(bound) = &el.bound_elements {
-                let kept: Vec<Value> =
-                    bound.iter().filter_map(|b| Some(json!({ "id": renamed(Some(&b.id))?, "type": b.kind }))).collect();
-                raw.insert("boundElements".into(), json!(kept));
+            // Like `duplicateElements`: each entry is kept as it is but for its id.
+            if let Some(Value::Array(bound)) = raw.get_mut("boundElements") {
+                bound.retain_mut(|b| {
+                    let target = renamed(b.get("id").and_then(Value::as_str));
+                    match (target, b.as_object_mut()) {
+                        (Some(target), Some(b)) => b.insert("id".into(), json!(target)).is_some(),
+                        _ => false,
+                    }
+                });
             }
             for (key, binding) in [("startBinding", &el.start_binding), ("endBinding", &el.end_binding)] {
                 let Some(binding) = binding else { continue };
