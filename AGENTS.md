@@ -1,8 +1,7 @@
 # lightweight-excalidraw
 
 A small, fast native viewer and editor for `.excalidraw` files, targeting macOS (it also builds
-and runs on Linux, where development happens). Sibling project and style reference:
-`~/Coding/Projects/lightweight-pdf-viewer` (eframe/egui, `scripts/bundle.sh`, config + recent files).
+and runs on Linux, where development happens).
 
 ## Layout
 
@@ -11,7 +10,7 @@ and runs on Linux, where development happens). Sibling project and style referen
   `render(scene, pixmap, transform)`, `render_to_pixmap`, `render_to_svg`. Extend it; don't break it
   without updating callers.
 - `crates/exrender`: CLI, `exrender in.excalidraw out.png|out.svg [--scale N]`.
-- `crates/edit` (`excalidraw-edit`, sprint 2): editable document (lossless round-trip), hit testing,
+- `crates/edit` (`excalidraw-edit`): editable document (lossless round-trip), hit testing,
   transforms, bindings, undo, save. Portable, no GUI.
 - `app` (`lightweight-excalidraw`): the viewer/editor window.
 - `tools/reference`: pnpm + Playwright script that renders fixtures with the real
@@ -26,21 +25,13 @@ hand-drawn style: same Rough.js wobble (driven by each element's `seed`), same s
 fonts (Excalifont = fontFamily 5, etc.), same text placement, same rounded corners and dashes.
 Excalidraw's TypeScript source is the spec: copy its constants and algorithms rather than guessing.
 
-## Sprint 1 (done): rendering + a viewer that installs
+## Editing
 
-Reference pipeline and compare tool, a renderer that matches excalidraw.com closely (Rough.js port,
-text, arrows, freedraw, fills, frames), the viewer, and `scripts/install.sh`.
+Editing must feel like excalidraw.com: port its interaction code (transformElements, binding, hit
+testing) rather than inventing behaviour. Saves go to the same file without losing anything
+Excalidraw or Obsidian wrote.
 
-## Sprint 2 (current): editing
-
-Select and manipulate (hover cursors, selection box and handles, move, resize, rotate, delete,
-duplicate, undo/redo), the Excalidraw toolbar for creating shapes, text editing, and autosave to the
-same file without losing anything Excalidraw or Obsidian wrote. Editing must feel like
-excalidraw.com: port its interaction code (transformElements, binding, hit testing) rather than
-inventing behaviour.
-
-Also the style panel and bottom bar (Brief F). Out of scope for now: copy/paste, grouping, alignment, flowchart shortcuts, libraries,
-collaboration.
+Not supported yet: copy/paste, grouping, alignment, flowchart shortcuts, libraries, collaboration.
 
 ## Conventions
 
@@ -55,4 +46,4 @@ collaboration.
 - No backwards compatibility shims; there are no deployed versions.
 - Long-running scripts print progress about every 10 s.
 - Never kill processes by name pattern; only PIDs you spawned.
-- Commit on your branch with clear messages. Remote: github.com/Dappner/lightweight-excalidraw (private); push only when asked.
+- Commit on your branch with clear messages; push only when asked.
