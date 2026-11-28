@@ -3,6 +3,9 @@
 A native viewer and editor for `.excalidraw` files, written in Rust. With a drawing open it uses
 about 60 MB of RAM on macOS. No browser, no Electron.
 
+I love Excalidraw, but didn't want to open Obsidian or a browser just to look at a drawing. This
+opens `.excalidraw` files and Obsidian's `.excalidraw.md` notes directly, and saves them in place.
+
 Build from source with Rust 1.90+; no prebuilt binaries yet. macOS first, Linux supported.
 
 ![The app with a flowchart open and one shape selected](docs/images/app.png)
@@ -14,10 +17,12 @@ Build from source with Rust 1.90+; no prebuilt binaries yet. macOS first, Linux 
 - Edits like excalidraw.com: select, move, resize, rotate, duplicate, copy/paste, undo, bound
   arrows, text, images (paste, drop, or `9`), layers, style panel. Ported from Excalidraw's
   interaction code.
-- Lossless autosave to the same file. Obsidian `.excalidraw.md` files work too.
+- Obsidian `.excalidraw.md` notes open and save in place; the Markdown around the drawing is kept.
+- Lossless autosave to the same file: nothing Excalidraw or Obsidian wrote is dropped.
 - Tabs, PNG/SVG export, and an `exrender` CLI (`exrender in.excalidraw out.png|out.svg [--scale N]`).
 
-Not supported yet: grouping, alignment, flowchart shortcuts, libraries, collaboration.
+Not supported yet: grouping, alignment, flowchart shortcuts, libraries, collaboration, re-routing
+elbow arrows.
 
 ## Numbers
 
@@ -64,6 +69,8 @@ Cmd on macOS, Ctrl elsewhere.
   continues in the new file.
 - Settings: window size, reopen tabs, drafts folder, appearance, Excalidraw's ellipse end hooks.
 - `.excalidraw.md` files save in place, keeping the Markdown around the drawing.
+
+![The start screen: a grid of recent drawings with thumbnails](docs/images/start.png)
 
 ## Development
 
