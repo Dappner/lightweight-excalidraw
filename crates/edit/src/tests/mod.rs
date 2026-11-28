@@ -1,6 +1,8 @@
 //! Unit tests of the editing core. Fixtures live in `tests/fixtures` at the repository root.
 
+mod clipboard;
 mod editing;
+mod image;
 mod reference;
 mod roundtrip;
 

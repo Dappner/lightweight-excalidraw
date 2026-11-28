@@ -13,6 +13,7 @@ use excalidraw_edit::{Document, Modifiers, Point};
 use excalidraw_render::Scene;
 
 use crate::editor::{Command, Cursor, Editor};
+use crate::image_input::{self, ClipboardImage, ClipboardUnavailable, ClipboardWrite};
 use crate::overlay::{self, Mapper};
 use crate::render::{MAX_TEXTURE_PIXELS, Renderer, Request, Update};
 use crate::text_editor;
@@ -35,6 +36,8 @@ pub struct Canvas {
     submitted: Option<Request>,
     /// Canvas size at the last frame, in points.
     size: Vec2,
+    /// The canvas' top-left corner in the window at the last frame, in points.
+    pub origin: Pos2,
     /// Fit the drawing as soon as the canvas size is known.
     pending_fit: bool,
     /// The view is still the fitted one, so it refits when the canvas is resized (a window
@@ -48,6 +51,17 @@ pub struct Canvas {
     text_rect: Option<Rect>,
     /// How long each frame shown took to draw (ms); the autopilot's `stats` drains it.
     pub render_ms: Vec<f32>,
+    /// Reads the clipboard's image for a paste (the system clipboard; tests put in their own).
+    pub read_image: Box<dyn FnMut() -> Result<Option<ClipboardImage>, ClipboardUnavailable>>,
+    /// Writes copied or cut text to the system clipboard, saying whether it got there (tests put
+    /// in their own).
+    pub write_text: Box<dyn FnMut(&str) -> ClipboardWrite>,
+    /// V (or the Paste key) went down and egui saw it: its release is not a paste.
+    paste_key_down: bool,
+    /// egui delivered a paste's text; the release of its key is not another paste.
+    pasted_text: bool,
+    /// Why the last image paste, copy or cut failed, for the app to show.
+    pub error: Option<String>,
 }
 
 impl Canvas {
@@ -59,13 +73,40 @@ impl Canvas {
             shown: None,
             submitted: None,
             size: Vec2::ZERO,
+            origin: Pos2::ZERO,
             pending_fit: true,
             fit_follows_size: false,
             pan: None,
             captured: false,
             text_rect: None,
             render_ms: Vec::new(),
+            read_image: Box::new(image_input::read_clipboard_image),
+            write_text: Box::new(image_input::write_clipboard_text),
+            paste_key_down: false,
+            pasted_text: false,
+            error: None,
         }
+    }
+
+    /// The middle of the canvas in scene coordinates.
+    pub fn centre_in_scene(&self) -> Point {
+        let p = self.view.canvas_to_scene((self.size / 2.0).to_pos2());
+        Point::new(f64::from(p.x), f64::from(p.y))
+    }
+
+    /// The scene point under a window position, if it is on the canvas.
+    pub fn scene_at(&self, pos: Pos2) -> Option<Point> {
+        let local = pos - self.origin;
+        let inside = local.x >= 0.0 && local.y >= 0.0 && local.x <= self.size.x && local.y <= self.size.y;
+        inside.then(|| {
+            let p = self.view.canvas_to_scene(local.to_pos2());
+            Point::new(f64::from(p.x), f64::from(p.y))
+        })
+    }
+
+    /// The canvas height in points, which caps how big an inserted image is.
+    pub fn height(&self) -> f64 {
+        f64::from(self.size.y)
     }
 
     /// Fits the drawing to the canvas on the next frame.
@@ -125,6 +166,7 @@ impl Canvas {
         let canvas = rect.size();
         let resized = canvas != self.size;
         self.size = canvas;
+        self.origin = rect.min;
         let ppp = ui.ctx().pixels_per_point();
         let scene = doc.snapshot();
 
@@ -258,8 +300,10 @@ impl Canvas {
     ) {
         let ctx = ui.ctx();
         let keyboard_free = !ctx.wants_keyboard_input() && !editor.is_editing_text();
+        let image_paste = self.paste_without_text(ui);
         if keyboard_free {
             self.keys(ui, doc, editor);
+            self.clipboard(ui, doc, editor, image_paste);
         }
         let (space, time) = ui.input(|i| (i.key_down(Key::Space), i.time));
         let events = ui.input(|i| i.events.clone());
@@ -399,6 +443,117 @@ impl Canvas {
         }
     }
 
+    /// Whether Cmd+V was pressed while the clipboard had no text. egui-winit swallows the paste
+    /// shortcut's key press and sends `Event::Paste` only if the clipboard has text, but the key's
+    /// release still comes through: a release whose press egui never saw, with no text pasted
+    /// since, is such a paste. Watched whether or not the canvas has the keyboard, so V typed
+    /// into a text field is never taken for one. The paste happens on the release.
+    fn paste_without_text(&mut self, ui: &Ui) -> bool {
+        let mut requested = false;
+        ui.input(|i| {
+            for event in &i.events {
+                match event {
+                    Event::Paste(_) => self.pasted_text = true,
+                    Event::Key { key: Key::V | Key::Paste, pressed: true, .. } => self.paste_key_down = true,
+                    Event::Key { key: Key::V | Key::Paste, pressed: false, .. } => {
+                        // Short-circuits: a release whose press was seen leaves `pasted_text` alone.
+                        let unseen = !std::mem::replace(&mut self.paste_key_down, false);
+                        requested |= unseen && !std::mem::take(&mut self.pasted_text);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        requested
+    }
+
+    /// Pastes the clipboard's image, if it has one. Returns whether it had one. `only_image`: no
+    /// text came with the paste, so if the clipboard can't even be opened the paste did nothing
+    /// and the user is told why.
+    fn paste_image(&mut self, doc: &mut Document, editor: &mut Editor, only_image: bool) -> bool {
+        let image = match (self.read_image)() {
+            Ok(Some(image)) => image,
+            Ok(None) => return false,
+            Err(ClipboardUnavailable) => {
+                if only_image {
+                    self.error = Some(image_input::NO_IMAGE_CLIPBOARD.into());
+                }
+                return false;
+            }
+        };
+        let centre = self.centre_in_scene();
+        if let Err(e) = editor.paste_image(doc, image.source(), centre, self.height()) {
+            self.error = Some(e.to_string());
+        }
+        true
+    }
+
+    /// Puts copied or cut text on the clipboard. Returns false, with `failed` for the app to show,
+    /// if the clipboard refused it. Where no clipboard of our own can be opened, egui's write is
+    /// all there is and is taken on trust. On success egui writes the same text too, so the
+    /// clipboard ends up owned the way it always was (on Wayland, egui's own connection).
+    fn put_on_clipboard(&mut self, ui: &Ui, text: String, failed: &str) -> bool {
+        match (self.write_text)(&text) {
+            ClipboardWrite::Written | ClipboardWrite::Unavailable => {
+                ui.ctx().copy_text(text);
+                true
+            }
+            ClipboardWrite::Failed => {
+                self.error = Some(failed.into());
+                false
+            }
+        }
+    }
+
+    /// Copy, cut and paste. egui turns the platform's shortcuts into these events and reads the
+    /// system clipboard's text for the paste; an image is read here. Like `pasteFromClipboard`,
+    /// an image on the clipboard wins over text that comes with it.
+    fn clipboard(&mut self, ui: &Ui, doc: &mut Document, editor: &mut Editor, image_paste: bool) {
+        // egui-winit turns Cmd+V and Cmd+Shift+V alike into `Event::Paste`; Shift tells them apart.
+        let plain = ui.input(|i| i.modifiers.shift);
+        // The editor remembers the pointer in scene units as of its last move. The view may have
+        // scrolled under it since (or it moved earlier in this frame), and a paste goes where the
+        // pointer is now, like `pasteFromClipboard` converting the last viewport position.
+        if editor.pointer.is_some()
+            && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
+        {
+            let p = self.view.canvas_to_scene((pos - self.origin).to_pos2());
+            editor.pointer = Some(Point::new(f64::from(p.x), f64::from(p.y)));
+        }
+        let events: Vec<Event> = ui.input(|i| {
+            i.events.iter().filter(|e| matches!(e, Event::Copy | Event::Cut | Event::Paste(_))).cloned().collect()
+        });
+        for event in events {
+            match event {
+                Event::Copy => {
+                    if let Some(text) = editor.copy(doc) {
+                        self.put_on_clipboard(ui, text, "Couldn't copy: the clipboard refused it.");
+                    }
+                }
+                // The selection is deleted only once it is known to be on the clipboard.
+                Event::Cut => {
+                    if let Some(text) = editor.copy(doc)
+                        && self.put_on_clipboard(
+                            ui,
+                            text,
+                            "Couldn't cut: the clipboard refused it, so nothing was removed.",
+                        )
+                    {
+                        editor.cut(doc);
+                    }
+                }
+                Event::Paste(text) if !self.paste_image(doc, editor, false) => {
+                    let centre = self.centre_in_scene();
+                    editor.paste(doc, &text, centre, f64::from(self.size.x / self.view.zoom), plain);
+                }
+                _ => {}
+            }
+        }
+        if image_paste {
+            self.paste_image(doc, editor, true);
+        }
+    }
+
     /// Whether the texture on screen is too stale or too small for `want`.
     fn needs_frame(&self, want: &Request) -> bool {
         let Some(shown) = &self.shown else { return true };
@@ -424,7 +579,7 @@ fn margin_for(canvas: Vec2, ppp: f32) -> f32 {
     MARGIN.min(room).max(0.0)
 }
 
-fn fit_view(scene: &Scene, canvas: Vec2) -> View {
+pub(crate) fn fit_view(scene: &Scene, canvas: Vec2) -> View {
     match scene.bounds() {
         Some(b) => View::fit(Rect::from_min_max(pos2(b.min_x, b.min_y), pos2(b.max_x, b.max_y)), canvas),
         None => View { zoom: 1.0, scroll: -canvas / 2.0 },
@@ -470,6 +625,8 @@ mod tests {
         modifiers: EguiModifiers,
         /// A stand-in for the toolbar: a clickable area over the top strip of the canvas.
         cover: bool,
+        /// What the app last put on the clipboard.
+        copied: Option<String>,
     }
 
     impl Harness {
@@ -483,7 +640,10 @@ mod tests {
             )
             .unwrap();
             let ctx = Context::default();
-            let canvas = Canvas::new(&ctx);
+            let mut canvas = Canvas::new(&ctx);
+            // Never the real clipboard: what is on it must not change the tests.
+            canvas.read_image = Box::new(|| Ok(None));
+            canvas.write_text = Box::new(|_| ClipboardWrite::Written);
             let mut h = Self {
                 ctx,
                 canvas,
@@ -493,6 +653,7 @@ mod tests {
                 size: vec2(800.0, 600.0),
                 modifiers: EguiModifiers::NONE,
                 cover: false,
+                copied: None,
             };
             // Two frames: the first lays the canvas out, the second can hit-test against it.
             h.frame(vec![]);
@@ -510,7 +671,7 @@ mod tests {
                 ..Default::default()
             };
             let Self { ctx, canvas, doc, editor, cover, .. } = self;
-            let _ = ctx.run(raw, |ctx| {
+            let output = ctx.run(raw, |ctx| {
                 CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| canvas.show(ui, doc, editor, 1));
                 if *cover {
                     eframe::egui::Area::new(eframe::egui::Id::new("cover"))
@@ -521,6 +682,11 @@ mod tests {
                         });
                 }
             });
+            for command in output.platform_output.commands {
+                if let eframe::egui::OutputCommand::CopyText(text) = command {
+                    self.copied = Some(text);
+                }
+            }
         }
 
         fn frames(&mut self, n: usize) {
@@ -770,6 +936,190 @@ mod tests {
         assert!(h.doc.elements().iter().all(|e| e.is_deleted));
         h.key_with(Key::Z, EguiModifiers::COMMAND);
         assert!(h.doc.elements().iter().all(|e| !e.is_deleted));
+    }
+
+    #[test]
+    fn copy_cut_and_paste_through_the_clipboard_events() {
+        let mut h = Harness::new();
+        h.key_with(Key::A, EguiModifiers::COMMAND);
+        h.frame(vec![Event::Copy]);
+        let copied = h.copied.take().expect("the selection is on the clipboard");
+        assert!(copied.contains("excalidraw/clipboard"));
+
+        // Paste lands centred under the pointer and is selected.
+        let at = pos2(200.0, 150.0);
+        h.hover(at);
+        let scene = h.scene_under(at);
+        h.frame(vec![Event::Paste(copied)]);
+        let live = |h: &Harness| h.doc.elements().iter().filter(|e| !e.is_deleted).count();
+        assert_eq!(live(&h), 2);
+        let [id] = h.doc.selection() else { panic!("one pasted element is selected") };
+        let pasted = h.doc.element(id).unwrap();
+        assert_ne!(pasted.id, "a");
+        let centre = pos2((pasted.x + pasted.width / 2.0) as f32, (pasted.y + pasted.height / 2.0) as f32);
+        assert!(close(centre, scene), "pasted at {centre:?}, pointer at {scene:?}");
+
+        // Cut removes it and leaves it on the clipboard; one undo brings it back.
+        h.frame(vec![Event::Cut]);
+        assert!(h.copied.take().is_some());
+        assert_eq!(live(&h), 1);
+        h.key_with(Key::Z, EguiModifiers::COMMAND);
+        assert_eq!(live(&h), 2);
+
+        // Anything that isn't Excalidraw's clipboard JSON is pasted as text.
+        h.frame(vec![Event::Paste("hello".into())]);
+        let [id] = h.doc.selection() else { panic!("the pasted text is selected") };
+        assert_eq!(h.doc.element(id).unwrap().text, "hello");
+
+        // Shift held (Cmd+Shift+V reaches egui as the same event): one element for all the lines.
+        let text_elements = |h: &Harness| h.doc.elements().iter().filter(|e| e.kind == "text" && !e.is_deleted).count();
+        let before = text_elements(&h);
+        h.frame(vec![Event::Paste("one\ntwo".into())]);
+        assert_eq!(text_elements(&h), before + 2, "a plain Cmd+V pastes a line each");
+        h.modifiers = EguiModifiers::SHIFT;
+        h.frame(vec![Event::Paste("one\ntwo".into())]);
+        h.modifiers = EguiModifiers::NONE;
+        assert_eq!(text_elements(&h), before + 3, "Shift pastes them as one element");
+        let [id] = h.doc.selection() else { panic!("the pasted text is selected") };
+        assert_eq!(h.doc.element(id).unwrap().text, "one\ntwo");
+    }
+
+    #[test]
+    fn a_cut_the_clipboard_refuses_removes_nothing() {
+        let mut h = Harness::new();
+        h.key_with(Key::A, EguiModifiers::COMMAND);
+        let live = |h: &Harness| h.doc.elements().iter().filter(|e| !e.is_deleted).count();
+        let refused = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let log = refused.clone();
+        h.canvas.write_text = Box::new(move |text| {
+            log.borrow_mut().push(text.to_string());
+            ClipboardWrite::Failed
+        });
+
+        h.frame(vec![Event::Cut]);
+        assert_eq!(live(&h), 1, "still there");
+        assert_eq!(h.doc.selection(), ["a"], "and still selected");
+        assert!(h.copied.is_none(), "egui isn't asked to write it either");
+        let error = h.canvas.error.take().expect("the user is told");
+        assert!(error.starts_with("Couldn't cut"), "{error}");
+        assert!(refused.borrow()[0].contains("excalidraw/clipboard"), "the same text a copy writes");
+
+        h.frame(vec![Event::Copy]);
+        assert!(h.copied.is_none());
+        assert!(h.canvas.error.take().is_some_and(|e| e.starts_with("Couldn't copy")));
+
+        // No clipboard of our own (Wayland without data-control or X11): egui's write it is.
+        h.canvas.write_text = Box::new(|_| ClipboardWrite::Unavailable);
+        h.frame(vec![Event::Cut]);
+        let copied = h.copied.take().expect("handed to egui");
+        assert_eq!(copied, refused.borrow()[0], "identical text");
+        assert_eq!(live(&h), 0);
+        assert!(h.canvas.error.is_none());
+    }
+
+    #[test]
+    fn an_image_only_paste_without_a_clipboard_says_why() {
+        let mut h = Harness::new();
+        let up = Event::Key {
+            key: Key::V,
+            physical_key: Some(Key::V),
+            pressed: false,
+            repeat: false,
+            modifiers: EguiModifiers::COMMAND,
+        };
+        // An empty clipboard, or one without an image: nothing happens, nothing is said.
+        h.frame(vec![up.clone()]);
+        assert!(h.canvas.error.is_none());
+
+        h.canvas.read_image = Box::new(|| Err(ClipboardUnavailable));
+        // Text still pastes through egui, with nothing to say.
+        h.frame(vec![Event::Paste("caption".into())]);
+        h.frame(vec![up.clone()]);
+        assert!(h.canvas.error.is_none());
+        assert!(h.doc.elements().iter().any(|e| e.text == "caption"));
+        // Only the key's release: the paste was for an image that can't be read here.
+        h.frame(vec![up]);
+        assert_eq!(h.canvas.error.take().as_deref(), Some(image_input::NO_IMAGE_CLIPBOARD));
+    }
+
+    /// A 40x20 opaque red image, as a clipboard reader that counts how often it was asked.
+    fn image_clipboard(h: &mut Harness) -> std::rc::Rc<std::cell::Cell<usize>> {
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = asked.clone();
+        h.canvas.read_image = Box::new(move || {
+            counter.set(counter.get() + 1);
+            let pixels = [255, 0, 0, 255].repeat(40 * 20);
+            Ok(Some(ClipboardImage::Rgba { width: 40, height: 20, pixels }))
+        });
+        asked
+    }
+
+    fn images(h: &Harness) -> Vec<String> {
+        h.doc.elements().iter().filter(|e| e.kind == "image" && !e.is_deleted).map(|e| e.id.clone()).collect()
+    }
+
+    #[test]
+    fn cmd_v_with_only_an_image_on_the_clipboard_pastes_it_when_the_key_comes_up() {
+        let mut h = Harness::new();
+        let asked = image_clipboard(&mut h);
+        h.key(Key::R);
+        let at = pos2(200.0, 150.0);
+        h.hover(at);
+        let scene = h.scene_under(at);
+        // egui-winit swallows the press of Cmd+V and sends nothing for it when the clipboard has
+        // no text; only the release arrives.
+        let up = |modifiers| Event::Key {
+            key: Key::V,
+            physical_key: Some(Key::V),
+            pressed: false,
+            repeat: false,
+            modifiers,
+        };
+        h.frame(vec![up(EguiModifiers::COMMAND)]);
+        let [id] = &images(&h)[..] else { panic!("one image pasted") };
+        assert_eq!(h.doc.selection(), std::slice::from_ref(id), "the image is selected");
+        let el = h.doc.element(id).unwrap();
+        assert_eq!((el.width, el.height), (40.0, 20.0));
+        let centre = pos2((el.x + el.width / 2.0) as f32, (el.y + el.height / 2.0) as f32);
+        assert!(close(centre, scene), "pasted at {centre:?}, pointer at {scene:?}");
+        assert_eq!(h.editor.tool, Tool::Rectangle, "an image paste keeps the tool, like Excalidraw");
+        // Ctrl released before V: the release still counts.
+        h.frame(vec![up(EguiModifiers::NONE)]);
+        assert_eq!(images(&h).len(), 2);
+        h.key_with(Key::Z, EguiModifiers::COMMAND);
+        assert_eq!(images(&h).len(), 1, "each paste is one undo entry");
+
+        // A V typed as the selection tool's key is not a paste.
+        let before = asked.get();
+        h.key(Key::V);
+        assert_eq!(h.editor.tool, Tool::Selection);
+        assert_eq!(asked.get(), before, "the clipboard isn't even read");
+    }
+
+    #[test]
+    fn an_image_on_the_clipboard_wins_over_text_like_in_excalidraw() {
+        let mut h = Harness::new();
+        image_clipboard(&mut h);
+        let down = Event::Key {
+            key: Key::V,
+            physical_key: Some(Key::V),
+            pressed: false,
+            repeat: false,
+            modifiers: EguiModifiers::COMMAND,
+        };
+        // With text, egui-winit sends the paste for the press, then the release: one image.
+        h.frame(vec![Event::Paste("caption".into())]);
+        h.frame(vec![down.clone()]);
+        assert_eq!(images(&h).len(), 1);
+        assert!(h.doc.elements().iter().all(|e| e.kind != "text"), "the text is not pasted");
+
+        // No image: the text is pasted, and the key's release pastes nothing more.
+        h.canvas.read_image = Box::new(|| Ok(None));
+        h.frame(vec![Event::Paste("caption".into())]);
+        h.frame(vec![down]);
+        let [id] = h.doc.selection() else { panic!("the text is selected") };
+        assert_eq!(h.doc.element(id).unwrap().text, "caption");
+        assert_eq!(images(&h).len(), 1);
     }
 
     #[test]

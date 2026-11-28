@@ -22,6 +22,7 @@ mod shape;
 mod svg;
 pub mod text;
 
+pub use image::{decode_data_url, decode_image};
 pub use linear::{LinearGeometry, linear_geometry};
 pub use model::{Element, Scene};
 pub use renderer::{RenderKind, Renderer};

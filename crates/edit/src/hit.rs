@@ -230,9 +230,7 @@ impl Document {
     /// the frame is not a hit, because children are clipped).
     fn cursor_in_frame(&self, el: &Element, p: Point) -> bool {
         match el.frame_id.as_deref().and_then(|f| self.element(f)) {
-            Some(f) if matches!(f.kind.as_str(), "frame" | "magicframe") => {
-                p.x >= f.x && p.x <= f.x + f.width && p.y >= f.y && p.y <= f.y + f.height
-            }
+            Some(f) if crate::frame::is_frame(f) => crate::frame::frame_contains_point(f, p),
             _ => true,
         }
     }

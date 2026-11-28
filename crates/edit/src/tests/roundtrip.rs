@@ -136,7 +136,7 @@ fn concurrent_saves_to_one_path_do_not_share_a_temporary_file() {
 const MD_HEAD: &str = "---\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n---\n==⚠  Switch to EXCALIDRAW VIEW in the MORE OPTIONS menu of this document. ⚠==\n\n\n# Excalidraw Data\n\n## Text Elements\n";
 const MD_TAIL: &str = "%%\n## Drawing\n";
 
-fn markdown(json: &str, compressed: bool, texts: &str) -> String {
+pub(super) fn markdown(json: &str, compressed: bool, texts: &str) -> String {
     let body = if compressed {
         let b64 = lz_str::compress_to_base64(json);
         let chunks: Vec<&str> = b64.as_bytes().chunks(256).map(|c| std::str::from_utf8(c).unwrap()).collect();

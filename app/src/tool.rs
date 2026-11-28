@@ -1,5 +1,9 @@
 //! The tools in Excalidraw's toolbar: their order, shortcuts and the hint line under the toolbar.
 //!
+//! The image tool is not a mode here: picking it (button or `9`) opens the file dialog and inserts
+//! the image in the middle of the view, which is what Excalidraw does when it is picked from the
+//! keyboard (`insertOnCanvasDirectly`); with the mouse Excalidraw lets you click to place it.
+//!
 //! Ported from Excalidraw's `shapes.tsx` (order and keys), `HintViewer.tsx` and `locales/en.json`
 //! (hint texts), MIT licensed.
 
@@ -17,11 +21,12 @@ pub enum Tool {
     Line,
     Freedraw,
     Text,
+    Image,
     Eraser,
 }
 
 /// Toolbar order, left to right.
-pub const TOOLS: [Tool; 10] = [
+pub const TOOLS: [Tool; 11] = [
     Tool::Hand,
     Tool::Selection,
     Tool::Rectangle,
@@ -31,6 +36,7 @@ pub const TOOLS: [Tool; 10] = [
     Tool::Line,
     Tool::Freedraw,
     Tool::Text,
+    Tool::Image,
     Tool::Eraser,
 ];
 
@@ -47,13 +53,15 @@ impl Tool {
             Tool::Line => '6',
             Tool::Freedraw => '7',
             Tool::Text => '8',
+            Tool::Image => '9',
             Tool::Eraser => '0',
         })
     }
 
-    /// The letter shown in tooltips.
+    /// The letter shown in tooltips; the image tool has none.
     pub fn letter(self) -> Option<char> {
         Some(match self {
+            Tool::Image => return None,
             Tool::Hand => 'H',
             Tool::Selection => 'V',
             Tool::Rectangle => 'R',
@@ -78,6 +86,7 @@ impl Tool {
             Tool::Line => "Line",
             Tool::Freedraw => "Draw",
             Tool::Text => "Text",
+            Tool::Image => "Insert image",
             Tool::Eraser => "Eraser",
         }
     }
@@ -99,6 +108,7 @@ impl Tool {
             Key::L | Key::Num6 => Tool::Line,
             Key::P | Key::X | Key::Num7 => Tool::Freedraw,
             Key::T | Key::Num8 => Tool::Text,
+            Key::Num9 => Tool::Image,
             Key::E | Key::Num0 => Tool::Eraser,
             _ => return None,
         })
@@ -203,6 +213,7 @@ mod tests {
             (Key::Num7, Tool::Freedraw),
             (Key::T, Tool::Text),
             (Key::Num8, Tool::Text),
+            (Key::Num9, Tool::Image),
             (Key::E, Tool::Eraser),
             (Key::Num0, Tool::Eraser),
             (Key::H, Tool::Hand),
@@ -211,7 +222,6 @@ mod tests {
             assert_eq!(Tool::from_key(key), Some(tool), "{key:?}");
         }
         assert_eq!(Tool::from_key(Key::Q), None);
-        assert_eq!(Tool::from_key(Key::Num9), None, "the image tool isn't built");
     }
 
     #[test]

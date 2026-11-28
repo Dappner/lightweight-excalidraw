@@ -1,10 +1,10 @@
 //! A scripted pointer and keyboard for testing the real window, off unless `LWX_AUTOPILOT` names a
 //! script. The script's input is fed into egui's raw input, so everything downstream (hit testing,
 //! the editing core, the renderer, the GPU) runs for real; it is how the frame times and screenshots
-//! in the sprint notes were taken without a mouse.
+//! in the README were taken without a mouse.
 //!
 //! One command per line, `#` starts a comment. Positions are *scene* units, mapped through the
-//! current view, so a script doesn't depend on the window size.
+//! current view and the canvas' place in the window, so a script doesn't depend on the window size.
 //!
 //! ```text
 //! wait 1.0               seconds
@@ -121,12 +121,14 @@ impl Autopilot {
         }
     }
 
-    fn screen(&self, view: &View, scene: Pos2) -> Pos2 {
-        view.scene_to_canvas(scene)
+    /// Where a scene position is in the window: the view maps it into the canvas, which starts at
+    /// `origin` (below the tab bar).
+    fn screen(view: &View, origin: Pos2, scene: Pos2) -> Pos2 {
+        origin + view.scene_to_canvas(scene).to_vec2()
     }
 
     /// Adds this frame's scripted input to `raw`. Call from `raw_input_hook`.
-    pub fn feed(&mut self, ctx: &Context, view: &View, raw: &mut RawInput, render_ms: &mut Vec<f32>) {
+    pub fn feed(&mut self, ctx: &Context, view: &View, origin: Pos2, raw: &mut RawInput, render_ms: &mut Vec<f32>) {
         let now = Instant::now();
         if let Some(last) = self.last_frame.replace(now) {
             self.frames.push(now.duration_since(last).as_secs_f32() * 1000.0);
@@ -143,19 +145,19 @@ impl Autopilot {
 
         if let Some((left, at, step)) = self.drag.take() {
             self.scene_pos = if left <= 1 { at } else { pos2(self.scene_pos.x + step.x, self.scene_pos.y + step.y) };
-            raw.events.push(Event::PointerMoved(self.screen(view, self.scene_pos)));
+            raw.events.push(Event::PointerMoved(Self::screen(view, origin, self.scene_pos)));
             if left > 1 {
                 self.drag = Some((left - 1, at, step));
             }
             return;
         }
         let Some(step) = self.steps.pop_front() else { return };
-        let pointer = self.screen(view, self.scene_pos);
+        let pointer = Self::screen(view, origin, self.scene_pos);
         match step {
             Step::Wait(d) => self.wait_until = Some(now + d),
             Step::Move(to) => {
                 self.scene_pos = to;
-                raw.events.push(Event::PointerMoved(self.screen(view, to)));
+                raw.events.push(Event::PointerMoved(Self::screen(view, origin, to)));
             }
             Step::Down | Step::Up => raw.events.push(Event::PointerButton {
                 pos: pointer,
@@ -214,5 +216,18 @@ impl Autopilot {
             summary(cpu),
             summary(render_ms)
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::vec2;
+
+    #[test]
+    fn scene_positions_land_below_the_tab_bar() {
+        let view = View { zoom: 2.0, scroll: vec2(10.0, 20.0) };
+        // Scene (30, 50) is 40 x 60 points into the canvas, which starts 36 points down.
+        assert_eq!(Autopilot::screen(&view, pos2(0.0, 36.0), pos2(30.0, 50.0)), pos2(40.0, 96.0));
     }
 }

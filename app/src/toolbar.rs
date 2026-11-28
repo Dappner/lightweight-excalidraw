@@ -100,6 +100,7 @@ fn tooltip(tool: Tool) -> String {
     let shortcut = match (tool.letter(), tool.number()) {
         (Some(l), Some(n)) => format!(" — {l} or {n}"),
         (Some(l), None) => format!(" — {l}"),
+        (None, Some(n)) => format!(" — {n}"),
         _ => String::new(),
     };
     format!("{}{shortcut}", tool.label())

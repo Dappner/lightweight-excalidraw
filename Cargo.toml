@@ -6,6 +6,7 @@ members = ["crates/render", "crates/edit", "crates/exrender", "app"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/Dappner/lightweight-excalidraw"
 rust-version = "1.90"
 publish = false
 

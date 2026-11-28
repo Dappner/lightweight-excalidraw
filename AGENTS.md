@@ -31,7 +31,7 @@ Editing must feel like excalidraw.com: port its interaction code (transformEleme
 testing) rather than inventing behaviour. Saves go to the same file without losing anything
 Excalidraw or Obsidian wrote.
 
-Not supported yet: copy/paste, grouping, alignment, flowchart shortcuts, libraries, collaboration.
+Not supported yet: grouping, alignment, flowchart shortcuts, libraries, collaboration.
 
 ## Conventions
 

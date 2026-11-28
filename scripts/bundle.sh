@@ -21,11 +21,16 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 echo "bundle: building release $VERSION (cargo prints progress below)"
 cargo build --release --workspace
 
-APP="$CARGO_TARGET_DIR/release/$NAME.app"
+# Cross builds (CARGO_BUILD_TARGET, as the release workflow sets) land in a directory per target.
+RELEASE="$CARGO_TARGET_DIR/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release"
+APP="$RELEASE/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$CARGO_TARGET_DIR/release/$EXECUTABLE" "$APP/Contents/MacOS/"
+cp "$RELEASE/$EXECUTABLE" "$APP/Contents/MacOS/"
 cp assets/AppIcon.icns "$APP/Contents/Resources/"
+# The licenses travel with the app: a downloaded copy has no checkout to look them up in.
+cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+cp assets/fonts/LICENSES.md "$APP/Contents/Resources/FONT_LICENSES.md"
 
 # LSEnvironment: LaunchServices starts the app with MallocSpaceEfficient=1 already set, so
 # it needs no relaunch (see app/src/memory.rs).

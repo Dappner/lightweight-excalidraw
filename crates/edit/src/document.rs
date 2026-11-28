@@ -287,6 +287,41 @@ impl Document {
         self.index.get(id).map(|&i| &self.raw[i])
     }
 
+    /// The raw JSON of an embedded file (an image), by `fileId`.
+    pub(crate) fn raw_file(&self, id: &str) -> Option<&Value> {
+        self.root.get("files")?.as_object()?.get(id)
+    }
+
+    /// Add embedded files the document does not have yet (`addMissingFiles`). Files are not part
+    /// of the undo history: an unused one is harmless.
+    pub(crate) fn add_files(&mut self, files: &Map<String, Value>) {
+        let missing: Vec<(&String, &Value)> = files.iter().filter(|(id, _)| self.raw_file(id).is_none()).collect();
+        self.put_files(missing);
+    }
+
+    /// Store embedded files, replacing any entry with the same id. Like [`Document::add_files`]
+    /// not part of the undo history.
+    pub(crate) fn put_files<'a>(&mut self, files: impl IntoIterator<Item = (&'a String, &'a Value)>) {
+        let files: Vec<(&String, &Value)> = files.into_iter().collect();
+        if files.is_empty() {
+            return;
+        }
+        let mut typed = (*self.scene.files).clone();
+        if !self.root.get("files").is_some_and(Value::is_object) {
+            self.root.insert("files".into(), Value::Object(Map::new()));
+        }
+        let Some(Value::Object(root_files)) = self.root.get_mut("files") else { return };
+        for (id, value) in files {
+            root_files.insert(id.clone(), value.clone());
+            match excalidraw_render::model::BinaryFile::deserialize(value) {
+                Ok(file) => typed.insert(id.clone(), file),
+                Err(_) => typed.remove(id),
+            };
+        }
+        self.scene_mut().files = Arc::new(typed);
+        self.touch();
+    }
+
     /// The live text element bound to a container (shape or arrow), if it has one.
     pub fn bound_text(&self, container_id: &str) -> Option<&Element> {
         let container = self.element(container_id)?;
@@ -465,7 +500,13 @@ impl Document {
         self.record_before(&id, |_| None);
         self.scene_mut().elements.insert(position, typed);
         self.raw.insert(position, raw);
-        self.reindex();
+        // Appending (a paste of thousands of elements does it thousands of times) only adds one
+        // entry; anything else shifts the positions above it.
+        if position + 1 == self.raw.len() {
+            self.index.insert(id.clone(), position);
+        } else {
+            self.reindex();
+        }
         self.touch();
         Ok(id)
     }
@@ -500,7 +541,7 @@ impl Document {
             None => {
                 self.raw.push(state.raw);
                 self.scene_mut().elements.push(state.typed);
-                self.reindex();
+                self.index.insert(id.to_string(), self.raw.len() - 1);
             }
         }
         self.touch();

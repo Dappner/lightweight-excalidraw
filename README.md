@@ -1,35 +1,39 @@
 # Lightweight Excalidraw
 
-A small, fast, native viewer and editor for `.excalidraw` files, written in Rust.
+A native viewer and editor for `.excalidraw` files, written in Rust. With a drawing open it uses
+about 60 MB of RAM on macOS. No browser, no Electron.
 
-Excalidraw's hand-drawn look is lovely, but opening a drawing usually means a browser tab or an
-Electron app (Obsidian, VS Code) that takes seconds to start. This app opens a file instantly,
-draws it the way excalidraw.com does, and saves your edits back to the same file without dropping
-anything Excalidraw or Obsidian wrote.
+I love Excalidraw, but didn't want to open Obsidian or a browser just to look at a drawing. This
+opens `.excalidraw` files and Obsidian's `.excalidraw.md` notes directly, and saves them in place.
 
-![A flowchart rendered by exrender](docs/images/diagram.png)
+Build from source with Rust 1.90+; no prebuilt binaries yet. macOS first, Linux supported.
 
-*Rendered by `exrender` from `tests/fixtures/synthetic/diagram.excalidraw`.*
+![The app with a flowchart open and one shape selected](docs/images/app.png)
 
 ## Features
 
-- **Looks like excalidraw.com.** The Rough.js wobble (driven by each element's `seed`), stroke widths,
-  dashes, rounded corners, fills, arrowheads, freedraw, frames, images and the bundled fonts
-  (Excalifont, Virgil, Nunito, Lilita One, Comic Shanns, Cascadia, Liberation Sans). Renders are
-  checked against the real `@excalidraw/excalidraw` export.
-- **Edits like excalidraw.com.** Select, move, resize, rotate, duplicate, delete, undo/redo, bound
-  arrows, text editing, the shape toolbar and the style panel, ported from Excalidraw's own
+- Renders like excalidraw.com: Rough.js strokes from each element's `seed`, fills, dashes,
+  arrowheads, freedraw, frames, images, bundled fonts. Checked against Excalidraw's own export.
+- Edits like excalidraw.com: select, move, resize, rotate, duplicate, copy/paste, undo, bound
+  arrows, text, images (paste, drop, or `9`), layers, style panel. Ported from Excalidraw's
   interaction code.
-- **Lossless saves.** Autosaves to the same file and keeps unknown fields, key order and metadata,
-  so the file still opens cleanly in Excalidraw and Obsidian.
-- **Obsidian drawings.** Opens and saves `.excalidraw.md` files from the Obsidian Excalidraw plugin,
-  including compressed ones.
-- **Native and light.** No web view. egui + wgpu, tiny-skia for rasterising, redraws only the part
-  of the canvas that changed while you drag.
+- Obsidian `.excalidraw.md` notes open and save in place; the Markdown around the drawing is kept.
+- Lossless autosave to the same file: nothing Excalidraw or Obsidian wrote is dropped.
+- Tabs, PNG/SVG export, and an `exrender` CLI (`exrender in.excalidraw out.png|out.svg [--scale N]`).
+
+Not supported yet: grouping, alignment, flowchart shortcuts, libraries, collaboration, re-routing
+elbow arrows.
+
+## Numbers
+
+Intel Core i3-1220P, Linux (Wayland, Intel GPU), the `diagram.excalidraw` fixture in a 1872x980 px
+window. Memory from `/proc/<pid>/smaps_rollup` while idle.
+
+| Memory (Linux) | First frame (warm start) | Release binary |
+| --- | --- | --- |
+| 79 MB RSS, 39 MB private | about 50 ms | 16 MB |
 
 ## Install
-
-You need a Rust toolchain (1.90 or newer).
 
 ```sh
 git clone https://github.com/Dappner/lightweight-excalidraw
@@ -37,60 +41,49 @@ cd lightweight-excalidraw
 scripts/install.sh
 ```
 
-- **macOS** builds `Lightweight Excalidraw.app` into `~/Applications` and registers it for
-  `.excalidraw` files, so you can double-click a drawing in Finder. The app is ad-hoc signed, not
-  notarised: you built it locally, so Gatekeeper does not complain.
-- **Linux** installs the binary to `~/.local/bin` (or `$LIGHTWEIGHT_EXCALIDRAW_PREFIX`) with a desktop
-  entry, an icon and MIME types for `.excalidraw` and `.excalidraw.md`.
+macOS: an ad-hoc signed app in `~/Applications`, registered for `.excalidraw`. Linux: installs under
+`~/.local` (or `$LIGHTWEIGHT_EXCALIDRAW_PREFIX`) with a desktop entry and MIME types. To run from the
+checkout: `cargo run --release --bin lightweight-excalidraw -- drawing.excalidraw`.
 
-To just run it from the checkout:
+## Usage
 
-```sh
-cargo run --release --bin lightweight-excalidraw -- path/to/drawing.excalidraw
-```
+Cmd on macOS, Ctrl elsewhere.
 
-## Command-line rendering
-
-`exrender` turns a drawing into a PNG or a self-contained SVG, with no window:
-
-```sh
-cargo run --release --bin exrender -- drawing.excalidraw out.png --scale 2
-cargo run --release --bin exrender -- drawing.excalidraw out.svg
-```
-
-## Layout
-
-| Path | What it is |
+| Keys | Action |
 | --- | --- |
-| [`crates/render`](crates/render) | `excalidraw-render`: parsing and rendering (PNG via tiny-skia, SVG). No GUI. |
-| [`crates/edit`](crates/edit) | `excalidraw-edit`: the editable document: lossless load/save, hit testing, transforms, bindings, undo. No GUI. |
-| [`crates/exrender`](crates/exrender) | The `exrender` CLI. |
-| [`app`](app) | The viewer/editor window (eframe/egui). |
-| [`tools/reference`](tools/reference) | Renders the fixtures with the real Excalidraw in headless Chromium, and the compare tool. |
-| `tests/fixtures`, `tests/reference` | Test drawings and Excalidraw's own renders of them. |
+| `V` `R` `D` `O` `A` `L` `P` `T` `E` (or `1`-`8`, `0`), `9`, `H` | Select, rectangle, diamond, ellipse, arrow, line, draw, text, eraser; image; hand |
+| Cmd+Z, Cmd+Shift+Z | Undo, redo |
+| Cmd+C, Cmd+X, Cmd+V | Copy, cut, paste (Excalidraw's clipboard format, or text; Shift: text as one element) |
+| Cmd+D, Delete | Duplicate, delete |
+| Cmd+[, Cmd+] | Send backward, bring forward (with Shift: to back, to front) |
+| Arrows, Space+drag | Nudge the selection; pan |
+| Cmd+=, Cmd+-, Cmd+0 | Zoom in, out, to fit |
+| Cmd+N, Cmd+O, Cmd+K | New drawing, open, recent files |
+| Cmd+S, Cmd+Shift+S, Cmd+Shift+E | Save, Save As, export PNG/SVG |
+| Cmd+W, Ctrl+Tab, Cmd+1-9 | Close tab, next tab, go to tab |
+| Cmd+, | Settings |
+
+- Files open in tabs; drop them on the window. With no tabs, a start screen lists recent drawings.
+- Edits autosave. Changes made on disk by other programs reload.
+- New Drawing starts a draft in the drafts folder; Save names it and moves it out. Save As
+  continues in the new file.
+- Settings: window size, reopen tabs, drafts folder, appearance, Excalidraw's ellipse end hooks.
+- `.excalidraw.md` files save in place, keeping the Markdown around the drawing.
+
+![The start screen: a grid of recent drawings with thumbnails](docs/images/start.png)
 
 ## Development
 
 ```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets
-cargo fmt
+cargo test --workspace && cargo clippy --workspace --all-targets && cargo fmt
 ```
 
-Excalidraw's TypeScript source is the spec: behaviour and constants are ported from it rather than
-guessed. The reference renders in `tests/reference/` are committed, so Rust work needs no Node. To
-regenerate them, or compare our output pixel by pixel, see [`tools/reference`](tools/reference/README.md)
-(pnpm + Playwright). Project conventions are in [`AGENTS.md`](AGENTS.md).
-
-## Status
-
-Viewing and core editing work. Not yet supported: copy/paste, grouping, alignment, libraries and
-collaboration.
+Excalidraw's TypeScript source is the spec. Reference renders in `tests/reference/` are committed;
+[`tools/reference`](tools/reference/README.md) regenerates and compares them (pnpm). Crate layout and
+conventions: [`AGENTS.md`](AGENTS.md).
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Parts of the code are ports of Excalidraw, Rough.js and related MIT
-projects, and the bundled fonts carry their own licenses; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [assets/fonts/LICENSES.md](assets/fonts/LICENSES.md).
-
-This is an independent project, not affiliated with or endorsed by Excalidraw.
+MIT, see [LICENSE](LICENSE). Parts are ports of Excalidraw, Rough.js and related MIT projects; fonts
+carry their own licenses ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md),
+[assets/fonts/LICENSES.md](assets/fonts/LICENSES.md)). Not affiliated with or endorsed by Excalidraw.

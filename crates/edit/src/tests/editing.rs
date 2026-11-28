@@ -2,13 +2,13 @@
 
 use crate::{Document, HandleKind, Modifiers, Point, Rect, ShapeTool, TextTarget};
 
-fn rect_json(id: &str, x: f64, y: f64, w: f64, h: f64, extra: &str) -> String {
+pub(super) fn rect_json(id: &str, x: f64, y: f64, w: f64, h: f64, extra: &str) -> String {
     format!(
         r##"{{"id":"{id}","type":"rectangle","x":{x},"y":{y},"width":{w},"height":{h},"angle":0,"strokeColor":"#1e1e1e","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":2,"strokeStyle":"solid","roughness":1,"opacity":100,"groupIds":[],"frameId":null,"roundness":null,"seed":1,"version":1,"versionNonce":1,"isDeleted":false,"boundElements":null,"updated":1,"link":null,"locked":false{extra}}}"##
     )
 }
 
-fn doc(elements: &[String]) -> Document {
+pub(super) fn doc(elements: &[String]) -> Document {
     Document::load_str(&format!(
         r##"{{"type":"excalidraw","version":2,"source":"x","elements":[{}],"appState":{{"viewBackgroundColor":"#ffffff"}},"files":{{}}}}"##,
         elements.join(",")

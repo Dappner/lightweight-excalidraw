@@ -8,6 +8,7 @@ mod editor;
 mod finder;
 mod gallery;
 mod icons;
+mod image_input;
 #[cfg(target_os = "macos")]
 mod memory;
 #[cfg(target_os = "macos")]

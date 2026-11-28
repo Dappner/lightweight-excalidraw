@@ -10,7 +10,7 @@ use eframe::egui::{
     self, Align2, CentralPanel, Color32, Context, CornerRadius, FontId, Frame, IconData, Id, Order, RichText, Stroke,
     TopBottomPanel, ViewportBuilder, ViewportCommand, vec2,
 };
-use excalidraw_edit::Document;
+use excalidraw_edit::{Document, ImagePlacement, ImageSource, Point};
 use excalidraw_render::{ExportOptions, Scene};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
@@ -19,12 +19,13 @@ use crate::canvas::Canvas;
 use crate::config::{Config, WindowFrame};
 use crate::editor::Editor;
 use crate::gallery::{self, Gallery};
+use crate::image_input::{self, IMAGE_EXTENSIONS};
 use crate::picker::{self, Picker};
 use crate::recents::Recents;
 use crate::style_bar::StyleBar;
 use crate::tab_bar;
 use crate::theme::{self, Palette};
-use crate::tool;
+use crate::tool::{self, Tool};
 use crate::toolbar::Toolbar;
 use crate::view::{View, ZOOM_STEP};
 
@@ -174,6 +175,15 @@ fn read_drawing(path: &Path) -> LoadResult {
     Ok((Box::new(document), hash(text.as_bytes())))
 }
 
+/// Where files were dropped, in the window: the pointer, if egui knows where it is. A drag from
+/// another app sends the window no pointer events on macOS, so there AppKit is asked first.
+fn drop_position(ctx: &Context) -> Option<egui::Pos2> {
+    let hover = ctx.input(|i| i.pointer.hover_pos());
+    #[cfg(target_os = "macos")]
+    let hover = image_input::mouse_in_window().or(hover);
+    hover
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
@@ -196,6 +206,11 @@ enum Event {
     },
     /// A file chosen in the Open dialog.
     Picked(PathBuf),
+    /// An image chosen with the toolbar's image tool, for tab `tab`.
+    ImagePicked {
+        tab: u64,
+        path: PathBuf,
+    },
     /// Where the Save As dialog said to put tab `tab`'s drawing.
     SaveAs {
         tab: u64,
@@ -305,6 +320,9 @@ pub struct App {
     settings_open: bool,
     /// While reopening last session's tabs: the one to show.
     restore_active: Option<PathBuf>,
+    /// Drafts started for images dropped on the start screen, and the images to put in each once
+    /// its tab is open.
+    pending_images: Vec<(PathBuf, Vec<PathBuf>)>,
 }
 
 impl App {
@@ -342,6 +360,7 @@ impl App {
             autopilot: Autopilot::from_env(),
             settings_open: false,
             restore_active: None,
+            pending_images: Vec::new(),
         };
         ctx.set_theme(app.config.settings.appearance.theme());
         excalidraw_render::set_ellipse_hooks(app.config.settings.ellipse_hooks);
@@ -417,6 +436,18 @@ impl App {
                     self.finished.push((loading, path, result));
                 }
                 Event::Picked(path) => self.open(&path, true),
+                Event::ImagePicked { tab, path } => {
+                    if let Some(i) = self.tabs.iter().position(|d| d.tab == tab) {
+                        // `onImageAction({ insertOnCanvasDirectly: true })`: the middle of the view,
+                        // not into a frame, then the selection tool with the image selected.
+                        let at = self.view_centre(i);
+                        if let Some(id) = self.insert_image_files(i, &[path], at, false) {
+                            let doc = &mut self.tabs[i];
+                            doc.editor.set_tool(&mut doc.document, Tool::Selection);
+                            doc.document.set_selection(&[id]);
+                        }
+                    }
+                }
                 Event::SaveAs { tab, target } => self.save_as(tab, target),
                 Event::DraftsFolder(path) => {
                     self.config.settings.drafts_folder = Some(path);
@@ -453,6 +484,8 @@ impl App {
 
     fn loaded(&mut self, path: PathBuf, result: LoadResult, loading: Loading) {
         let explicit = loading.explicit;
+        let pending = self.pending_images.iter().position(|(draft, _)| *draft == path);
+        let pending_images = pending.map(|p| self.pending_images.remove(p).1);
         let (mut document, on_disk) = match result {
             Ok((document, on_disk)) => (*document, on_disk),
             Err(e) => {
@@ -518,6 +551,14 @@ impl App {
         }
         if self.notice.as_ref().is_some_and(|n| n.error) {
             self.notice = None;
+        }
+        // Images dropped on the start screen go into the draft made for them, as a drop into an
+        // open drawing does (one undo step each). The new tab is fitted on its first frame, with
+        // them in it.
+        if let Some(images) = pending_images
+            && let Some(i) = self.tab_of(&path)
+        {
+            self.insert_image_files(i, &images, Point::new(0.0, 0.0), false);
         }
         if explicit {
             self.recents.visit(&path, now_secs());
@@ -591,10 +632,11 @@ impl App {
     }
 
     /// Starts a drawing at once, as a draft in the drafts folder (autosaved like any file); Save
-    /// names it and moves it somewhere else.
-    fn new_draft(&mut self) {
+    /// names it and moves it somewhere else. The draft's path, once it is written and opening.
+    fn new_draft(&mut self) -> Option<PathBuf> {
         let Some(dir) = self.config.drafts_dir() else {
-            return self.notify("Couldn't find a folder for drafts".into(), true);
+            self.notify("Couldn't find a folder for drafts".into(), true);
+            return None;
         };
         let path = (1..)
             .map(|n| {
@@ -608,11 +650,16 @@ impl App {
             .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
         match result {
             Ok(()) => {
-                self.config.own_drafts.push(canonical(&path));
+                let path = canonical(&path);
+                self.config.own_drafts.push(path.clone());
                 self.config.save();
                 self.open(&path, true);
+                Some(path)
             }
-            Err(e) => self.notify(format!("Couldn't start a drawing in {}: {e}", dir.display()), true),
+            Err(e) => {
+                self.notify(format!("Couldn't start a drawing in {}: {e}", dir.display()), true);
+                None
+            }
         }
     }
 
@@ -811,7 +858,9 @@ impl App {
 
     fn run(&mut self, ctx: &Context, command: Command) {
         match command {
-            Command::NewDrawing => self.new_draft(),
+            Command::NewDrawing => {
+                self.new_draft();
+            }
             Command::Save => match self.doc() {
                 Some(doc) if self.is_draft(&doc.path) => self.ask_save_as(),
                 Some(_) => {
@@ -945,19 +994,115 @@ impl App {
         }
     }
 
-    /// Every drawing dropped opens in a tab; other files are refused.
+    /// Every drawing dropped opens in a tab. Dropped images go into the drawing in front, where
+    /// they were dropped (`handleAppOnDrop`), or into a new drawing if none is open. Other files
+    /// are refused.
     fn handle_drops(&mut self, ctx: &Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>());
         if dropped.is_empty() {
             return;
         }
         let drawings: Vec<&PathBuf> = dropped.iter().filter(|p| is_supported(p)).collect();
-        if drawings.is_empty() {
-            return self.notify(format!("{} isn't an Excalidraw file", file_name(&dropped[0])), true);
+        let images: Vec<PathBuf> = dropped.iter().filter(|p| image_input::is_image_path(p)).cloned().collect();
+        if drawings.is_empty() && images.is_empty() {
+            let name = file_name(&dropped[0]);
+            return self.notify(format!("{name} isn't an Excalidraw file or a PNG or JPEG image"), true);
+        }
+        if !images.is_empty() {
+            match self.tabs.is_empty() {
+                true => self.new_draft_with_images(&images, ctx.content_rect().height()),
+                false => {
+                    let at = drop_position(ctx).and_then(|p| self.canvas.scene_at(p));
+                    let at = at.unwrap_or_else(|| self.view_centre(self.active));
+                    self.insert_image_files(self.active, &images, at, true);
+                }
+            }
         }
         for path in drawings {
             self.open(path, true);
         }
+    }
+
+    /// Inserts image files into tab `i`, centred on `at`, each selected in turn. Says what went
+    /// wrong in a notice. The id of the last image inserted.
+    fn insert_image_files(&mut self, i: usize, paths: &[PathBuf], at: Point, into_frame: bool) -> Option<String> {
+        // Before the canvas is first laid out, the window's height stands in.
+        let height = match self.canvas.height() {
+            h if h > 0.0 => h,
+            _ => f64::from(self.ctx.content_rect().height()),
+        };
+        let mut inserted = None;
+        for path in paths {
+            let doc = &mut self.tabs[i];
+            let result = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| {
+                let source = ImageSource::File(&bytes);
+                doc.editor.insert_image(&mut doc.document, source, at, height, into_frame).map_err(|e| e.to_string())
+            });
+            match result {
+                Ok(id) => inserted = id.or(inserted),
+                Err(e) => self.notify(format!("{}: {e}", file_name(path)), true),
+            }
+        }
+        inserted
+    }
+
+    /// The middle of tab `i`'s view in scene coordinates.
+    fn view_centre(&self, i: usize) -> Point {
+        if self.shown == Some(self.tabs[i].tab) {
+            return self.canvas.centre_in_scene();
+        }
+        let doc = &self.tabs[i];
+        let size = self.ctx.content_rect().size();
+        let view = doc.view.unwrap_or_else(|| crate::canvas::fit_view(doc.document.scene(), size));
+        let p = view.canvas_to_scene((size / 2.0).to_pos2());
+        Point::new(f64::from(p.x), f64::from(p.y))
+    }
+
+    /// Images dropped on the start screen start a new drawing with them in it. The draft starts
+    /// empty and the images go in once its tab is open, the way a drop into an open drawing does,
+    /// so each is a step Undo takes back. A draft is made only if at least one image will go in;
+    /// otherwise the notices say why none did.
+    fn new_draft_with_images(&mut self, paths: &[PathBuf], canvas_height: f32) {
+        let mut scratch = Document::new();
+        let place = ImagePlacement {
+            at: Point::new(0.0, 0.0),
+            canvas_height: f64::from(canvas_height),
+            zoom: 1.0,
+            into_frame: false,
+        };
+        let errors: Vec<String> = paths
+            .iter()
+            .filter_map(|path| {
+                let result = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| {
+                    scratch.insert_image(ImageSource::File(&bytes), place).map_err(|e| e.to_string())
+                });
+                result.err().map(|e| format!("{}: {e}", file_name(path)))
+            })
+            .collect();
+        if errors.len() == paths.len() {
+            // Nothing will go in: no draft, just why.
+            for error in errors {
+                self.notify(error, true);
+            }
+            return;
+        }
+        // The broken ones are reported again when they fail in the tab.
+        if let Some(draft) = self.new_draft() {
+            self.pending_images.push((draft, paths.to_vec()));
+        }
+    }
+
+    /// Opens the image tool's file dialog for the drawing in front.
+    fn ask_for_image(&self) {
+        let Some(tab) = self.doc().map(|d| d.tab) else { return };
+        let start = self.dialog_folder();
+        self.ask_for_file(
+            move || {
+                let dialog = rfd::FileDialog::new().set_title("Insert Image").add_filter("Image", &IMAGE_EXTENSIONS);
+                start.map_or(dialog.clone(), |dir| dialog.set_directory(dir)).pick_file()
+            },
+            move |path| Event::ImagePicked { tab, path },
+        );
     }
 
     /// Looks at each changed file once it has been quiet for [`RELOAD_DEBOUNCE`]: our own writes
@@ -1277,10 +1422,14 @@ impl App {
         if !ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             return;
         }
+        // Images go into the drawing (some platforms don't say what is being dragged until the drop).
+        let images = ctx
+            .input(|i| i.raw.hovered_files.iter().all(|f| f.path.as_deref().is_some_and(image_input::is_image_path)));
+        let text = if images && !self.tabs.is_empty() { "Drop to insert" } else { "Drop to open" };
         let painter = ctx.layer_painter(egui::LayerId::new(Order::Foreground, Id::new("drop_hint")));
         let rect = ctx.content_rect();
         painter.rect_filled(rect, 0.0, Color32::from_black_alpha(90));
-        painter.text(rect.center(), Align2::CENTER_CENTER, "Drop to open", FontId::proportional(22.0), palette.text);
+        painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(22.0), palette.text);
         painter.rect_stroke(
             rect.shrink(6.0),
             CornerRadius::same(10),
@@ -1385,7 +1534,7 @@ fn export_file(scene: &Scene, target: &Path) -> Result<(), String> {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
         if let Some(autopilot) = &mut self.autopilot {
-            autopilot.feed(ctx, &self.canvas.view, raw_input, &mut self.canvas.render_ms);
+            autopilot.feed(ctx, &self.canvas.view, self.canvas.origin, raw_input, &mut self.canvas.render_ms);
         }
     }
 
@@ -1440,6 +1589,9 @@ impl eframe::App for App {
                 top
             })
             .inner;
+        if let Some(error) = self.canvas.error.take() {
+            self.notify(error, true);
+        }
         self.toolbar.top = canvas_top;
         if let Some(quick_open) = &mut self.quick_open {
             action = quick_open.palette(ctx, &palette, now).or(action);
@@ -1471,6 +1623,7 @@ impl eframe::App for App {
         }
 
         let mut bar = crate::style_bar::Output::default();
+        let mut image_tool = false;
         if let Some(doc) = self.tabs.get_mut(self.active) {
             // The toolbar floats on the drawing, which renders in Excalidraw's light theme whatever the
             // system appearance, so it uses the light theme too.
@@ -1486,6 +1639,11 @@ impl eframe::App for App {
             }
             if out.toggle_lock {
                 editor.tool_lock = !editor.tool_lock;
+            }
+            // The image tool (button or `9`) is a dialog, not a mode.
+            image_tool = editor.tool == Tool::Image;
+            if image_tool {
+                editor.set_tool(&mut doc.document, Tool::Selection);
             }
             let editing = editor.editing_text_id().map(str::to_string);
             let zoom = self.canvas.view.zoom;
@@ -1507,6 +1665,9 @@ impl eframe::App for App {
             if bar.zoom_reset {
                 self.canvas.actual_size();
             }
+        }
+        if image_tool {
+            self.ask_for_image();
         }
         if bar.open {
             self.run(ctx, Command::Open);
@@ -1643,20 +1804,89 @@ mod tests {
         let dir = TempDir::new("drop");
         let drawing = dir.0.join("dropped.excalidraw");
         std::fs::write(&drawing, DRAWING).unwrap();
-        let photo = dir.0.join("photo.png");
-        std::fs::write(&photo, "png").unwrap();
+        let notes = dir.0.join("notes.txt");
+        std::fs::write(&notes, "hi").unwrap();
         let mut app = app_with(vec![]);
 
-        drop_files(&mut app, vec![photo.clone()]);
+        drop_files(&mut app, vec![notes.clone()]);
         let notice = app.notice.as_ref().expect("told why");
-        assert!(notice.error && notice.text == "photo.png isn't an Excalidraw file", "{}", notice.text);
+        let expected = "notes.txt isn't an Excalidraw file or a PNG or JPEG image";
+        assert!(notice.error && notice.text == expected, "{}", notice.text);
         assert!(app.loading.is_empty());
 
         // The drawing is found among other files dropped with it.
-        drop_files(&mut app, vec![photo, drawing]);
+        drop_files(&mut app, vec![notes, drawing]);
         pump(&mut app, |a| a.doc().is_some());
         assert_eq!(app.doc().map(|d| file_name(&d.path)).as_deref(), Some("dropped.excalidraw"));
         assert!(app.notice.is_none());
+    }
+
+    /// A 160x100 PNG: the one in the `images` fixture.
+    fn png_bytes() -> Vec<u8> {
+        let text = include_str!("../../tests/fixtures/synthetic/images.excalidraw");
+        let scene = excalidraw_render::load_str(text).unwrap();
+        let url = scene.files["png1"].data_url.clone().unwrap();
+        excalidraw_render::decode_data_url(&url).unwrap().1.bytes.to_vec()
+    }
+
+    fn live_images(app: &App) -> Vec<String> {
+        let doc = app.doc().unwrap();
+        doc.document.elements().iter().filter(|e| e.kind == "image" && !e.is_deleted).map(|e| e.id.clone()).collect()
+    }
+
+    #[test]
+    fn dropped_images_go_into_the_drawing_or_start_one() {
+        let dir = TempDir::new("drop-image");
+        let photo = dir.0.join("photo.png");
+        std::fs::write(&photo, png_bytes()).unwrap();
+        let broken = dir.0.join("broken.png");
+        std::fs::write(&broken, "png").unwrap();
+
+        // Nothing open, and nothing that can go in: no drawing, just why.
+        let mut app = app_with_drafts(&dir);
+        drop_files(&mut app, vec![broken.clone()]);
+        assert!(app.loading.is_empty() && app.pending_images.is_empty(), "no draft started");
+        assert_eq!(app.notice.as_ref().map(|n| n.text.as_str()), Some("broken.png: Unsupported file type."));
+
+        // Nothing open: a new drawing with the image in it, which Undo takes out again.
+        drop_files(&mut app, vec![photo.clone(), broken.clone()]);
+        pump(&mut app, |a| a.doc().is_some());
+        assert!(app.is_draft(&app.doc().unwrap().path));
+        assert_eq!(live_images(&app).len(), 1);
+        assert!(app.notice.as_ref().is_some_and(|n| n.text.starts_with("broken.png")), "the broken one is reported");
+        let Doc { document, editor, .. } = app.doc_mut().unwrap();
+        editor.command(document, crate::editor::Command::Undo);
+        assert!(live_images(&app).is_empty(), "the insertion is one undo step");
+        let Doc { document, editor, .. } = app.doc_mut().unwrap();
+        editor.command(document, crate::editor::Command::Redo);
+        assert_eq!(live_images(&app).len(), 1);
+
+        // A drawing open: inserted into it, selected, and a broken one is reported.
+        drop_files(&mut app, vec![photo, broken]);
+        let images = live_images(&app);
+        assert_eq!(images.len(), 2);
+        assert_eq!(app.doc().unwrap().document.selection(), &images[1..]);
+        let notice = app.notice.as_ref().expect("the broken file is reported");
+        assert_eq!(notice.text, "broken.png: Unsupported file type.", "the bytes decide, not the name");
+    }
+
+    #[test]
+    fn the_image_tool_inserts_the_picked_file_and_selects_it() {
+        let dir = TempDir::new("image-tool");
+        let drawing = dir.0.join("d.excalidraw");
+        std::fs::write(&drawing, DRAWING).unwrap();
+        let photo = dir.0.join("photo.png");
+        std::fs::write(&photo, png_bytes()).unwrap();
+        let mut app = app_with(vec![drawing]);
+        pump(&mut app, |a| a.doc().is_some());
+        let tab = app.doc().unwrap().tab;
+        app.events_tx.send(Event::ImagePicked { tab, path: photo }).unwrap();
+        app.handle_events();
+        let [id] = &live_images(&app)[..] else { panic!("one image inserted") };
+        let doc = app.doc().unwrap();
+        assert_eq!(doc.document.selection(), std::slice::from_ref(id));
+        assert_eq!(doc.editor.tool, Tool::Selection);
+        assert_eq!(doc.document.element(id).unwrap().width, 160.0);
     }
 
     #[test]
