@@ -296,7 +296,14 @@ impl Document {
     /// of the undo history: an unused one is harmless.
     pub(crate) fn add_files(&mut self, files: &Map<String, Value>) {
         let missing: Vec<(&String, &Value)> = files.iter().filter(|(id, _)| self.raw_file(id).is_none()).collect();
-        if missing.is_empty() {
+        self.put_files(missing);
+    }
+
+    /// Store embedded files, replacing any entry with the same id. Like [`Document::add_files`]
+    /// not part of the undo history.
+    pub(crate) fn put_files<'a>(&mut self, files: impl IntoIterator<Item = (&'a String, &'a Value)>) {
+        let files: Vec<(&String, &Value)> = files.into_iter().collect();
+        if files.is_empty() {
             return;
         }
         let mut typed = (*self.scene.files).clone();
@@ -304,11 +311,12 @@ impl Document {
             self.root.insert("files".into(), Value::Object(Map::new()));
         }
         let Some(Value::Object(root_files)) = self.root.get_mut("files") else { return };
-        for (id, value) in missing {
+        for (id, value) in files {
             root_files.insert(id.clone(), value.clone());
-            if let Ok(file) = excalidraw_render::model::BinaryFile::deserialize(value) {
-                typed.insert(id.clone(), file);
-            }
+            match excalidraw_render::model::BinaryFile::deserialize(value) {
+                Ok(file) => typed.insert(id.clone(), file),
+                Err(_) => typed.remove(id),
+            };
         }
         self.scene_mut().files = Arc::new(typed);
         self.touch();

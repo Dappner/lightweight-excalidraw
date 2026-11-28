@@ -71,6 +71,7 @@ mod markdown;
 mod math;
 pub mod ops;
 mod random;
+mod restore;
 pub mod style;
 #[cfg(test)]
 mod tests;

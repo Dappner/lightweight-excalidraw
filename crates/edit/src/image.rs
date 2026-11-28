@@ -19,7 +19,7 @@
 
 use base64::Engine;
 use excalidraw_render::tiny_skia::Pixmap;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::{Document, Point, document::number, elements::base, random::now_ms};
 
@@ -67,7 +67,7 @@ impl std::fmt::Display for ImageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             ImageError::Unsupported => "Unsupported file type.",
-            ImageError::Broken => "Couldn't insert image. Try again later...",
+            ImageError::Broken => "Couldn't insert the image. It's too large or not a readable PNG or JPEG.",
             ImageError::TooBig => "File is too big. Maximum allowed size is 4MB.",
         })
     }
@@ -87,8 +87,9 @@ struct Prepared {
 impl Document {
     /// Insert an image centred on `place.at`, sized like Excalidraw sizes a pasted or dropped one
     /// (its natural size, at most half the canvas high on screen), in the creation style, and
-    /// select it. Adds the file to `files` unless the document has it already. One undo entry
-    /// (the file itself is not part of the history). Returns the new element's id.
+    /// select it. Adds the file to `files` unless the document has a usable one already (an
+    /// unusable one is replaced). One undo entry (the file itself is not part of the history).
+    /// Returns the new element's id.
     pub fn insert_image(&mut self, source: ImageSource<'_>, place: ImagePlacement) -> Result<String, ImageError> {
         let file = self.prepare_image(source)?;
         let (natural_w, natural_h) = (f64::from(file.natural.0), f64::from(file.natural.1));
@@ -119,14 +120,13 @@ impl Document {
         raw.insert("scale".into(), json!([1, 1]));
         raw.insert("crop".into(), Value::Null);
 
+        // `prepare_image` only hands back data when the document has no usable entry under this
+        // id, so an entry that is there (a missing or undecodable data URL) is replaced: the id is
+        // the SHA-1 of these bytes, so they are what it was meant to hold.
         if let Some(data_url) = file.data_url {
             let now = number(now_ms());
-            let mut files = Map::new();
-            files.insert(
-                file.id.clone(),
-                json!({ "mimeType": file.mime, "id": file.id, "dataURL": data_url, "created": now, "lastRetrieved": now }),
-            );
-            self.add_files(&files);
+            let entry = json!({ "mimeType": file.mime, "id": file.id, "dataURL": data_url, "created": now, "lastRetrieved": now });
+            self.put_files([(&file.id, &entry)]);
         }
         let id = self.insert(raw).map_err(|_| ImageError::Broken)?;
         self.selection = vec![id.clone()];
@@ -202,7 +202,7 @@ pub fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// `generateIdFromFile`: the SHA-1 of the bytes, in lowercase hex.
-fn file_id(bytes: &[u8]) -> String {
+pub(crate) fn file_id(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let digest = sha1_smol::Sha1::from(bytes).digest().bytes();
     digest.iter().fold(String::with_capacity(40), |mut s, b| {

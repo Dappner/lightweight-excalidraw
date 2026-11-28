@@ -302,3 +302,26 @@ fn an_inserted_image_survives_save_and_reload_in_obsidian_markdown() {
         assert_eq!(reloaded.raw_element(&id), d.raw_element(&id));
     }
 }
+
+#[test]
+fn a_broken_entry_under_the_file_s_id_is_replaced_by_the_inserted_file() {
+    let png = fixture_file("png1");
+    let id = sha1(&png);
+    for broken in [r#""dataURL":"data:image/png;base64,AAAA""#, r#""note":"no data""#] {
+        let mut d = Document::load_str(&format!(
+            r#"{{"type":"excalidraw","version":2,"elements":[],"appState":{{}},"files":{{"{id}":{{"mimeType":"image/png","id":"{id}",{broken}}}}}}}"#
+        ))
+        .unwrap();
+        let el = d.insert_image(ImageSource::File(&png), place(0.0, 0.0)).unwrap();
+        assert_eq!(d.element(&el).unwrap().file_id.as_deref(), Some(id.as_str()));
+        assert_eq!((d.element(&el).unwrap().width, d.element(&el).unwrap().height), (160.0, 100.0));
+        let url = files(&d)[&id]["dataURL"].as_str().unwrap().to_string();
+        assert!(excalidraw_render::decode_data_url(&url).is_some(), "the stored file now decodes");
+        assert_eq!(d.snapshot().files[&id].data_url.as_deref(), Some(url.as_str()), "and the renderer has it");
+        // The file is not part of the history: undo takes the element away and leaves the good file.
+        assert!(d.undo());
+        assert!(d.redo());
+        assert!(!d.element(&el).unwrap().is_deleted);
+        assert_eq!(files(&d)[&id]["dataURL"], url.as_str());
+    }
+}

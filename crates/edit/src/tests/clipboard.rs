@@ -1,5 +1,6 @@
 //! Copy, cut and paste: the clipboard JSON, fresh ids, remapped references, placement and undo.
 
+use base64::Engine;
 use serde_json::Value;
 
 use super::editing::{doc, rect_json};
@@ -325,4 +326,220 @@ fn a_pasted_binding_keeps_fields_this_program_does_not_know() {
     assert_eq!(bound[0]["id"], all[1].as_str());
     assert_eq!(bound[0]["note"], "keep");
     d.undo();
+}
+
+/// A document with these elements and this `files` JSON object.
+fn doc_with_files(elements: &[String], files: &str) -> Document {
+    Document::load_str(&format!(
+        r##"{{"type":"excalidraw","version":2,"source":"x","elements":[{}],"appState":{{}},"files":{files}}}"##,
+        elements.join(",")
+    ))
+    .unwrap()
+}
+
+fn image_json(id: &str, file: &str) -> String {
+    rect_json(id, 0.0, 0.0, 10.0, 10.0, &format!(r#","fileId":"{file}","status":"saved","scale":[1,1]"#))
+        .replace(r#""type":"rectangle""#, r#""type":"image""#)
+}
+
+fn png_file(id: &str, data: &str) -> String {
+    format!(r#""{id}":{{"mimeType":"image/png","id":"{id}","dataURL":"data:image/png;base64,{data}","created":1}}"#)
+}
+
+fn saved_files(d: &Document) -> serde_json::Map<String, Value> {
+    let v: Value = serde_json::from_str(&d.serialize().unwrap()).unwrap();
+    v["files"].as_object().unwrap().clone()
+}
+
+#[test]
+fn a_pasted_image_whose_file_id_means_other_data_here_gets_its_own_id() {
+    // Two drawings that both call their (different) image `png1`, as Obsidian numbers them.
+    let clip = clip_with_files(&[image_json("i", "png1")], &png_file("png1", "BBBB"));
+    let mut d = doc_with_files(&[image_json("mine", "png1")], &format!("{{{}}}", png_file("png1", "AAAA")));
+    assert!(d.paste(&clip, Point::new(0.0, 0.0), 1000.0, false));
+    let pasted = ids(&d)[1].clone();
+    let file = d.element(&pasted).unwrap().file_id.clone().unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD.decode("BBBB").unwrap();
+    assert_eq!(file, sha1_smol::Sha1::from(&bytes).digest().to_string(), "the SHA-1 of its bytes");
+    let files = saved_files(&d);
+    assert_eq!(files["png1"]["dataURL"], "data:image/png;base64,AAAA", "the drawing's own image is untouched");
+    assert_eq!(files[&file]["dataURL"], "data:image/png;base64,BBBB");
+    assert_eq!(files[&file]["id"], file.as_str());
+    assert_eq!(d.element("mine").unwrap().file_id.as_deref(), Some("png1"));
+    assert!(d.snapshot().files.contains_key(&file), "the renderer has the pasted image");
+
+    // Pasting it again reuses the renamed copy.
+    assert!(d.paste(&clip, Point::new(100.0, 0.0), 1000.0, false));
+    assert_eq!(d.element(&ids(&d)[2]).unwrap().file_id.as_deref(), Some(file.as_str()));
+    assert_eq!(saved_files(&d).len(), 2);
+
+    // Undo and redo bring the element back with its file still there.
+    assert!(d.undo() && d.undo());
+    assert_eq!(ids(&d), ["mine"]);
+    assert!(d.redo());
+    assert_eq!(d.element(&pasted).unwrap().file_id.as_deref(), Some(file.as_str()));
+    assert!(d.snapshot().files.contains_key(&file));
+}
+
+#[test]
+fn a_pasted_image_with_the_same_id_and_data_shares_the_entry() {
+    let clip = clip_with_files(&[image_json("i", "png1")], &png_file("png1", "AAAA"));
+    let mut d = doc_with_files(&[image_json("mine", "png1")], &format!("{{{}}}", png_file("png1", "AAAA")));
+    assert!(d.paste(&clip, Point::new(0.0, 0.0), 1000.0, false));
+    assert_eq!(d.element(&ids(&d)[1]).unwrap().file_id.as_deref(), Some("png1"));
+    assert_eq!(saved_files(&d).len(), 1);
+}
+
+fn clip_with_files(elements: &[String], files: &str) -> String {
+    format!(r#"{{"type":"excalidraw/clipboard","elements":[{}],"files":{{{files}}}}}"#, elements.join(","))
+}
+
+fn api_clip(elements: &str) -> String {
+    format!(r#"{{"type":"excalidraw-api/clipboard","elements":{elements}}}"#)
+}
+
+#[test]
+fn api_clipboard_skeletons_get_ids_and_excalidraw_defaults() {
+    let clip = api_clip(
+        r##"[
+        {"type":"rectangle","x":0,"y":0,"backgroundColor":"#ffc9c9","custom":"kept","label":{"text":"not ported"}},
+        {"type":"ellipse","x":200,"y":0,"width":50,"height":30},
+        {"type":"text","x":0,"y":200,"text":"hello"},
+        {"type":"arrow","x":0,"y":300},
+        {"type":"line","x":0,"y":400,"points":[[0,0],[40,20],[80,0]]},
+        {"type":"freedraw","x":0,"y":500,"points":[[0,0],[5,5],[10,0]]},
+        {"type":"image","x":300,"y":300,"fileId":"f"},
+        {"type":"diamond","id":"keep-me","x":400,"y":0}
+    ]"##,
+    );
+    let mut d = Document::new();
+    assert!(d.paste(&clip, Point::new(0.0, 0.0), 1000.0, false));
+    let all = ids(&d);
+    assert_eq!(all.len(), 8, "every skeleton is pasted");
+    let el = |i: usize| d.element(&all[i]).unwrap().clone();
+    let raw = |i: usize| d.raw_element(&all[i]).unwrap().clone();
+    assert!(all.iter().all(|id| !id.is_empty() && id != "keep-me"), "fresh ids, as for any paste");
+
+    let (rect, rect_raw) = (el(0), raw(0));
+    assert_eq!((rect.width, rect.height), (100.0, 100.0), "DEFAULT_DIMENSION");
+    assert_eq!(rect.stroke_color, "#1e1e1e");
+    assert_eq!(rect.background_color, "#ffc9c9", "the skeleton's own fields win");
+    assert_eq!(rect_raw["roundness"], Value::Null, "newElement gives no roundness");
+    assert_eq!(rect_raw["custom"], "kept");
+    assert!(!rect_raw.contains_key("label"), "labels are not ported");
+    assert_eq!((el(1).width, el(1).height), (50.0, 30.0));
+
+    let text = el(2);
+    let line_height = excalidraw_render::text::metrics(5).line_height;
+    let (w, h) = crate::text_edit::measure_text("hello", 5, 20.0, line_height);
+    assert_eq!((text.width, text.height), (w, h), "measured");
+    assert_eq!((text.font_size, text.font_family, text.text.as_str()), (20.0, 5, "hello"));
+    assert_eq!(raw(2)["originalText"], "hello");
+
+    let arrow = el(3);
+    assert_eq!(arrow.points, [[0.0, 0.0], [100.0, 0.0]]);
+    assert_eq!((arrow.width, arrow.height), (100.0, 0.0));
+    assert_eq!(arrow.end_arrowhead, Some(Some("arrow".to_string())));
+    let line = el(4);
+    assert_eq!((line.width, line.height), (80.0, 20.0));
+    assert_eq!(line.end_arrowhead, Some(None));
+    assert_eq!(el(5).points.len(), 3);
+    assert_eq!(el(6).file_id.as_deref(), Some("f"));
+    assert_eq!(raw(6)["strokeColor"], "transparent");
+    assert_eq!(el(7).kind, "diamond");
+
+    // Laid out relative to each other as given: the ellipse 200 right of the rectangle.
+    assert!((el(1).x - rect.x - 200.0).abs() < 1e-9);
+    assert!(d.undo());
+    assert!(ids(&d).is_empty());
+}
+
+#[test]
+fn an_api_frame_skeleton_takes_its_children_and_wraps_them() {
+    let clip = api_clip(
+        r#"[
+        {"type":"rectangle","id":"r","x":0,"y":0,"width":50,"height":50},
+        {"type":"frame","children":["r"],"name":"F"}
+    ]"#,
+    );
+    let mut d = Document::new();
+    assert!(d.paste(&clip, Point::new(0.0, 0.0), 1000.0, false));
+    let all = ids(&d);
+    let (rect, frame) = (d.element(&all[0]).unwrap(), d.element(&all[1]).unwrap());
+    assert_eq!(rect.frame_id.as_deref(), Some(frame.id.as_str()));
+    assert_eq!((frame.width, frame.height), (70.0, 70.0), "the children plus 10 on each side");
+    assert!((rect.x - frame.x - 10.0).abs() < 1e-9);
+    assert!(!d.raw_element(&all[1]).unwrap().contains_key("children"));
+    assert_eq!(d.selection(), std::slice::from_ref(&frame.id), "the child stands behind its frame");
+}
+
+#[test]
+fn legacy_bound_element_ids_become_bound_elements_before_ids_are_remapped() {
+    let container = rect_json("a", 0.0, 0.0, 200.0, 100.0, r#","boundElementIds":["t","w"]"#)
+        .replace(r#""boundElements":null,"#, "");
+    let text = r##"{"id":"t","type":"text","x":10,"y":10,"width":40,"height":25,"text":"hi","fontSize":20,"fontFamily":1,"textAlign":"center","verticalAlign":"middle","containerId":"a"}"##;
+    let arrow = r##"{"id":"w","type":"arrow","x":200,"y":50,"width":100,"height":0,"points":[[0,0],[100,0]],"startBinding":{"elementId":"a","gap":1}}"##;
+    let clip = format!(r#"{{"type":"excalidraw/clipboard","elements":[{container},{text},{arrow}]}}"#);
+    let mut d = Document::new();
+    assert!(d.paste(&clip, Point::new(0.0, 0.0), 1000.0, false));
+    let all = ids(&d);
+    assert_eq!(all.len(), 3);
+    let a = d.raw_element(&all[0]).unwrap();
+    assert!(!a.contains_key("boundElementIds"));
+    assert_eq!(
+        a["boundElements"],
+        serde_json::json!([{"type":"text","id":all[1]},{"type":"arrow","id":all[2]}]),
+        "typed by the element each id names, then remapped"
+    );
+    assert_eq!(d.bound_text(&all[0]).unwrap().id, all[1]);
+    let w = d.raw_element(&all[2]).unwrap();
+    assert_eq!(w["startBinding"], serde_json::json!({"elementId":all[0],"gap":1,"focus":0}), "repairBinding");
+}
+
+#[test]
+fn restoring_fixes_old_and_incomplete_pasted_elements() {
+    let elements = [
+        // Nulls where this program wants values, and no id.
+        r##"{"type":"rectangle","x":null,"y":5,"width":10,"height":10,"strokeColor":null,"opacity":null}"##,
+        // Legacy round corners: the legacy radius for a rectangle, proportional for a diamond.
+        r##"{"id":"r","type":"rectangle","x":0,"y":0,"width":10,"height":10,"strokeSharpness":"round"}"##,
+        r##"{"id":"d","type":"diamond","x":0,"y":0,"width":10,"height":10,"strokeSharpness":"round"}"##,
+        // Old line type, points not starting at the origin.
+        r##"{"id":"l","type":"draw","x":0,"y":0,"width":20,"height":10,"points":[[10,10],[30,20]]}"##,
+        // The old `font` field.
+        r##"{"id":"t","type":"text","x":0,"y":0,"width":30,"height":25,"font":"20px Virgil","text":"hi"}"##,
+        // A negative size.
+        r##"{"id":"n","type":"ellipse","x":100,"y":100,"width":-20,"height":10}"##,
+        // Same id twice: the second gets a new one.
+        r##"{"id":"r","type":"ellipse","x":0,"y":0,"width":10,"height":10}"##,
+        // Left out: a selection box, empty text, an invisibly small shape and line, unknown types.
+        r##"{"id":"s","type":"selection","x":0,"y":0,"width":10,"height":10}"##,
+        r##"{"id":"e","type":"text","x":0,"y":0,"width":10,"height":10,"text":""}"##,
+        r##"{"id":"z","type":"rectangle","x":0,"y":0,"width":0,"height":0}"##,
+        r##"{"id":"p","type":"line","x":0,"y":0,"width":0,"height":0,"points":[[0,0]]}"##,
+        r##"{"id":"u","type":"sticker","x":0,"y":0,"width":10,"height":10}"##,
+    ];
+    let clip = format!(r#"{{"type":"excalidraw/clipboard","elements":[{}]}}"#, elements.join(","));
+    let mut d = Document::new();
+    assert!(d.paste(&clip, Point::new(0.0, 0.0), 1000.0, false));
+    let all = ids(&d);
+    assert_eq!(all.len(), 7, "{all:?}");
+    let el = |i: usize| d.element(&all[i]).unwrap().clone();
+    let raw = |i: usize| d.raw_element(&all[i]).unwrap().clone();
+    assert_eq!(el(0).stroke_color, "#1e1e1e");
+    assert_eq!(el(0).opacity, 100.0);
+    assert_eq!(raw(1)["roundness"], serde_json::json!({"type": 1}));
+    assert_eq!(raw(2)["roundness"], serde_json::json!({"type": 2}));
+    let line = el(3);
+    assert_eq!(line.kind, "line");
+    assert_eq!(line.points, [[0.0, 0.0], [20.0, 10.0]]);
+    assert_eq!((line.width, line.height), (20.0, 10.0));
+    assert!((line.x - el(1).x - 10.0).abs() < 1e-9, "moved to where its first point was");
+    let text = el(4);
+    assert_eq!((text.font_size, text.font_family), (20.0, 1));
+    assert_eq!(text.line_height, Some(1.25), "detected from the height");
+    let ellipse = el(5);
+    assert_eq!((ellipse.width, ellipse.height), (20.0, 10.0));
+    assert!((ellipse.x - el(1).x - 80.0).abs() < 1e-9, "x moved to the left edge");
+    assert_eq!(el(6).kind, "ellipse", "the duplicate id is pasted too");
 }

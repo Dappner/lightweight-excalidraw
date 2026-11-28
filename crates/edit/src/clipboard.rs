@@ -19,13 +19,17 @@ use crate::{
     document::number,
     elements::{NewText, new_text},
     frame::is_frame,
+    image::file_id,
     random::{now_ms, random_id, random_integer},
+    restore,
     text_edit::{measure_text, normalize_text, wrap_text},
 };
 
 /// `EXPORT_DATA_TYPES`: what a clipboard payload or a file calls itself.
 const CLIPBOARD_TYPE: &str = "excalidraw/clipboard";
-const ELEMENT_TYPES: [&str; 3] = ["excalidraw", CLIPBOARD_TYPE, "excalidraw-api/clipboard"];
+/// `excalidrawClipboardWithAPI`: elements may be skeletons.
+const API_CLIPBOARD_TYPE: &str = "excalidraw-api/clipboard";
+const ELEMENT_TYPES: [&str; 3] = ["excalidraw", CLIPBOARD_TYPE, API_CLIPBOARD_TYPE];
 /// `LINE_GAP` of `addTextFromPaste`: the space between pasted lines.
 const LINE_GAP: f64 = 10.0;
 
@@ -124,6 +128,7 @@ impl Document {
         let (dx, dy) = (at.x - (bounds.x + bounds.width / 2.0), at.y - (bounds.y + bounds.height / 2.0));
 
         let new_ids: HashMap<String, String> = elements.iter().map(|(_, e)| (e.id.clone(), self.new_id())).collect();
+        let (files, new_file_ids) = self.reconcile_files(files);
         let renamed = |id: Option<&str>| id.and_then(|id| new_ids.get(id)).cloned();
         let mut groups: HashMap<String, String> = HashMap::new();
         let mut selection: Vec<String> = Vec::new();
@@ -174,6 +179,9 @@ impl Document {
             if el.frame_id.is_some() {
                 raw.insert("frameId".into(), json!(renamed(el.frame_id.as_deref())));
             }
+            if let Some(file) = el.file_id.as_deref().and_then(|f| new_file_ids.get(f)) {
+                raw.insert("fileId".into(), json!(file));
+            }
             // Bound text stands behind its container and frame children behind their frame
             // (`excludeElementsInFramesFromSelection`).
             let stands_alone =
@@ -189,9 +197,42 @@ impl Document {
             let eligible = self.eligible_as_frame_children(&inserted, &frame);
             self.add_elements_to_frame(&eligible, &frame);
         }
-        self.add_files(files);
+        self.add_files(&files);
         self.selection = selection;
         true
+    }
+
+    /// The pasted files as they are to be added, and new ids for those whose id the document
+    /// already uses for other data. Excalidraw skips a file whose id is taken (`addMissingFiles`),
+    /// which is right only when ids are content hashes, as excalidraw.com makes them; Obsidian and
+    /// other writers number them (`png1`), so two drawings can mean different images by one id.
+    /// A renamed file takes the SHA-1 of its bytes (`generateIdFromFile`), so pasting it again
+    /// reuses the copy, or a fresh id if that is taken by other data too.
+    fn reconcile_files(&self, files: &Map<String, Value>) -> (Map<String, Value>, HashMap<String, String>) {
+        let mut out = Map::new();
+        let mut renamed = HashMap::new();
+        let data_url = |file: &Value| file.get("dataURL").cloned();
+        for (id, file) in files {
+            if self.raw_file(id).is_none_or(|existing| data_url(existing) == data_url(file)) {
+                out.insert(id.clone(), file.clone());
+                continue;
+            }
+            let hash = file_id(&data_url_bytes(file));
+            let free =
+                |id: &str| self.raw_file(id).is_none_or(|f| data_url(f) == data_url(file)) && !out.contains_key(id);
+            let new_id = if free(&hash) {
+                hash
+            } else {
+                std::iter::repeat_with(random_id).find(|id| free(id)).unwrap_or_default()
+            };
+            let mut file = file.clone();
+            if let Some(f) = file.as_object_mut() {
+                f.insert("id".into(), json!(new_id));
+            }
+            out.insert(new_id.clone(), file);
+            renamed.insert(id.clone(), new_id);
+        }
+        (out, renamed)
     }
 
     /// `addTextFromPaste`: each non-empty line becomes a text element centred on `at`, one below
@@ -256,25 +297,24 @@ impl Document {
 }
 
 /// `parseClipboard` + `clipboardContainsElements`: the elements and files of clipboard JSON, or
-/// `None` if the text is something else. Elements that are deleted or not valid are left out.
+/// `None` if the text is something else. Skeletons of an `excalidraw-api/clipboard` payload are
+/// converted (`convertToExcalidrawElements`) and every element restored (`restoreElements`, as
+/// `addElementsFromPasteOrLibrary` does); see [`crate::restore`]. Elements that are deleted or
+/// still not valid are left out.
 #[allow(clippy::type_complexity)]
 fn parse_elements(text: &str) -> Option<(Vec<(Map<String, Value>, Element)>, Map<String, Value>)> {
     let Value::Object(mut root) = serde_json::from_str::<Value>(text).ok()? else { return None };
-    if !root.get("type").and_then(Value::as_str).is_some_and(|t| ELEMENT_TYPES.contains(&t)) {
-        return None;
-    }
+    let kind = root.get("type").and_then(Value::as_str).filter(|t| ELEMENT_TYPES.contains(t))?;
+    let programmatic = kind == API_CLIPBOARD_TYPE;
     let Some(Value::Array(list)) = root.remove("elements") else { return None };
-    let mut seen: Vec<String> = Vec::new();
-    let elements = list
+    let list = if programmatic { restore::convert_skeletons(list) } else { list };
+    let elements = restore::restore_elements(list)
         .into_iter()
-        .filter_map(|v| {
+        .filter_map(|raw| {
+            let v = Value::Object(raw);
             let el = Element::deserialize(&v).ok()?;
             let Value::Object(raw) = v else { return None };
-            if el.is_deleted || el.id.is_empty() || seen.contains(&el.id) {
-                return None;
-            }
-            seen.push(el.id.clone());
-            Some((raw, el))
+            (!el.is_deleted).then_some((raw, el))
         })
         .collect();
     let files = match root.remove("files") {
@@ -284,9 +324,23 @@ fn parse_elements(text: &str) -> Option<(Vec<(Map<String, Value>, Element)>, Map
     Some((elements, files))
 }
 
+/// The bytes a file's data URL holds, or the URL itself if it is not base64 data.
+fn data_url_bytes(file: &Value) -> Vec<u8> {
+    use base64::Engine;
+    let url = file.get("dataURL").and_then(Value::as_str).unwrap_or_default();
+    url.split_once(";base64,")
+        .and_then(|(_, data)| base64::engine::general_purpose::STANDARD.decode(data).ok())
+        .unwrap_or_else(|| url.as_bytes().to_vec())
+}
+
 /// `getCommonBounds` of elements that are not in a document yet.
 fn scratch_bounds(elements: &[(Map<String, Value>, Element)]) -> Option<crate::Rect> {
-    let raw: Vec<Value> = elements.iter().map(|(raw, _)| Value::Object(raw.clone())).collect();
+    raw_bounds(elements.iter().map(|(raw, _)| raw))
+}
+
+/// `getCommonBounds` of raw elements that are not in a document yet.
+pub(crate) fn raw_bounds<'a>(elements: impl Iterator<Item = &'a Map<String, Value>>) -> Option<crate::Rect> {
+    let raw: Vec<Value> = elements.map(|raw| Value::Object(raw.clone())).collect();
     let text = json!({ "type": "excalidraw", "version": 2, "elements": raw, "appState": {}, "files": {} }).to_string();
     let scratch = Document::load_str(&text).ok()?;
     let ids: Vec<String> = scratch.elements().iter().map(|e| e.id.clone()).collect();

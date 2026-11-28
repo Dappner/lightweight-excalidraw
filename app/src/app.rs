@@ -320,6 +320,9 @@ pub struct App {
     settings_open: bool,
     /// While reopening last session's tabs: the one to show.
     restore_active: Option<PathBuf>,
+    /// Drafts started for images dropped on the start screen, and the images to put in each once
+    /// its tab is open.
+    pending_images: Vec<(PathBuf, Vec<PathBuf>)>,
 }
 
 impl App {
@@ -357,6 +360,7 @@ impl App {
             autopilot: Autopilot::from_env(),
             settings_open: false,
             restore_active: None,
+            pending_images: Vec::new(),
         };
         ctx.set_theme(app.config.settings.appearance.theme());
         excalidraw_render::set_ellipse_hooks(app.config.settings.ellipse_hooks);
@@ -480,6 +484,8 @@ impl App {
 
     fn loaded(&mut self, path: PathBuf, result: LoadResult, loading: Loading) {
         let explicit = loading.explicit;
+        let pending = self.pending_images.iter().position(|(draft, _)| *draft == path);
+        let pending_images = pending.map(|p| self.pending_images.remove(p).1);
         let (mut document, on_disk) = match result {
             Ok((document, on_disk)) => (*document, on_disk),
             Err(e) => {
@@ -545,6 +551,14 @@ impl App {
         }
         if self.notice.as_ref().is_some_and(|n| n.error) {
             self.notice = None;
+        }
+        // Images dropped on the start screen go into the draft made for them, as a drop into an
+        // open drawing does (one undo step each). The new tab is fitted on its first frame, with
+        // them in it.
+        if let Some(images) = pending_images
+            && let Some(i) = self.tab_of(&path)
+        {
+            self.insert_image_files(i, &images, Point::new(0.0, 0.0), false);
         }
         if explicit {
             self.recents.visit(&path, now_secs());
@@ -618,15 +632,11 @@ impl App {
     }
 
     /// Starts a drawing at once, as a draft in the drafts folder (autosaved like any file); Save
-    /// names it and moves it somewhere else.
-    fn new_draft(&mut self) {
-        self.new_draft_from(&Document::new());
-    }
-
-    /// Starts a draft holding `document`.
-    fn new_draft_from(&mut self, document: &Document) {
+    /// names it and moves it somewhere else. The draft's path, once it is written and opening.
+    fn new_draft(&mut self) -> Option<PathBuf> {
         let Some(dir) = self.config.drafts_dir() else {
-            return self.notify("Couldn't find a folder for drafts".into(), true);
+            self.notify("Couldn't find a folder for drafts".into(), true);
+            return None;
         };
         let path = (1..)
             .map(|n| {
@@ -636,15 +646,20 @@ impl App {
             .expect("a free name");
         let result = std::fs::create_dir_all(&dir)
             .map_err(|e| e.to_string())
-            .and_then(|()| document.to_bytes().map_err(|e| e.to_string()))
+            .and_then(|()| Document::new().to_bytes().map_err(|e| e.to_string()))
             .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
         match result {
             Ok(()) => {
-                self.config.own_drafts.push(canonical(&path));
+                let path = canonical(&path);
+                self.config.own_drafts.push(path.clone());
                 self.config.save();
                 self.open(&path, true);
+                Some(path)
             }
-            Err(e) => self.notify(format!("Couldn't start a drawing in {}: {e}", dir.display()), true),
+            Err(e) => {
+                self.notify(format!("Couldn't start a drawing in {}: {e}", dir.display()), true);
+                None
+            }
         }
     }
 
@@ -843,7 +858,9 @@ impl App {
 
     fn run(&mut self, ctx: &Context, command: Command) {
         match command {
-            Command::NewDrawing => self.new_draft(),
+            Command::NewDrawing => {
+                self.new_draft();
+            }
             Command::Save => match self.doc() {
                 Some(doc) if self.is_draft(&doc.path) => self.ask_save_as(),
                 Some(_) => {
@@ -1041,25 +1058,37 @@ impl App {
         Point::new(f64::from(p.x), f64::from(p.y))
     }
 
-    /// Images dropped on the start screen start a new drawing with them in it.
+    /// Images dropped on the start screen start a new drawing with them in it. The draft starts
+    /// empty and the images go in once its tab is open, the way a drop into an open drawing does,
+    /// so each is a step Undo takes back. A draft is made only if at least one image will go in;
+    /// otherwise the notices say why none did.
     fn new_draft_with_images(&mut self, paths: &[PathBuf], canvas_height: f32) {
-        let mut document = Document::new();
+        let mut scratch = Document::new();
         let place = ImagePlacement {
             at: Point::new(0.0, 0.0),
             canvas_height: f64::from(canvas_height),
             zoom: 1.0,
             into_frame: false,
         };
-        for path in paths {
-            let result = std::fs::read(path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| document.insert_image(ImageSource::File(&bytes), place).map_err(|e| e.to_string()));
-            if let Err(e) = result {
-                self.notify(format!("{}: {e}", file_name(path)), true);
+        let errors: Vec<String> = paths
+            .iter()
+            .filter_map(|path| {
+                let result = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| {
+                    scratch.insert_image(ImageSource::File(&bytes), place).map_err(|e| e.to_string())
+                });
+                result.err().map(|e| format!("{}: {e}", file_name(path)))
+            })
+            .collect();
+        if errors.len() == paths.len() {
+            // Nothing will go in: no draft, just why.
+            for error in errors {
+                self.notify(error, true);
             }
+            return;
         }
-        if !document.elements().is_empty() {
-            self.new_draft_from(&document);
+        // The broken ones are reported again when they fail in the tab.
+        if let Some(draft) = self.new_draft() {
+            self.pending_images.push((draft, paths.to_vec()));
         }
     }
 
@@ -1813,11 +1842,23 @@ mod tests {
         let broken = dir.0.join("broken.png");
         std::fs::write(&broken, "png").unwrap();
 
-        // Nothing open: a new drawing with the image in it.
+        // Nothing open, and nothing that can go in: no drawing, just why.
         let mut app = app_with_drafts(&dir);
-        drop_files(&mut app, vec![photo.clone()]);
+        drop_files(&mut app, vec![broken.clone()]);
+        assert!(app.loading.is_empty() && app.pending_images.is_empty(), "no draft started");
+        assert_eq!(app.notice.as_ref().map(|n| n.text.as_str()), Some("broken.png: Unsupported file type."));
+
+        // Nothing open: a new drawing with the image in it, which Undo takes out again.
+        drop_files(&mut app, vec![photo.clone(), broken.clone()]);
         pump(&mut app, |a| a.doc().is_some());
         assert!(app.is_draft(&app.doc().unwrap().path));
+        assert_eq!(live_images(&app).len(), 1);
+        assert!(app.notice.as_ref().is_some_and(|n| n.text.starts_with("broken.png")), "the broken one is reported");
+        let Doc { document, editor, .. } = app.doc_mut().unwrap();
+        editor.command(document, crate::editor::Command::Undo);
+        assert!(live_images(&app).is_empty(), "the insertion is one undo step");
+        let Doc { document, editor, .. } = app.doc_mut().unwrap();
+        editor.command(document, crate::editor::Command::Redo);
         assert_eq!(live_images(&app).len(), 1);
 
         // A drawing open: inserted into it, selected, and a broken one is reported.

@@ -4,6 +4,9 @@
 //! egui only reads text from the clipboard, so images are read with `arboard`, which egui-winit
 //! already uses. A clipboard is opened for each paste and dropped right after, and the pixels are
 //! handed straight to the document, so nothing decoded is kept.
+//!
+//! Copy and cut write their text with `arboard` too, because egui's own write only logs a failure:
+//! a cut must not delete what never reached the clipboard.
 
 use std::path::Path;
 
@@ -28,20 +31,49 @@ impl ClipboardImage {
     }
 }
 
+/// The system clipboard could not be opened at all: on Wayland without the data-control protocol
+/// and with no X11 display to fall back to, say. egui still pastes text there; images can't be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipboardUnavailable;
+
+/// Shown when an image-only paste finds no clipboard it can read.
+pub const NO_IMAGE_CLIPBOARD: &str = "Images can't be pasted in this session. Drop the file or use the image tool (9).";
+
 /// Reads the clipboard's image, if it holds one. Like `pasteFromClipboard`, a copied file comes
 /// first (the first one that is a PNG or JPEG), then image data.
-pub fn read_clipboard_image() -> Option<ClipboardImage> {
-    let mut clipboard = arboard::Clipboard::new().ok()?;
+pub fn read_clipboard_image() -> Result<Option<ClipboardImage>, ClipboardUnavailable> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|_| ClipboardUnavailable)?;
     if let Ok(paths) = clipboard.get().file_list() {
         for path in paths.iter().filter(|p| is_image_path(p)) {
             if let Ok(bytes) = std::fs::read(path) {
-                return Some(ClipboardImage::File(bytes));
+                return Ok(Some(ClipboardImage::File(bytes)));
             }
         }
     }
-    let image = clipboard.get_image().ok()?;
-    let (width, height) = (u32::try_from(image.width).ok()?, u32::try_from(image.height).ok()?);
-    Some(ClipboardImage::Rgba { width, height, pixels: image.bytes.into_owned() })
+    let Ok(image) = clipboard.get_image() else { return Ok(None) };
+    let (Ok(width), Ok(height)) = (u32::try_from(image.width), u32::try_from(image.height)) else { return Ok(None) };
+    Ok(Some(ClipboardImage::Rgba { width, height, pixels: image.bytes.into_owned() }))
+}
+
+/// What became of writing text to the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardWrite {
+    /// The text is on the clipboard.
+    Written,
+    /// No clipboard could be opened here (see [`ClipboardUnavailable`]); egui's own clipboard is
+    /// all there is, and whether its write works can't be told.
+    Unavailable,
+    /// The clipboard was opened but refused the text.
+    Failed,
+}
+
+/// Writes `text` to the system clipboard, saying whether it got there.
+pub fn write_clipboard_text(text: &str) -> ClipboardWrite {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else { return ClipboardWrite::Unavailable };
+    match clipboard.set_text(text) {
+        Ok(()) => ClipboardWrite::Written,
+        Err(_) => ClipboardWrite::Failed,
+    }
 }
 
 /// The image files the renderer can draw: PNG and JPEG (Excalidraw also takes SVG, GIF, WebP,
