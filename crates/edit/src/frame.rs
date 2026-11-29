@@ -121,14 +121,14 @@ impl Document {
 
     /// A frame's name label as excalidraw.com shows it over the canvas (`renderFrameNames`): an
     /// HTML label in screen pixels, not scene units, so it keeps its size at any zoom. 14px text
-    /// (Helvetica here, where excalidraw.com uses its UI font, Assistant), its bottom 3px above the
+    /// in excalidraw.com's UI font (`--ui-font`: Assistant, regular), its bottom 3px above the
     /// frame's top-left corner, at most `frame.width` pixels wide and cut with an ellipsis
     /// (`maxWidth: f.width px`, `textOverflow: ellipsis`, so the frame's width in scene units is
     /// taken as pixels). `None` for anything but a live frame.
     pub fn frame_name(&self, frame_id: &str, zoom: f64) -> Option<FrameName> {
         let frame = self.element(frame_id).filter(|f| !f.is_deleted && is_frame(f))?;
         let width =
-            |s: &str| excalidraw_render::text::text_width(s, excalidraw_render::text::HELVETICA, FRAME_NAME_FONT_SIZE);
+            |s: &str| excalidraw_render::text::text_width(s, excalidraw_render::text::ASSISTANT, FRAME_NAME_FONT_SIZE);
         let max = frame.width.max(0.0);
         let title = frame_title(frame);
         let (text, pixels) = if width(&title) <= max {

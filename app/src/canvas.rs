@@ -1545,6 +1545,11 @@ mod tests {
         h.click(on_label);
         assert!(h.editor.frame_name.is_some(), "a double click opens the name for editing");
         h.frames(2);
+        // Label and field are in Assistant (`fontFamily: "Assistant"`), registered on first use.
+        let assistant = eframe::egui::FontFamily::Name(
+            format!("excalidraw-{}", excalidraw_render::text::ASSISTANT).as_str().into(),
+        );
+        assert!(h.ctx.fonts(|f| f.families().contains(&assistant)));
         // The name opens selected, so typing replaces it.
         h.frame(vec![Event::Text("Login".into())]);
         h.key(Key::Enter);

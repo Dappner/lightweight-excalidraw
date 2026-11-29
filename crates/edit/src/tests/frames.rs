@@ -314,3 +314,15 @@ fn a_long_name_is_cut_to_the_frame_width() {
     assert_eq!(d.frame_names(1.0).len(), 1);
     assert_eq!(d.frame_name("f", 1.0).unwrap().text, name.text, "the cut does not depend on the zoom");
 }
+
+/// The label is measured in excalidraw.com's UI font, Assistant, not in Helvetica (which only
+/// the export uses for frame names).
+#[test]
+fn the_name_label_is_measured_in_assistant() {
+    use excalidraw_render::text::{ASSISTANT, HELVETICA, text_width};
+    let mut d = doc(&[frame_json("f", 0.0, 0.0, 300.0, 200.0)]);
+    assert!(d.rename_frame("f", "Login screen"));
+    let width = d.frame_name_rect("f", 1.0).unwrap().width;
+    assert_eq!(width, text_width("Login screen", ASSISTANT, 14.0));
+    assert_ne!(width, text_width("Login screen", HELVETICA, 14.0));
+}

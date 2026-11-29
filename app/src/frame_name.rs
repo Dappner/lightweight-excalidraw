@@ -44,8 +44,10 @@ pub fn show(
     let finish_key =
         ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Escape));
     let at = m.pt(Point::new(label.x, label.y)) - eframe::egui::vec2(INLINE_PADDING, INLINE_PADDING);
-    // `fontSize: "14px"`: screen pixels, whatever the zoom, like the label it replaces.
-    let font = FontId::proportional(excalidraw_edit::FRAME_NAME_FONT_SIZE as f32);
+    // `fontFamily: "Assistant"`, `fontSize: "14px"`: screen pixels, whatever the zoom, like the
+    // label it replaces.
+    let family = crate::text_editor::ensure_font(ctx, excalidraw_render::text::ASSISTANT);
+    let font = FontId::new(excalidraw_edit::FRAME_NAME_FONT_SIZE as f32, family);
     let shown = Area::new(id.with("area"))
         .order(Order::Foreground)
         .fixed_pos(at)

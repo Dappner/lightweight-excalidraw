@@ -22,6 +22,10 @@ pub const LILITA_ONE: i64 = 7;
 pub const COMIC_SHANNS: i64 = 8;
 pub const LIBERATION_SANS: i64 = 9;
 
+/// Not an Excalidraw `fontFamily`: excalidraw.com's UI font (`--ui-font`), Assistant, which its
+/// frame name labels and the frame rename field use. Exports draw frame names in Helvetica.
+pub const ASSISTANT: i64 = 1003;
+
 static EXCALIFONT_TTF: &[u8] = include_bytes!("../../../assets/fonts/Excalifont-Regular.ttf");
 static VIRGIL_TTF: &[u8] = include_bytes!("../../../assets/fonts/Virgil-Regular.ttf");
 static NUNITO_TTF: &[u8] = include_bytes!("../../../assets/fonts/Nunito-Regular.ttf");
@@ -31,6 +35,7 @@ static CASCADIA_TTF: &[u8] = include_bytes!("../../../assets/fonts/CascadiaCode-
 static LIBERATION_TTF: &[u8] = include_bytes!("../../../assets/fonts/LiberationSans-Regular.ttf");
 static SYMBOLS_TTF: &[u8] = include_bytes!("../../../assets/fonts/NotoSansSymbols2-Subset.ttf");
 static MATH_TTF: &[u8] = include_bytes!("../../../assets/fonts/NotoSansMath-Subset.ttf");
+static ASSISTANT_TTF: &[u8] = include_bytes!("../../../assets/fonts/Assistant-Regular.ttf");
 
 /// Internal ids of the symbol fallback fonts (not Excalidraw font families).
 const SYMBOLS: i64 = 1001;
@@ -70,9 +75,10 @@ pub fn vertical_offset(family: i64, font_size: f64, line_height_px: f64) -> f64 
 
 /// The TTF bytes the renderer draws `family` with (an Excalidraw `fontFamily` id), so a GUI can
 /// register the same font for its text editor. Unknown ids give Excalifont, Helvetica gives
-/// Liberation Sans, like the renderer.
+/// Liberation Sans, like the renderer; [`ASSISTANT`] gives Assistant.
 pub fn font_bytes(family: i64) -> &'static [u8] {
     match family {
+        ASSISTANT => ASSISTANT_TTF,
         VIRGIL => VIRGIL_TTF,
         NUNITO => NUNITO_TTF,
         LILITA_ONE => LILITA_TTF,
@@ -102,6 +108,7 @@ fn fonts() -> &'static Fonts {
                 load(LIBERATION_SANS, LIBERATION_TTF),
                 load(SYMBOLS, SYMBOLS_TTF),
                 load(MATH, MATH_TTF),
+                load(ASSISTANT, ASSISTANT_TTF),
             ],
         }
     })
@@ -272,5 +279,22 @@ mod tests {
         let gap = (35.0 - em * 886.0 + em * -374.0) / 2.0;
         assert!((v - (em * 886.0 + gap)).abs() < 1e-9);
         assert!((v - 24.668).abs() < 0.001, "{v}");
+    }
+
+    /// The frame name font is Assistant Regular (`--ui-font`, no `font-weight` on the label or
+    /// the rename field), and it measures differently from Helvetica's stand-in.
+    #[test]
+    fn the_ui_font_is_assistant_regular() {
+        let face = ttf_parser::Face::parse(font_bytes(ASSISTANT), 0).unwrap();
+        let family = face
+            .names()
+            .into_iter()
+            .find(|n| n.name_id == ttf_parser::name_id::FAMILY && n.is_unicode())
+            .and_then(|n| n.to_string());
+        assert_eq!(family.as_deref(), Some("Assistant"));
+        assert_eq!(face.weight(), ttf_parser::Weight::Normal);
+        assert!(!face.is_italic());
+        let (assistant, helvetica) = (text_width("Frame", ASSISTANT, 14.0), text_width("Frame", HELVETICA, 14.0));
+        assert!(assistant > 0.0 && (assistant - helvetica).abs() > 0.5, "{assistant} vs {helvetica}");
     }
 }

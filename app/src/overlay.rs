@@ -217,9 +217,10 @@ pub fn link_icons(
     }
 }
 
-/// The frames' name labels (`renderFrameNames`): 14px text at any zoom just above each frame's
-/// top-left corner (see [`Document::frame_name`]), in `nameColorLightTheme` or
-/// `nameColorDarkTheme`. The frame being renamed (`renaming`) shows its field instead.
+/// The frames' name labels (`renderFrameNames`): 14px Assistant (the `--ui-font` they inherit)
+/// at any zoom just above each frame's top-left corner (see [`Document::frame_name`]), in
+/// `nameColorLightTheme` or `nameColorDarkTheme`. The frame being renamed (`renaming`) shows its
+/// field instead.
 pub fn frame_names(
     painter: &Painter,
     ctx: &eframe::egui::Context,
@@ -232,7 +233,7 @@ pub fn frame_names(
     if names.is_empty() {
         return;
     }
-    let family = crate::text_editor::ensure_font(ctx, excalidraw_render::text::HELVETICA);
+    let family = crate::text_editor::ensure_font(ctx, excalidraw_render::text::ASSISTANT);
     let font = eframe::egui::FontId::new(excalidraw_edit::FRAME_NAME_FONT_SIZE as f32, family);
     let color = if dark { FRAME_NAME_DARK } else { FRAME_NAME_LIGHT };
     for name in names.iter().filter(|n| Some(n.frame.as_str()) != renaming) {
