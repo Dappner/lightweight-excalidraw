@@ -6,7 +6,7 @@
 //! Items are filtered by their action's `predicate` every frame, separators are not doubled, and
 //! each item shows its shortcut (`actions/shortcuts.ts`) the way `getShortcutKey` writes it.
 
-use eframe::egui::{Area, Context, Id, Order, Pos2, Rect};
+use eframe::egui::{Area, Context, Id, Order, Pos2, Rect, ScrollArea};
 use excalidraw_edit::{Document, Point};
 
 use crate::ui::{POPOVER_PADDING, island};
@@ -208,6 +208,9 @@ pub struct Shown {
     pub rect: Rect,
 }
 
+/// The gap kept between the menu and the window's edges when the window is short.
+const WINDOW_MARGIN: f32 = 8.0;
+
 /// Shows `menu` for `doc` as an island at its position, kept inside the window
 /// (`fitInViewport`), in the canvas' theme (`dark`).
 pub fn show(ctx: &Context, menu: &ContextMenu, doc: &Document, dark: bool) -> Shown {
@@ -221,17 +224,21 @@ pub fn show(ctx: &Context, menu: &ContextMenu, doc: &Document, dark: bool) -> Sh
         .show(ctx, |ui| {
             island::frame(&colors, POPOVER_PADDING as i8).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = eframe::egui::vec2(0.0, 0.0);
-                for entry in &entries {
-                    match entry {
-                        Entry::Item { action, label, shortcut, checked } => {
-                            let danger = *action == Action::Delete;
-                            if island::menu_item_checked(ui, &colors, label, shortcut, danger, *checked).clicked() {
-                                chosen = Some(*action);
+                // In a window shorter than the menu, scroll so every item stays reachable.
+                let room = ctx.content_rect().height() - 2.0 * f32::from(POPOVER_PADDING) - 2.0 * WINDOW_MARGIN;
+                ScrollArea::vertical().max_height(room.max(80.0)).show(ui, |ui| {
+                    for entry in &entries {
+                        match entry {
+                            Entry::Item { action, label, shortcut, checked } => {
+                                let danger = *action == Action::Delete;
+                                if island::menu_item_checked(ui, &colors, label, shortcut, danger, *checked).clicked() {
+                                    chosen = Some(*action);
+                                }
                             }
+                            Entry::Separator => island::menu_separator(ui, &colors),
                         }
-                        Entry::Separator => island::menu_separator(ui, &colors),
                     }
-                }
+                });
             });
         });
     Shown { chosen, rect: shown.response.rect }
