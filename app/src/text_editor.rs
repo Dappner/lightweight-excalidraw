@@ -26,7 +26,7 @@ fn family_name(family: i64) -> String {
 
 /// Registers the TTF the renderer draws `family` with, once, so the editor shows the same glyphs.
 /// egui picks a new font up on the next frame; until then the default font stands in.
-fn ensure_font(ctx: &Context, family: i64) -> FontFamily {
+pub(crate) fn ensure_font(ctx: &Context, family: i64) -> FontFamily {
     let name = family_name(family);
     let fam = FontFamily::Name(Arc::from(name.as_str()));
     let requested = ctx.data_mut(|d| {

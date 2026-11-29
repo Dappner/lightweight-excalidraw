@@ -298,6 +298,8 @@ impl Canvas {
         }
 
         let mapper = Mapper { view: self.view, origin: rect.min.to_vec2() };
+        let renaming = editor.frame_name.as_ref().map(|s| s.frame.as_str());
+        overlay::frame_names(&painter, ui.ctx(), &mapper, doc, renaming, dark);
         overlay::paint(&painter, &mapper, doc, editor, background, dark);
         overlay::link_icons(&painter, ui.ctx(), &mut self.icons, &mapper, doc, dark);
         if let Some(session) = &mut editor.text {
@@ -1485,6 +1487,37 @@ mod tests {
         assert_eq!(h.editor.tool, Tool::Selection);
     }
 
+    /// `renderFrameNames`: the label is 14px text at any zoom, so where a press finds it depends on
+    /// the zoom; at a quarter, 8 points above the frame is still the label.
+    #[test]
+    fn a_frame_name_keeps_its_size_on_screen() {
+        let mut h = Harness::new();
+        h.doc = Document::load_str(
+            r##"{"type":"excalidraw","version":2,"elements":[{"id":"f","type":"frame","x":0,"y":0,"width":800,
+            "height":400,"strokeColor":"#bbb","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":2,
+            "roughness":0,"opacity":100,"angle":0,"seed":1,"groupIds":[],"roundness":null,"version":1,
+            "versionNonce":1,"isDeleted":false,"boundElements":null,"updated":1,"link":null,"locked":false,
+            "frameId":null,"strokeStyle":"solid","name":null}],"appState":{}}"##,
+        )
+        .unwrap();
+        h.canvas.actual_size();
+        h.frames(2);
+        let screen_height = |h: &Harness| {
+            let label = h.doc.frame_name_rect("f", f64::from(h.canvas.view.zoom)).unwrap();
+            let top = h.on_canvas(pos2(label.x as f32, label.y as f32));
+            let bottom = h.on_canvas(pos2(label.x as f32, (label.y + label.height) as f32));
+            bottom.y - top.y
+        };
+        assert!((screen_height(&h) - 17.5).abs() < 1e-3);
+        h.canvas.zoom_by(0.25);
+        h.frames(2);
+        assert!((h.canvas.view.zoom - 0.25).abs() < 1e-6);
+        assert!((screen_height(&h) - 17.5).abs() < 1e-3, "the same on screen");
+        let corner = h.on_canvas(pos2(0.0, 0.0));
+        h.click(corner + vec2(10.0, -8.0));
+        assert_eq!(h.doc.selection(), ["f"], "the label is under the press");
+    }
+
     #[test]
     fn double_clicking_a_frame_name_renames_the_frame() {
         let mut h = Harness::new();
@@ -1498,7 +1531,7 @@ mod tests {
         .unwrap();
         h.canvas.fit();
         h.frames(2);
-        let label = h.doc.frame_name_rect("f").unwrap();
+        let label = h.doc.frame_name_rect("f", f64::from(h.canvas.view.zoom)).unwrap();
         let on_label = h.on_canvas(pos2((label.x + 10.0) as f32, (label.y + label.height / 2.0) as f32));
         h.click(on_label);
         assert_eq!(h.doc.selection(), ["f"], "a click on the name selects the frame");

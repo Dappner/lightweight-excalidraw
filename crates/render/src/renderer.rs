@@ -14,7 +14,9 @@
 //! theme or grid change, reordering) falls back to a full render.
 //!
 //! This is the editor's canvas: [`CanvasOptions`] add what excalidraw.com's canvas has and an
-//! export doesn't, the theme (frame names as the editor shows them) and the grid.
+//! export doesn't, the theme and the grid. Frame names are left out: excalidraw.com shows them
+//! as HTML labels over the canvas (`renderFrameNames`), 14px on screen at any zoom, so the app
+//! draws them over the pixmap ([`crate::Scene`] exports still carry them as text).
 
 use std::collections::HashMap;
 
@@ -32,7 +34,7 @@ pub struct CanvasOptions {
 
 impl CanvasOptions {
     fn look(&self) -> raster::Look {
-        raster::Look { theme: self.theme, editor: true }
+        raster::Look { theme: self.theme }
     }
 
     /// Everything but the scene that decides the pixels.
@@ -101,9 +103,7 @@ impl Renderer {
         let size = (pixmap.width(), pixmap.height());
         let view_bits = [view.sx, view.kx, view.tx, view.ky, view.sy, view.ty].map(f32::to_bits);
         let bg_bits = opts.bits(background);
-        let items: Vec<(std::sync::Arc<str>, ItemMemo)> = list
-            .items
-            .iter()
+        let items: Vec<(std::sync::Arc<str>, ItemMemo)> = canvas_items(list)
             .map(|i| (i.id.clone(), ItemMemo { key: i.key, bounds: raster::pixel_bounds(i, view) }))
             .collect();
 
@@ -119,7 +119,7 @@ impl Renderer {
                 if let Some(grid) = &opts.grid {
                     crate::grid::draw(pixmap, view, grid, opts.theme);
                 }
-                raster::draw(list, pixmap, view, opts.look());
+                raster::draw_items(canvas_items(list), pixmap, view, opts.look());
                 RenderKind::Full
             }
         };
@@ -207,7 +207,7 @@ impl Renderer {
         }
         let list = scene.display();
         let (fx1, fy1, fx2, fy2) = (x1 as f32, y1 as f32, x2 as f32, y2 as f32);
-        let region = list.items.iter().filter(|i| {
+        let region = canvas_items(list).filter(|i| {
             let b = raster::pixel_bounds(i, view);
             b[2] >= fx1 && b[0] <= fx2 && b[3] >= fy1 && b[1] <= fy2
         });
@@ -220,6 +220,11 @@ impl Renderer {
             data[dst..dst + row].copy_from_slice(&tmp.data()[y * row..(y + 1) * row]);
         }
     }
+}
+
+/// The items the canvas draws: all but the frame names.
+fn canvas_items(list: &crate::display::DisplayList) -> impl Iterator<Item = &crate::display::Item> {
+    list.items.iter().filter(|i| !i.frame_label)
 }
 
 #[cfg(test)]
@@ -332,26 +337,34 @@ mod tests {
         assert_eq!(r.render(&after, &mut pm.as_mut(), view, &LIGHT), RenderKind::Full, "the grid went away");
     }
 
-    /// The editor's frame names are an HTML label on excalidraw.com: `#7a7a7a` in the dark theme,
-    /// not filtered. The frame's outline is canvas, filtered.
+    /// The editor's frame names are HTML labels on excalidraw.com, not canvas: the canvas has
+    /// the frame's outline (filtered in the dark theme) and no name.
     #[test]
-    fn dark_frame_names_are_the_editors_grey() {
+    fn the_canvas_leaves_frame_names_to_the_app() {
         let s = scene(
             r##"{"type":"excalidraw","elements":[{"id":"f","type":"frame","x":20,"y":40,"width":200,"height":100,
             "seed":1,"name":"MMMMMMMM","strokeColor":"#bbb","strokeWidth":2,"roughness":0}],"appState":{}}"##,
         );
+        for theme in [Theme::Light, Theme::Dark] {
+            let mut pm = tiny_skia::Pixmap::new(260, 160).unwrap();
+            Renderer::new().render(&s, &mut pm.as_mut(), Transform::identity(), &CanvasOptions { theme, grid: None });
+            let background = pm.pixel(0, 0).unwrap();
+            assert!(
+                (20..120).flat_map(|x| (20..37).map(move |y| (x, y))).all(|(x, y)| pm.pixel(x, y) == Some(background)),
+                "no name above the frame ({theme:?})"
+            );
+            if theme == Theme::Dark {
+                let outline = pm.pixel(120, 40).unwrap().demultiply();
+                // #bbbbbb through the filter: 0.93 - 0.86 * 187 / 255 = 0.3; * 255 = 76.4 -> 76.
+                assert_eq!([outline.red(), outline.green(), outline.blue()], [76, 76, 76]);
+            }
+        }
+        // An export draws it.
         let mut pm = tiny_skia::Pixmap::new(260, 160).unwrap();
-        let dark = CanvasOptions { theme: Theme::Dark, grid: None };
-        Renderer::new().render(&s, &mut pm.as_mut(), Transform::identity(), &dark);
-        let label: Vec<[u8; 3]> = (20..120)
-            .flat_map(|x| (22..38).map(move |y| (x, y)))
-            .map(|(x, y)| pm.pixel(x, y).unwrap().demultiply())
-            .map(|p| [p.red(), p.green(), p.blue()])
-            .collect();
-        assert!(label.contains(&[0x7a, 0x7a, 0x7a]), "the name is #7a7a7a");
-        let outline = pm.pixel(120, 40).unwrap().demultiply();
-        // #bbbbbb through the filter: 0.93 - 0.86 * 187 / 255 = 0.3; * 255 = 76.4 -> 76.
-        assert_eq!([outline.red(), outline.green(), outline.blue()], [76, 76, 76]);
+        crate::render(&s, &mut pm.as_mut(), Transform::identity());
+        assert!(
+            (20..120).flat_map(|x| (20..37).map(move |y| (x, y))).any(|(x, y)| pm.pixel(x, y).unwrap().alpha() > 0)
+        );
     }
 
     /// Embedded photos are not inverted: on the dark canvas a white image stays light (white

@@ -203,10 +203,10 @@ fn grouping_across_frames_takes_the_elements_out() {
 #[test]
 fn the_name_label_selects_and_renames_the_frame() {
     let mut d = doc(&[frame_json("f", 0.0, 100.0, 300.0, 200.0)]);
-    let label = d.frame_name_rect("f").unwrap();
+    let label = d.frame_name_rect("f", 1.0).unwrap();
     assert!((label.y + label.height - 97.0).abs() < 1e-9, "3 above the frame: {label:?}");
     let on_label = p(label.x + 5.0, label.y + label.height / 2.0);
-    assert_eq!(d.frame_name_at(on_label).as_deref(), Some("f"));
+    assert_eq!(d.frame_name_at(on_label, 1.0).as_deref(), Some("f"));
     assert_eq!(d.element_at(on_label, 1.0, false).as_deref(), Some("f"));
     assert!(d.rename_frame("f", "  Login  "));
     assert_eq!(d.element("f").unwrap().name.as_deref(), Some("Login"));
@@ -215,4 +215,37 @@ fn the_name_label_selects_and_renames_the_frame() {
     assert_eq!(d.raw_element("f").unwrap()["name"], serde_json::Value::Null, "empty means the default title");
     d.undo();
     assert_eq!(d.element("f").unwrap().name.as_deref(), Some("Login"));
+}
+
+/// `renderFrameNames`: the label is HTML in screen pixels, so in scene units it shrinks as the
+/// view zooms in and grows as it zooms out; hit testing follows.
+#[test]
+fn the_name_label_keeps_its_size_on_screen() {
+    let d = doc(&[frame_json("f", 0.0, 100.0, 300.0, 200.0)]);
+    let at1 = d.frame_name_rect("f", 1.0).unwrap();
+    assert!((at1.height - 17.5).abs() < 1e-9, "14px at a line height of 1.25");
+    for zoom in [0.25, 0.5, 2.0, 4.0] {
+        let r = d.frame_name_rect("f", zoom).unwrap();
+        assert!((r.width * zoom - at1.width).abs() < 1e-9 && (r.height * zoom - 17.5).abs() < 1e-9, "{zoom}: {r:?}");
+        assert!((r.y + r.height - (100.0 - 3.0 / zoom)).abs() < 1e-9, "3 screen pixels above the frame");
+        assert_eq!(r.x, 0.0);
+    }
+    // Zoomed out to a quarter, a press 30 scene units above the frame (7.5 pixels) is on the label;
+    // at 100% it is not.
+    let above = p(5.0, 70.0);
+    assert_eq!(d.frame_name_at(above, 0.25).as_deref(), Some("f"));
+    assert_eq!(d.element_at(above, 0.25, false).as_deref(), Some("f"));
+    assert_eq!(d.frame_name_at(above, 1.0), None);
+}
+
+/// `maxWidth: f.width px` and `textOverflow: ellipsis`: a name wider than the frame is cut.
+#[test]
+fn a_long_name_is_cut_to_the_frame_width() {
+    let mut d = doc(&[frame_json("f", 0.0, 0.0, 60.0, 200.0)]);
+    assert!(d.rename_frame("f", "A rather long frame name"));
+    let name = d.frame_name("f", 2.0).unwrap();
+    assert!(name.text.ends_with('\u{2026}') && name.text.len() < "A rather long frame name".len(), "{name:?}");
+    assert!((name.rect.width - 30.0).abs() < 1e-9, "60 pixels wide at 200%: {name:?}");
+    assert_eq!(d.frame_names(1.0).len(), 1);
+    assert_eq!(d.frame_name("f", 1.0).unwrap().text, name.text, "the cut does not depend on the zoom");
 }

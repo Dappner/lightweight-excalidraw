@@ -741,7 +741,7 @@ impl Editor {
     /// text there.
     fn double_click(&mut self, doc: &mut Document, p: Point) {
         // The name label of a frame: rename it (the label's own `onDoubleClick`).
-        if let Some(frame) = doc.frame_name_at(p) {
+        if let Some(frame) = doc.frame_name_at(p, self.zoom) {
             self.frame_name = FrameNameSession::new(doc, &frame);
             return;
         }

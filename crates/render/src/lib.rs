@@ -211,7 +211,7 @@ pub fn render_themed(
     transform: tiny_skia::Transform,
     theme: Theme,
 ) {
-    raster::draw(scene.display(), pixmap, transform, raster::Look { theme, editor: false });
+    raster::draw(scene.display(), pixmap, transform, raster::Look { theme });
 }
 
 /// Most pixels [`render_to_pixmap`] allocates: 16384 x 16384 (1 GiB of RGBA), the canvas area

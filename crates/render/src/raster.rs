@@ -8,12 +8,10 @@ use crate::{
     theme::{FRAME_NAME_DARK, Theme},
 };
 
-/// How colours are painted: the theme, and whether frame names are the editor's (an HTML label
-/// over the canvas, untouched by the theme filter) or an export's (text, filtered).
+/// How colours are painted: the theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Look {
     pub theme: Theme,
-    pub editor: bool,
 }
 
 impl Look {
@@ -21,11 +19,11 @@ impl Look {
         self.theme.canvas(c)
     }
 
-    /// The colour of a path of `item`.
+    /// The colour of a path of `item`: a dark export's frame names are `nameColorDarkTheme`
+    /// (`addFrameLabelsAsTextElements`), filtered like the rest.
     fn item_color(self, item: &Item, c: Rgba) -> Rgba {
         if item.frame_label && self.theme.is_dark() {
-            let name = Rgba { a: c.a, ..FRAME_NAME_DARK };
-            return if self.editor { name } else { self.color(name) };
+            return self.color(Rgba { a: c.a, ..FRAME_NAME_DARK });
         }
         self.color(c)
     }

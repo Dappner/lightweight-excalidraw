@@ -201,7 +201,7 @@ impl Document {
         let threshold = COLLISION_THRESHOLD / zoom;
         // A frame is also hit on its name label (`frameNameBound`).
         if crate::frame::is_frame(el)
-            && let Some(r) = self.frame_name_rect(&el.id)
+            && let Some(r) = self.frame_name_rect(&el.id, zoom)
             && p.x >= r.x
             && p.x <= r.x + r.width
             && p.y >= r.y

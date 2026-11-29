@@ -8,8 +8,6 @@ use excalidraw_edit::{Document, Point};
 use crate::overlay::Mapper;
 use crate::ui::{INLINE_PADDING, island};
 
-/// `FRAME_STYLE.nameFontSize`.
-const FONT_SIZE: f32 = 14.0;
 /// `--color-gray-80`.
 const INK: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e);
 
@@ -41,12 +39,13 @@ pub fn show(
     background: Color32,
     dark: bool,
 ) -> Option<bool> {
-    let label = doc.frame_name_rect(&session.frame)?;
+    let label = doc.frame_name_rect(&session.frame, f64::from(m.view.zoom))?;
     let id = Id::new("frame-name");
     let finish_key =
         ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Escape));
     let at = m.pt(Point::new(label.x, label.y)) - eframe::egui::vec2(INLINE_PADDING, INLINE_PADDING);
-    let font = FontId::proportional((FONT_SIZE * m.view.zoom).max(1.0));
+    // `fontSize: "14px"`: screen pixels, whatever the zoom, like the label it replaces.
+    let font = FontId::proportional(excalidraw_edit::FRAME_NAME_FONT_SIZE as f32);
     let shown = Area::new(id.with("area"))
         .order(Order::Foreground)
         .fixed_pos(at)

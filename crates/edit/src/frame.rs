@@ -26,8 +26,21 @@ use crate::{
 pub(crate) const FRAME_STROKE_COLOR: &str = "#bbb";
 pub(crate) const FRAME_STROKE_WIDTH: f64 = 2.0;
 const FRAME_NAME_OFFSET_Y: f64 = 3.0;
-const FRAME_NAME_FONT_SIZE: f64 = 14.0;
-const FRAME_NAME_LINE_HEIGHT: f64 = 1.25;
+
+/// A frame's name label on screen: see [`Document::frame_name`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameName {
+    pub frame: String,
+    /// What the label shows: the title, cut with an ellipsis if it is wider than the frame.
+    pub text: String,
+    /// Where it is, in scene units.
+    pub rect: Rect,
+}
+
+/// `FRAME_STYLE.nameFontSize` and `nameLineHeight`: the label's text size (screen pixels) and
+/// line height.
+pub const FRAME_NAME_FONT_SIZE: f64 = 14.0;
+pub const FRAME_NAME_LINE_HEIGHT: f64 = 1.25;
 
 /// `getFrameLikeTitle`.
 pub fn frame_title(frame: &Element) -> String {
@@ -96,29 +109,63 @@ impl Document {
             .map(|e| e.id.clone())
     }
 
-    /// Where the frame's name label is drawn (the renderer's `frame_label`: 14px Helvetica 3px
-    /// above the frame, at most as wide as the frame), in scene units.
-    pub fn frame_name_rect(&self, frame_id: &str) -> Option<Rect> {
+    /// A frame's name label as excalidraw.com shows it over the canvas (`renderFrameNames`): an
+    /// HTML label in screen pixels, not scene units, so it keeps its size at any zoom. 14px text
+    /// (Helvetica here, where excalidraw.com uses its UI font, Assistant), its bottom 3px above the
+    /// frame's top-left corner, at most `frame.width` pixels wide and cut with an ellipsis
+    /// (`maxWidth: f.width px`, `textOverflow: ellipsis`, so the frame's width in scene units is
+    /// taken as pixels). `None` for anything but a live frame.
+    pub fn frame_name(&self, frame_id: &str, zoom: f64) -> Option<FrameName> {
         let frame = self.element(frame_id).filter(|f| !f.is_deleted && is_frame(f))?;
+        let width =
+            |s: &str| excalidraw_render::text::text_width(s, excalidraw_render::text::HELVETICA, FRAME_NAME_FONT_SIZE);
+        let max = frame.width.max(0.0);
+        let title = frame_title(frame);
+        let (text, pixels) = if width(&title) <= max {
+            let w = width(&title);
+            (title, w)
+        } else {
+            let chars: Vec<char> = title.chars().collect();
+            let text = (1..chars.len())
+                .rev()
+                .map(|i| format!("{}\u{2026}", chars[..i].iter().collect::<String>()))
+                .find(|t| width(t) <= max)
+                .unwrap_or_else(|| "\u{2026}".to_string());
+            (text, max)
+        };
         let height = FRAME_NAME_FONT_SIZE * FRAME_NAME_LINE_HEIGHT;
-        let text = excalidraw_render::text::text_width(
-            &frame_title(frame),
-            excalidraw_render::text::HELVETICA,
-            FRAME_NAME_FONT_SIZE,
-        );
-        Some(Rect {
-            x: frame.x,
-            y: frame.y - FRAME_NAME_OFFSET_Y - height,
-            width: text.min(frame.width.max(0.0)),
-            height,
+        Some(FrameName {
+            frame: frame.id.clone(),
+            text,
+            rect: Rect {
+                x: frame.x,
+                y: frame.y - (FRAME_NAME_OFFSET_Y + height) / zoom,
+                width: pixels / zoom,
+                height: height / zoom,
+            },
         })
     }
 
-    /// The topmost live frame whose name label is at `p` (a click there selects the frame, a
-    /// double click renames it).
-    pub fn frame_name_at(&self, p: Point) -> Option<String> {
+    /// The name labels of the live frames, back to front (see [`Document::frame_name`]).
+    pub fn frame_names(&self, zoom: f64) -> Vec<FrameName> {
+        self.elements()
+            .iter()
+            .filter(|e| !e.is_deleted && is_frame(e))
+            .filter_map(|f| self.frame_name(&f.id, zoom))
+            .collect()
+    }
+
+    /// Where the frame's name label is at `zoom`, in scene units (what `frameNameBoundsCache`
+    /// measures from the label's DOM box).
+    pub fn frame_name_rect(&self, frame_id: &str, zoom: f64) -> Option<Rect> {
+        self.frame_name(frame_id, zoom).map(|n| n.rect)
+    }
+
+    /// The topmost live frame whose name label is at `p` at `zoom` (a click there selects the
+    /// frame, a double click renames it).
+    pub fn frame_name_at(&self, p: Point, zoom: f64) -> Option<String> {
         self.elements().iter().rev().filter(|e| !e.is_deleted && is_frame(e) && !e.locked).find_map(|f| {
-            let r = self.frame_name_rect(&f.id)?;
+            let r = self.frame_name_rect(&f.id, zoom)?;
             (p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height).then(|| f.id.clone())
         })
     }

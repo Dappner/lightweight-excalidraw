@@ -1,6 +1,6 @@
 //! Everything drawn over the scene while editing: the selection outline and transform handles, the
-//! dashed outlines of selected groups, the box selection, the binding and frame highlights and the
-//! eraser. Drawn with egui every frame, at constant
+//! dashed outlines of selected groups, the box selection, the binding and frame highlights, the
+//! frames' name labels and the eraser. Drawn with egui every frame, at constant
 //! on-screen size, so the pointer never lags behind the (worker thread) render.
 //!
 //! Colours and sizes follow Excalidraw's `renderInteractiveScene.ts` and `renderElement.ts`
@@ -46,6 +46,10 @@ const FRAME_HIGHLIGHT_RADIUS: f64 = 8.0;
 const BOX_HIGHLIGHT_PADDING: f64 = 4.0;
 /// The link icon's stroke (`#1971c2`, in `EXTERNAL_LINK_IMG` and `ELEMENT_LINK_IMG`).
 const LINK_ICON: Color32 = Color32::from_rgb(0x19, 0x71, 0xc2);
+/// `FRAME_STYLE.nameColorLightTheme` and `nameColorDarkTheme`: the frame name labels, which are
+/// HTML over the canvas on excalidraw.com and so never go through the dark theme's filter.
+const FRAME_NAME_LIGHT: Color32 = Color32::from_rgb(0x99, 0x99, 0x99);
+const FRAME_NAME_DARK: Color32 = Color32::from_rgb(0x7a, 0x7a, 0x7a);
 /// Eraser cursor circle radius, as in `setEraserCursor`.
 const ERASER_RADIUS: f32 = 5.0;
 
@@ -210,6 +214,36 @@ pub fn link_icons(
         front.add_rect_with_uv(rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         front.rotate(turn, center);
         painter.add(front);
+    }
+}
+
+/// The frames' name labels (`renderFrameNames`): 14px text at any zoom just above each frame's
+/// top-left corner (see [`Document::frame_name`]), in `nameColorLightTheme` or
+/// `nameColorDarkTheme`. The frame being renamed (`renaming`) shows its field instead.
+pub fn frame_names(
+    painter: &Painter,
+    ctx: &eframe::egui::Context,
+    m: &Mapper,
+    doc: &Document,
+    renaming: Option<&str>,
+    dark: bool,
+) {
+    let names = doc.frame_names(f64::from(m.zoom()));
+    if names.is_empty() {
+        return;
+    }
+    let family = crate::text_editor::ensure_font(ctx, excalidraw_render::text::HELVETICA);
+    let font = eframe::egui::FontId::new(excalidraw_edit::FRAME_NAME_FONT_SIZE as f32, family);
+    let color = if dark { FRAME_NAME_DARK } else { FRAME_NAME_LIGHT };
+    for name in names.iter().filter(|n| Some(n.frame.as_str()) != renaming) {
+        let a = m.pt(Point::new(name.rect.x, name.rect.y));
+        let b = m.pt(Point::new(name.rect.x + name.rect.width, name.rect.y + name.rect.height));
+        let rect = eframe::egui::Rect::from_two_pos(a, b);
+        if !painter.clip_rect().intersects(rect) {
+            continue;
+        }
+        // The line box is 1.25 high; the text sits in its middle (CSS half-leading).
+        painter.text(rect.left_center(), eframe::egui::Align2::LEFT_CENTER, &name.text, font.clone(), color);
     }
 }
 

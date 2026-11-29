@@ -35,8 +35,9 @@ Excalidraw or Obsidian wrote.
 
 Canvas chrome lives in the app: the right-click menu (`app/src/context_menu.rs`, items in
 `getContextMenuItems` order; an action gets an item only once it is implemented, and the grid
-toggle goes in the canvas menu), link icons (`overlay.rs`) and the link popover
-(`app/src/link_popover.rs`).
+toggle goes in the canvas menu), link icons and frame names (`overlay.rs`; excalidraw.com draws
+frame names as HTML labels, 14px at any zoom, so the `Renderer` leaves them out while exports keep
+them) and the link popover (`app/src/link_popover.rs`).
 
 Not supported yet: alignment, flip, copy/paste styles, flowchart shortcuts, libraries,
 collaboration, frame actions (wrap selection in frame, select/remove all in frame), magic frames.
