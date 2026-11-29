@@ -1555,6 +1555,21 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.frame(ctx);
+    }
+
+    fn on_exit(&mut self) {
+        self.save_all();
+        for i in (0..self.tabs.len()).rev() {
+            self.discard_if_empty_draft(i);
+        }
+        self.config.save();
+    }
+}
+
+impl App {
+    /// One frame of the window: what [`eframe::App::update`] does, callable without a window.
+    fn frame(&mut self, ctx: &Context) {
         let started = Instant::now();
         #[cfg(target_os = "macos")]
         for path in crate::finder::take() {
@@ -1714,14 +1729,6 @@ impl eframe::App for App {
         if let Some(autopilot) = &mut self.autopilot {
             autopilot.cpu_ms.push(started.elapsed().as_secs_f32() * 1000.0);
         }
-    }
-
-    fn on_exit(&mut self) {
-        self.save_all();
-        for i in (0..self.tabs.len()).rev() {
-            self.discard_if_empty_draft(i);
-        }
-        self.config.save();
     }
 }
 
@@ -2565,6 +2572,35 @@ mod tests {
         assert_eq!(cursor_at(egui::pos2(40.0, 25.0)), egui::CursorIcon::PointingHand);
         assert_eq!(cursor_at(egui::pos2(100.0, 150.0)), egui::CursorIcon::Default);
         assert_eq!(cursor_at(egui::pos2(300.0, 25.0)), egui::CursorIcon::Default);
+    }
+
+    /// Under "System", egui follows the system theme each frame (`RawInput::system_theme`); the
+    /// canvas, its islands and the thumbnails read it every frame too, so a live change of the
+    /// system's theme redraws them all.
+    #[test]
+    fn a_system_theme_change_redraws_the_canvas_and_thumbnails() {
+        let dir = TempDir::new("system-theme");
+        let path = write_drawing(&dir, "a.excalidraw");
+        let mut app = app_with(vec![path]);
+        pump(&mut app, |a| a.tabs.len() == 1);
+        assert_eq!(app.config.settings.appearance, crate::config::Appearance::System);
+        let ctx = Context::default();
+        crate::ui::install_fonts(&ctx);
+        ctx.set_theme(app.config.settings.appearance.theme());
+        for (system, dark) in [(egui::Theme::Light, false), (egui::Theme::Dark, true), (egui::Theme::Light, false)] {
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
+                    system_theme: Some(system),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw, |ctx| app.frame(ctx));
+            }
+            assert_eq!(ctx.style().visuals.dark_mode, dark, "the chrome and the islands ({system:?})");
+            let theme = if dark { excalidraw_render::Theme::Dark } else { excalidraw_render::Theme::Light };
+            assert_eq!(app.canvas.themes(), (dark, Some(theme)), "the canvas is drawn anew in it");
+            assert_eq!(app.gallery.is_dark(), dark, "the thumbnails");
+        }
     }
 
     #[test]

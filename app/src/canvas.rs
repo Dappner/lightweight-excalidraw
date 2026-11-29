@@ -330,6 +330,13 @@ impl Canvas {
         self.set_cursor(ui, &response, doc, editor, &painter);
     }
 
+    /// Whether the canvas is in Excalidraw's dark theme, and the theme of the last frame it asked
+    /// the renderer for.
+    #[cfg(test)]
+    pub fn themes(&self) -> (bool, Option<Theme>) {
+        (self.dark, self.submitted.as_ref().map(|r| r.options.theme))
+    }
+
     /// The right-click menu, while open.
     #[cfg(test)]
     pub fn menu(&self) -> Option<ContextMenu> {

@@ -111,6 +111,11 @@ impl Thumbs {
 
     /// Draws thumbnails in the dark theme or the light one from now on (all of them again if
     /// that changes).
+    #[cfg(test)]
+    pub fn is_dark(&self) -> bool {
+        self.dark
+    }
+
     pub fn set_dark(&mut self, dark: bool) {
         if self.dark != dark {
             self.dark = dark;

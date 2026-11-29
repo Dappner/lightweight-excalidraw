@@ -84,6 +84,12 @@ impl Gallery {
         self.thumbs.set_dark(dark);
     }
 
+    /// Whether the thumbnails are drawn in the dark theme.
+    #[cfg(test)]
+    pub fn is_dark(&self) -> bool {
+        self.thumbs.is_dark()
+    }
+
     /// Re-reads the recents, which files still exist, and which have changed since their
     /// thumbnails were made.
     pub fn refresh(&mut self, recents: &Recents) {
