@@ -7,8 +7,9 @@ and runs on Linux, where development happens).
 
 - `crates/render` (`excalidraw-render`): file parsing and rendering. Portable, no GUI. Public API in
   `src/lib.rs` is the contract the app and CLI code against: `load`, `load_str`, `Scene::bounds`,
-  `render(scene, pixmap, transform)`, `render_to_pixmap`, `render_to_svg`. Extend it; don't break it
-  without updating callers.
+  `render(scene, pixmap, transform)`, `render_to_pixmap`, `render_to_svg`, and `link`
+  (`normalize_link`; `openable_url`, the only gate a link passes before it reaches the OS). Extend
+  it; don't break it without updating callers.
 - `crates/exrender`: CLI, `exrender in.excalidraw out.png|out.svg [--scale N]`.
 - `crates/edit` (`excalidraw-edit`): editable document (lossless round-trip), hit testing,
   transforms, bindings, undo, save. Portable, no GUI.
@@ -31,8 +32,13 @@ Editing must feel like excalidraw.com: port its interaction code (transformEleme
 testing) rather than inventing behaviour. Saves go to the same file without losing anything
 Excalidraw or Obsidian wrote.
 
-Not supported yet: alignment, flowchart shortcuts, libraries, collaboration, frame actions (wrap
-selection in frame, select/remove all in frame), magic frames.
+Canvas chrome lives in the app: the right-click menu (`app/src/context_menu.rs`, items in
+`getContextMenuItems` order; an action gets an item only once it is implemented, and the grid
+toggle goes in the canvas menu), link icons (`overlay.rs`) and the link popover
+(`app/src/link_popover.rs`).
+
+Not supported yet: alignment, flip, copy/paste styles, flowchart shortcuts, libraries,
+collaboration, frame actions (wrap selection in frame, select/remove all in frame), magic frames.
 
 ## Conventions
 

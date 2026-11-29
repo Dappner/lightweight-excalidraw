@@ -15,15 +15,19 @@ Build from source with Rust 1.90+; no prebuilt binaries yet. macOS first, Linux 
 - Renders like excalidraw.com: Rough.js strokes from each element's `seed`, fills, dashes,
   arrowheads, freedraw, frames, images, bundled fonts. Checked against Excalidraw's own export.
 - Edits like excalidraw.com: select, move, resize, rotate, duplicate, copy/paste, undo, bound
-  arrows, text, images (paste, drop, or `9`), groups, frames, layers, style panel. Ported from
-  Excalidraw's interaction code.
+  arrows, text, images (paste, drop, or `9`), groups, frames, layers, lock, element links, the
+  right-click menu, style panel. Ported from Excalidraw's interaction code.
+- Links on elements show Excalidraw's link icon; clicking it opens web and mail links in your
+  browser (nothing else is ever handed to the system) or zooms to the element an `?element=`
+  link names. SVG export makes linked elements clickable.
 - Obsidian `.excalidraw.md` notes open and save in place; the Markdown around the drawing is kept.
 - Lossless autosave to the same file: nothing Excalidraw or Obsidian wrote is dropped.
 - Tabs, PNG/SVG export, and an `exrender` CLI (`exrender in.excalidraw out.png|out.svg [--scale N]`).
 
-Not supported yet: alignment, flowchart shortcuts, libraries, collaboration, re-routing elbow
-arrows, Excalidraw's frame actions (wrap selection in frame, select or remove all in frame) and
-the magic (AI) frame.
+Not supported yet: alignment, flip, copy/paste styles, flowchart shortcuts, libraries,
+collaboration, re-routing elbow arrows, Excalidraw's frame actions (wrap selection in frame, select
+or remove all in frame), copying a link to an element (links to elements are followed, not made),
+and the magic (AI) frame.
 
 ## Numbers
 
@@ -57,11 +61,14 @@ Cmd on macOS, Ctrl elsewhere.
 | Cmd+C, Cmd+X, Cmd+V | Copy, cut, paste (Excalidraw's clipboard format, or text; Shift: text as one element) |
 | Cmd+D, Delete | Duplicate, delete |
 | Cmd+G, Cmd+Shift+G | Group, ungroup |
+| Cmd+Shift+L | Lock or unlock the selection (right-click a locked element to unlock it) |
+| Cmd+K | Add or edit the link of the selected element (Enter keeps it, Escape leaves it); with no single element selected, recent files |
+| Right-click | Context menu: cut, copy, paste, group, layers, link, duplicate, lock, delete; on empty canvas paste, select all, unlock all |
 | Double-click, Cmd+click | Select inside a group (double-click again for nested groups); rename a frame by double-clicking its name |
 | Cmd+[, Cmd+] | Send backward, bring forward (with Shift: to back, to front) |
 | Arrows, Space+drag | Nudge the selection; pan |
 | Cmd+=, Cmd+-, Cmd+0 | Zoom in, out, to fit |
-| Cmd+N, Cmd+O, Cmd+K | New drawing, open, recent files |
+| Cmd+N, Cmd+O | New drawing, open |
 | Cmd+S, Cmd+Shift+S, Cmd+Shift+E | Save, Save As, export PNG/SVG |
 | Cmd+W, Ctrl+Tab, Cmd+1-9 | Close tab, next tab, go to tab |
 | Cmd+, | Settings |
