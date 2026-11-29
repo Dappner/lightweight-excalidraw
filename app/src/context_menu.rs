@@ -206,6 +206,9 @@ pub struct Shown {
     pub chosen: Option<Action>,
     /// Where the menu is on screen.
     pub rect: Rect,
+    /// Where its last item was laid out (on screen or scrolled off it).
+    #[cfg(test)]
+    pub last_row: Rect,
 }
 
 /// The gap kept between the menu and the window's edges when the window is short.
@@ -217,6 +220,7 @@ pub fn show(ctx: &Context, menu: &ContextMenu, doc: &Document, dark: bool) -> Sh
     let colors = island::Colors::new(dark);
     let entries = entries(menu.kind, doc);
     let mut chosen = None;
+    let mut last_row = Rect::NOTHING;
     let shown = Area::new(Id::new("canvas-context-menu"))
         .order(Order::Foreground)
         .fixed_pos(menu.pos)
@@ -224,16 +228,21 @@ pub fn show(ctx: &Context, menu: &ContextMenu, doc: &Document, dark: bool) -> Sh
         .show(ctx, |ui| {
             island::frame(&colors, POPOVER_PADDING as i8).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = eframe::egui::vec2(0.0, 0.0);
-                // In a window shorter than the menu, scroll so every item stays reachable.
+                // In a window shorter than the menu, scroll so every item stays reachable. The
+                // area offers its last size as room, which would keep a scroll area as small as
+                // it ever was: give it the window's room instead.
                 let room = ctx.content_rect().height() - 2.0 * f32::from(POPOVER_PADDING) - 2.0 * WINDOW_MARGIN;
-                ScrollArea::vertical().max_height(room.max(80.0)).show(ui, |ui| {
+                ui.set_max_height(room.max(80.0));
+                ScrollArea::vertical().show(ui, |ui| {
                     for entry in &entries {
                         match entry {
                             Entry::Item { action, label, shortcut, checked } => {
                                 let danger = *action == Action::Delete;
-                                if island::menu_item_checked(ui, &colors, label, shortcut, danger, *checked).clicked() {
+                                let row = island::menu_item_checked(ui, &colors, label, shortcut, danger, *checked);
+                                if row.clicked() {
                                     chosen = Some(*action);
                                 }
+                                last_row = row.rect;
                             }
                             Entry::Separator => island::menu_separator(ui, &colors),
                         }
@@ -241,7 +250,14 @@ pub fn show(ctx: &Context, menu: &ContextMenu, doc: &Document, dark: bool) -> Sh
                 });
             });
         });
-    Shown { chosen, rect: shown.response.rect }
+    #[cfg(not(test))]
+    let _ = last_row;
+    Shown {
+        chosen,
+        rect: shown.response.rect,
+        #[cfg(test)]
+        last_row,
+    }
 }
 
 #[cfg(test)]
@@ -353,5 +369,68 @@ mod tests {
         assert_eq!(Action::SendToBack.shortcut(), if mac { "Cmd+Option+[" } else { "Ctrl+Shift+[" });
         assert_eq!(Action::Delete.shortcut(), "Delete");
         assert_eq!(Action::UnlockAll.shortcut(), "");
+    }
+
+    /// Lays the element menu out at (100, 100) in a window of `size` for a few frames, scrolling the
+    /// wheel by `wheel` points over it from the second frame on.
+    fn lay_out(ctx: &Context, size: eframe::egui::Vec2, wheel: f32) -> Shown {
+        let mut d = doc(false);
+        d.set_selection(&["a".into()]);
+        let menu =
+            ContextMenu { pos: eframe::egui::pos2(100.0, 100.0), at: Point::new(0.0, 0.0), kind: MenuKind::Element };
+        let mut shown = None;
+        for i in 0..30 {
+            let mut events = Vec::new();
+            if i > 0 && wheel != 0.0 {
+                events.push(eframe::egui::Event::PointerMoved(eframe::egui::pos2(200.0, size.y / 2.0)));
+                if i == 1 {
+                    events.push(eframe::egui::Event::MouseWheel {
+                        unit: eframe::egui::MouseWheelUnit::Point,
+                        delta: eframe::egui::vec2(0.0, -wheel),
+                        modifiers: eframe::egui::Modifiers::NONE,
+                    });
+                }
+            }
+            let raw = eframe::egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                time: Some(f64::from(i) / 10.0),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| shown = Some(show(ctx, &menu, &d, false)));
+        }
+        shown.unwrap()
+    }
+
+    #[test]
+    fn the_menu_is_its_full_size_when_it_fits_and_scrolls_when_it_does_not() {
+        let ctx = Context::default();
+        crate::ui::install_fonts(&ctx);
+        // 1280 x 900: what it was before it could scroll, its rows and separators in the padding
+        // and the one-point ring.
+        let big = lay_out(&ctx, eframe::egui::vec2(1280.0, 900.0), 0.0);
+        let mut d = doc(false);
+        d.set_selection(&["a".into()]);
+        let rows: f32 =
+            entries(MenuKind::Element, &d).iter().map(|e| if matches!(e, Entry::Separator) { 9.0 } else { 32.0 }).sum();
+        let edge = 2.0 * f32::from(POPOVER_PADDING) + 2.0;
+        assert_eq!(
+            big.rect,
+            Rect::from_min_size(
+                eframe::egui::pos2(100.0, 100.0),
+                eframe::egui::vec2(island::MENU_WIDTH + edge, rows + edge)
+            )
+        );
+        assert!(big.rect.contains_rect(big.last_row));
+
+        // 500 x 360: inside the window, and Delete, the last row, is scrolled to.
+        let ctx = Context::default();
+        crate::ui::install_fonts(&ctx);
+        let small = lay_out(&ctx, eframe::egui::vec2(500.0, 360.0), 0.0);
+        assert!(small.rect.min.y >= 0.0 && small.rect.max.y <= 360.0, "{:?}", small.rect);
+        assert_eq!(small.rect.width(), big.rect.width(), "rows as wide as before");
+        assert!(small.last_row.min.y > 360.0, "not shown before scrolling: {:?}", small.last_row);
+        let scrolled = lay_out(&ctx, eframe::egui::vec2(500.0, 360.0), 1000.0);
+        assert!(scrolled.rect.contains_rect(scrolled.last_row), "{:?} in {:?}", scrolled.last_row, scrolled.rect);
     }
 }
