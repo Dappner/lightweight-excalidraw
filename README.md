@@ -21,7 +21,8 @@ Build from source with Rust 1.90+; no prebuilt binaries yet. macOS first, Linux 
   browser (nothing else is ever handed to the system) or zooms to the element an `?element=`
   link names. SVG export makes linked elements clickable.
 - Grid mode like excalidraw.com's (Cmd+' or the right-click menu): the same grid, kept in the
-  file, with drawing, moving, resizing and line points snapping to it (hold Cmd to place freely).
+  file, with drawing, moving, resizing and line points snapping to it (press Cmd mid-drag to
+  place freely).
 - A dark canvas that follows the Appearance setting: Excalidraw's dark theme (its colour filter,
   with images kept in their own colours) and its dark islands. Files are not changed by it.
 - Obsidian `.excalidraw.md` notes open and save in place; the Markdown around the drawing is kept.
@@ -71,6 +72,7 @@ Cmd on macOS, Ctrl elsewhere.
 | Cmd+' | Grid on or off (while on, Cmd while dragging places freely, and arrow keys move by a grid cell) |
 | Right-click | Context menu: cut, copy, paste, group, layers, link, duplicate, lock, delete; on empty canvas paste, select all, unlock all, toggle grid |
 | Double-click, Cmd+click | Select inside a group (double-click again for nested groups); rename a frame by double-clicking its name |
+| Cmd+drag | Box-select from the press even on an element (inside a big shape, say); nothing is moved |
 | Cmd+[, Cmd+] | Send backward, bring forward (with Shift: to back, to front) |
 | Arrows, Space+drag | Nudge the selection (Shift: 5, or 1 in grid mode); pan |
 | Cmd+=, Cmd+-, Cmd+0 | Zoom in, out, to fit |

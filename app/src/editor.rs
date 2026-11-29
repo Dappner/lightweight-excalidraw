@@ -7,7 +7,8 @@
 //! `onPointerMoveFromPointerDownHandler`, `onPointerUpFromPointerDownHandler`,
 //! `handleCanvasDoubleClick`, `handleTextOnPointerDown`, `handleSelectionOnPointerDown`) for the
 //! 0.18 line. Groups are selected whole; a double-click (or Cmd/Ctrl-click) enters a group so its
-//! members can be picked one level at a time (see `excalidraw_edit::groups`). Right-click selects
+//! members can be picked one level at a time (see `excalidraw_edit::groups`); dragged with
+//! Cmd/Ctrl held from the press, it box-selects instead of moving anything. Right-click selects
 //! like `handleCanvasContextMenu`; a press on an element's link icon follows the link on release
 //! (`redirectToLink`), and hovering the selected element shows its link (`Hyperlink.tsx`).
 
@@ -47,7 +48,8 @@ enum Gesture {
         added: bool,
         shift: bool,
         alt: bool,
-        /// Cmd/Ctrl was held at the press: select without dragging (`withCmdOrCtrl`).
+        /// Cmd/Ctrl was held at the press (`withCmdOrCtrl`): the selection is not dragged, moving
+        /// the pointer box-selects from the press instead.
         no_drag: bool,
         moved: Option<MoveGesture>,
         /// The frame under the pointer while the selection is dragged (`frameToHighlight`).
@@ -58,6 +60,14 @@ enum Gesture {
         current: Point,
         base: Vec<String>,
         additive: bool,
+        /// Started by a Cmd/Ctrl press on an element or inside the selection box
+        /// ([`Gesture::Press`] with `no_drag`).
+        cmd: bool,
+        /// The element that Cmd/Ctrl press was on (`pointerDownState.hit.element`).
+        hit: Option<String>,
+        /// After a Cmd/Ctrl press, the frame under the pointer (`frameToHighlight`, set in the
+        /// drag branch even though nothing is dragged).
+        frame_highlight: Option<String>,
     },
     Resize {
         g: ResizeGesture,
@@ -255,7 +265,9 @@ impl Editor {
     /// The frame the dragged selection would join if dropped now (draws the frame highlight).
     pub fn frame_highlight(&self) -> Option<&str> {
         match &self.gesture {
-            Gesture::Press { moved: Some(_), frame_highlight, .. } => frame_highlight.as_deref(),
+            Gesture::Press { moved: Some(_), frame_highlight, .. } | Gesture::BoxSelect { frame_highlight, .. } => {
+                frame_highlight.as_deref()
+            }
             _ => None,
         }
     }
@@ -441,8 +453,15 @@ impl Editor {
                 if !m.shift {
                     doc.clear_selection();
                 }
-                self.gesture =
-                    Gesture::BoxSelect { start: p, current: p, base: doc.selection().to_vec(), additive: m.shift };
+                self.gesture = Gesture::BoxSelect {
+                    start: p,
+                    current: p,
+                    base: doc.selection().to_vec(),
+                    additive: m.shift,
+                    cmd: false,
+                    hit: None,
+                    frame_highlight: None,
+                };
             }
         }
     }
@@ -451,9 +470,23 @@ impl Editor {
     pub fn pointer_drag(&mut self, doc: &mut Document, p: Point, m: Modifiers, pressure: Option<f64>) {
         self.pointer = Some(p);
         let zoom = self.zoom;
+        if let Gesture::Press { no_drag: true, down, hit, shift, .. } = &self.gesture {
+            // `onPointerMoveFromPointerDownHandler`: with Cmd/Ctrl held at the press the drag
+            // branch moves nothing ("prevent dragging even if we're no longer holding cmd/ctrl")
+            // and does not return, so the `selectionElement` that every selection press creates
+            // grows into a box selection from the press point.
+            self.gesture = Gesture::BoxSelect {
+                start: *down,
+                current: *down,
+                base: doc.selection().to_vec(),
+                additive: *shift,
+                cmd: true,
+                hit: hit.clone(),
+                frame_highlight: None,
+            };
+        }
         match &mut self.gesture {
             Gesture::None | Gesture::LinkPress { .. } => {}
-            Gesture::Press { no_drag: true, .. } => {}
             Gesture::Press { down, alt, moved, frame_highlight, .. } => {
                 if moved.is_none() {
                     if *alt {
@@ -467,10 +500,31 @@ impl Editor {
                     *frame_highlight = doc.frame_to_highlight(p);
                 }
             }
-            Gesture::BoxSelect { start, current, base, additive } => {
+            Gesture::BoxSelect { start, current, base, additive, cmd, hit, frame_highlight } => {
                 *current = p;
-                let mut ids = if *additive { base.clone() } else { Vec::new() };
-                add_unique(&mut ids, doc.elements_in_box(Rect::from_corners(*start, p)));
+                if *cmd {
+                    // Worked out from the selection before this move's box selection.
+                    *frame_highlight = doc.frame_to_highlight(p);
+                }
+                // `shouldReuseSelection`: Shift keeps the selection; so does a Cmd/Ctrl press on an
+                // element, which (selected alone since the press) starts the box.
+                let reuse = *additive || hit.is_some();
+                if !reuse {
+                    // Not reusing it also leaves the group being edited.
+                    doc.clear_selection();
+                }
+                let mut ids = if reuse { base.clone() } else { Vec::new() };
+                let within = doc.elements_in_box(Rect::from_corners(*start, p));
+                let boxed_something = !within.is_empty();
+                add_unique(&mut ids, within);
+                if let Some(hit) = hit.as_deref() {
+                    // "if using ctrl/cmd, select the hitElement only if we haven't box-selected
+                    // anything else" (it is dropped even if the box holds it).
+                    ids.retain(|id| id != hit);
+                    if !boxed_something {
+                        ids.push(hit.to_string());
+                    }
+                }
                 doc.set_selection(&ids);
             }
             Gesture::Resize { g, .. } => doc.resize(g, p, m),
@@ -1726,5 +1780,109 @@ mod tests {
         r.click(at(500.0, 500.0), NONE);
         assert_eq!(r.doc.element("a").unwrap().link.as_deref(), Some("excalidraw.com"));
         assert!(r.ed.link.is_none());
+    }
+
+    const CMD: Modifiers = Modifiers { shift: false, alt: false, ctrl: true };
+
+    /// `(id, kind, x, y, size, frame)`.
+    type Square<'a> = (&'a str, &'a str, f64, f64, f64, Option<&'a str>);
+
+    /// A drawing of squares, back to front; rectangles are filled, frames transparent.
+    fn scene(items: &[Square]) -> Rig {
+        let elements: Vec<String> = items
+            .iter()
+            .enumerate()
+            .map(|(i, (id, kind, x, y, size, frame))| {
+                let background = if *kind == "frame" { "transparent" } else { "#ffc9c9" };
+                let frame = frame.map_or("null".to_string(), |f| format!("\"{f}\""));
+                format!(
+                    r##"{{"id":"{id}","type":"{kind}","x":{x},"y":{y},"width":{size},"height":{size},"angle":0,
+                    "strokeColor":"#1e1e1e","backgroundColor":"{background}","fillStyle":"solid","strokeWidth":2,
+                    "strokeStyle":"solid","roughness":0,"opacity":100,"groupIds":[],"frameId":{frame},
+                    "roundness":null,"seed":{seed},"version":1,"versionNonce":1,"isDeleted":false,
+                    "boundElements":null,"updated":1,"link":null,"locked":false,"name":null}}"##,
+                    seed = i + 1
+                )
+            })
+            .collect();
+        let json =
+            format!(r#"{{"type":"excalidraw","version":2,"elements":[{}],"appState":{{}}}}"#, elements.join(","));
+        Rig { ed: Editor::default(), doc: Document::load_str(&json).unwrap(), time: 0.0, step: 1.0 }
+    }
+
+    #[test]
+    fn cmd_drag_on_an_element_box_selects_from_the_press() {
+        // Two small squares on a big filled one: a box drawn inside the big one picks them.
+        let items = [
+            ("big", "rectangle", 0.0, 0.0, 400.0, None),
+            ("s1", "rectangle", 50.0, 50.0, 50.0, None),
+            ("s2", "rectangle", 150.0, 50.0, 50.0, None),
+        ];
+        let mut r = scene(&items);
+        r.down(at(20.0, 20.0), CMD);
+        assert_eq!(r.selected(), ["big"], "the press selects what it is on");
+        r.ed.pointer_drag(&mut r.doc, at(120.0, 120.0), CMD, None);
+        assert_eq!(r.ed.box_select(), Some(Rect::from_corners(at(20.0, 20.0), at(120.0, 120.0))));
+        assert_eq!(r.selected(), ["s1"], "the pressed element leaves once the box holds something");
+        // Cmd/Ctrl only matters at the press.
+        r.ed.pointer_drag(&mut r.doc, at(220.0, 120.0), NONE, None);
+        assert_eq!(r.selected(), ["s1", "s2"]);
+        r.up(at(220.0, 120.0), NONE);
+        assert_eq!(r.selected(), ["s1", "s2"]);
+        assert_eq!((r.x_of("big"), r.x_of("s1"), r.x_of("s2")), (0.0, 50.0, 150.0), "nothing moved");
+        assert!(!r.doc.can_undo());
+
+        // A box that holds nothing keeps the pressed element selected.
+        r.drag(at(20.0, 20.0), at(30.0, 30.0), CMD);
+        assert_eq!(r.selected(), ["big"]);
+
+        // On an already selected element of a multi-selection, the same: no drag, a box.
+        r.ed.command(&mut r.doc, Command::SelectAll);
+        r.drag(at(60.0, 50.0), at(210.0, 110.0), CMD);
+        assert_eq!(r.selected(), ["s2"]);
+        assert_eq!((r.x_of("big"), r.x_of("s1"), r.x_of("s2")), (0.0, 50.0, 150.0));
+    }
+
+    #[test]
+    fn cmd_drag_inside_the_selection_box_box_selects_afresh() {
+        let items = [
+            ("a", "rectangle", 0.0, 0.0, 100.0, None),
+            ("b", "rectangle", 300.0, 300.0, 50.0, None),
+            ("c", "rectangle", 600.0, 0.0, 100.0, None),
+        ];
+        let mut r = scene(&items);
+        r.doc.set_selection(&["a".into(), "c".into()]);
+        // Between `a` and `c`, on nothing but inside their selection box.
+        r.drag(at(250.0, 50.0), at(400.0, 400.0), CMD);
+        assert_eq!(r.selected(), ["b"], "not reusing the selection");
+        assert_eq!((r.x_of("a"), r.x_of("b"), r.x_of("c")), (0.0, 300.0, 600.0));
+    }
+
+    #[test]
+    fn cmd_drag_into_a_frame_highlights_it_like_a_drag() {
+        let items = [("f", "frame", 300.0, 0.0, 300.0, None), ("a", "rectangle", 0.0, 0.0, 100.0, None)];
+        let mut r = scene(&items);
+        r.down(at(50.0, 50.0), CMD);
+        r.ed.pointer_drag(&mut r.doc, at(400.0, 50.0), CMD, None);
+        assert_eq!(r.ed.frame_highlight(), Some("f"));
+        r.up(at(400.0, 50.0), CMD);
+        assert_eq!(r.ed.frame_highlight(), None);
+        assert_eq!(r.x_of("a"), 0.0);
+    }
+
+    #[test]
+    fn grid_snapping_is_off_while_cmd_is_held_during_a_drag() {
+        let mut r = Rig::new(&[0.0]);
+        r.doc.toggle_grid_mode();
+        r.down(at(50.0, 50.0), NONE);
+        r.ed.pointer_drag(&mut r.doc, at(57.0, 50.0), NONE, None);
+        assert_eq!(r.x_of("a"), 0.0, "snapped to the grid");
+        r.ed.pointer_drag(&mut r.doc, at(57.0, 50.0), CMD, None);
+        assert_eq!(r.x_of("a"), 7.0, "Cmd/Ctrl pressed mid-drag: off the grid");
+        r.up(at(57.0, 50.0), CMD);
+        assert_eq!(r.x_of("a"), 7.0);
+        // Held from the press, Cmd/Ctrl moves nothing at all.
+        r.drag(at(57.0, 50.0), at(90.0, 50.0), CMD);
+        assert_eq!(r.x_of("a"), 7.0);
     }
 }
