@@ -238,3 +238,27 @@ fn absurd_sizes_build_quickly_and_refuse_to_export() {
     let err = render_to_pixmap(&scene, &ExportOptions::default()).unwrap_err();
     assert!(matches!(err, excalidraw_render::Error::TooLarge { .. }), "{err}");
 }
+
+#[test]
+fn svg_export_wraps_linked_elements_in_anchors() {
+    // `renderElementToSvg`: an element with a link is put in `<a href="normalizeLink(link)">`.
+    let el = |id: &str, x: u32, link: &str| {
+        format!(
+            r##"{{"id":"{id}","type":"rectangle","x":{x},"y":0,"width":50,"height":50,"angle":0,"strokeColor":"#000",
+            "backgroundColor":"transparent","fillStyle":"solid","strokeWidth":1,"strokeStyle":"solid","roughness":0,
+            "opacity":100,"seed":1,"link":{link}}}"##
+        )
+    };
+    let elements = [
+        el("a", 0, r#""https://excalidraw.com/?a=1&b=2""#),
+        el("b", 100, "null"),
+        el("c", 200, r#""javascript:alert(1)""#),
+    ];
+    let json = format!(r#"{{"type":"excalidraw","elements":[{}],"appState":{{}}}}"#, elements.join(","));
+    let scene = excalidraw_render::load_str(&json).unwrap();
+    let svg = render_to_svg(&scene, &ExportOptions::default());
+    assert_eq!(svg.matches("<a href=").count(), 2, "{svg}");
+    assert_eq!(svg.matches("</a>").count(), 2);
+    assert!(svg.contains(r#"<a href="https://excalidraw.com/?a=1&amp;b=2">"#), "escaped");
+    assert!(svg.contains(r#"<a href="about:blank">"#), "sanitised like Excalidraw");
+}

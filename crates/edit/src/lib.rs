@@ -21,12 +21,13 @@
 //! | Load, save, accessors, selection | [`document`] | `load`, `load_str`, `save`, `to_bytes`, `snapshot`, `elements`, `selection`, ... |
 //! | Groups | [`groups`] | `selected_group_ids`, `editing_group`, `add_to_selection`, `toggle_selected`, `enter_group_at`, `edit_group_for_element`, `group_selection`, `ungroup_selection` |
 //! | Frames | `frame` | `frame_to_highlight`, `elements_in_resizing_frame`, `highlight_boxes`, `frame_name_rect`, `frame_name_at`, `rename_frame` |
-//! | Hit testing | [`hit`] | `element_at`, `elements_in_box`, `hover_target`, `handle_at`, `linear_point_at`, `elements_hit_by_segment` |
+//! | Hit testing | [`hit`] | `element_at`, `context_menu_target`, `elements_in_box`, `hover_target`, `handle_at`, `linear_point_at`, `elements_hit_by_segment` |
 //! | Handles and outlines for drawing | [`handles`] | `selection_overlay`, `element_outline` |
 //! | Drag gestures on existing elements | [`gesture`] | `begin_move` / `move_selection` / `finish_move`, `begin_resize` / `resize` / `finish_resize`, `begin_rotate` / `rotate` / `finish_rotate`, `begin_point_drag` / `drag_point` / `finish_point_drag` |
 //! | Creating shapes | [`create`] | `begin_create` / `update_create` / `finish_create` |
 //! | Text | [`text_edit`] | `begin_text_edit`, `update_text_edit`, `finish_text_edit`, `measure_text`, `text_editor_layout` |
-//! | One-shot edits | [`ops`] | `delete_selection`, `delete`, `duplicate_selection`, `duplicate`, `nudge`, `set_erase_preview` |
+//! | One-shot edits | [`ops`] | `delete_selection`, `delete`, `duplicate_selection`, `duplicate`, `nudge`, `set_erase_preview`, `toggle_lock_selection`, `unlock_all` |
+//! | Links | [`link`] | `link_icon`, `link_icons`, `link_at`, `link_subject`, `set_link`, `link_target` |
 //! | Clipboard | [`clipboard`] | `copy_selection`, `cut_selection`, `paste` |
 //! | Images | [`image`] | `insert_image` |
 //! | Style | [`style`] | `style_of`, `apply_style`, `change_z_order`, `set_creation_style`, `set_view_background` |
@@ -70,6 +71,7 @@ pub mod history;
 pub mod hit;
 pub mod image;
 mod linear;
+pub mod link;
 mod markdown;
 mod math;
 pub mod ops;
@@ -93,6 +95,8 @@ pub use gesture::{MoveGesture, PointDragGesture, ResizeGesture, RotateGesture};
 pub use handles::{Handle, HandleKind, LinearHandle, SelectionOverlay, TransformHandles};
 pub use hit::HoverTarget;
 pub use image::{ImageError, ImagePlacement, ImageSource};
+pub use link::{LinkIcon, LinkTarget};
+pub use ops::LockLabel;
 pub use style::{ArrowType, ItemStyle, PanelModel, Prop, StyleChange, StyleSubject, ZOrder};
 pub use text_edit::{TextEdit, TextEditorLayout, TextTarget};
 pub use types::{Modifiers, OrientedRect, Point, Rect};

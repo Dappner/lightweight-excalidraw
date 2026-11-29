@@ -96,6 +96,7 @@ pub fn write_svg(
     scale: f32,
     offset: (f32, f32),
     background: Option<Rgba>,
+    links: &std::collections::HashMap<&str, String>,
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -134,6 +135,10 @@ pub fn write_svg(
                 num(clip.height())
             );
         }
+        let link = links.get(&*item.id);
+        if let Some(href) = link {
+            let _ = writeln!(out, "<a href=\"{}\">", escape(href));
+        }
         let t = item.transform;
         let _ = write!(
             out,
@@ -169,6 +174,9 @@ pub fn write_svg(
                 num(hole.width()),
                 num(hole.height())
             );
+        }
+        if link.is_some() {
+            out.push_str("</a>\n");
         }
         if item.clip.is_some() {
             out.push_str("</g>\n");

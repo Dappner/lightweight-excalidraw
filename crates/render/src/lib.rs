@@ -13,6 +13,7 @@ pub mod fence;
 mod freedraw;
 mod image;
 mod linear;
+pub mod link;
 pub mod model;
 pub mod obsidian;
 mod raster;
@@ -224,6 +225,13 @@ pub fn render_to_svg(scene: &Scene, opts: &ExportOptions) -> String {
     };
     let width = b.width() + 2.0 * opts.padding;
     let height = b.height() + 2.0 * opts.padding;
+    // `renderElementToSvg` wraps every element with a link in `<a href="normalizeLink(link)">`.
+    let links: std::collections::HashMap<&str, String> = scene
+        .elements
+        .iter()
+        .filter(|e| !e.is_deleted)
+        .filter_map(|e| e.link.as_deref().filter(|l| !l.is_empty()).map(|l| (e.id.as_str(), link::normalize_link(l))))
+        .collect();
     svg::write_svg(
         scene.display(),
         width,
@@ -231,5 +239,6 @@ pub fn render_to_svg(scene: &Scene, opts: &ExportOptions) -> String {
         opts.scale,
         (opts.padding - b.min_x, opts.padding - b.min_y),
         opts.background.then(|| scene.background_rgba()),
+        &links,
     )
 }

@@ -5,6 +5,7 @@ mod editing;
 mod frames;
 mod groups;
 mod image;
+mod links;
 mod reference;
 mod roundtrip;
 

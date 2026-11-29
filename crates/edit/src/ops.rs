@@ -3,8 +3,8 @@
 //! Ported from `actions/actionDeleteSelected.tsx` (`deleteSelectedElements`,
 //! `handleGroupEditingState`), `actions/actionDuplicateSelection.tsx`
 //! (`duplicateElements`, offset 10 = `DEFAULT_GRID_SIZE / 2`), `binding.ts`
-//! (`fixBindingsAfterDeletion`, `fixBindingsAfterDuplication`) and the arrow-key handling in
-//! `App.tsx`.
+//! (`fixBindingsAfterDeletion`, `fixBindingsAfterDuplication`), `actions/actionElementLock.ts`
+//! (`actionToggleElementLock`, `actionUnlockAllElements`) and the arrow-key handling in `App.tsx`.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -419,5 +419,112 @@ impl Document {
         let Some(g) = self.begin_move(Point::new(0.0, 0.0), 1.0) else { return false };
         self.move_selection(&g, Point::new(dx, dy), Modifiers::default());
         self.finish_move(g)
+    }
+}
+
+/// What Lock / Unlock in the context menu says (`actionToggleElementLock`'s `label`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockLabel {
+    Lock,
+    Unlock,
+    LockAll,
+    UnlockAll,
+}
+
+impl LockLabel {
+    pub fn text(self) -> &'static str {
+        match self {
+            LockLabel::Lock => "Lock",
+            LockLabel::Unlock => "Unlock",
+            LockLabel::LockAll => "Lock all",
+            LockLabel::UnlockAll => "Unlock all",
+        }
+    }
+}
+
+impl Document {
+    /// The selected live elements (`getSelectedElements` without bound text).
+    fn selected_live(&self) -> Vec<&crate::Element> {
+        self.selection.iter().filter_map(|id| self.element(id)).filter(|e| !e.is_deleted).collect()
+    }
+
+    /// Whether Lock / Unlock applies (`actionToggleElementLock`'s `predicate`): something is
+    /// selected, and no locked element inside a frame.
+    pub fn can_toggle_lock(&self) -> bool {
+        let selected = self.selected_live();
+        !selected.is_empty() && !selected.iter().any(|e| e.locked && e.frame_id.is_some())
+    }
+
+    /// The label of Lock / Unlock for the selection: a single element (not a frame) says Lock or
+    /// Unlock; several say Lock all unless every one is locked already.
+    pub fn lock_label(&self) -> LockLabel {
+        let selected = self.selected_live();
+        match selected.as_slice() {
+            [one] if !is_frame(one) => {
+                if one.locked {
+                    LockLabel::Unlock
+                } else {
+                    LockLabel::Lock
+                }
+            }
+            _ if selected.iter().all(|e| !e.locked) => LockLabel::LockAll,
+            _ => LockLabel::UnlockAll,
+        }
+    }
+
+    /// Lock or unlock the selection (Cmd+Shift+L, `actionToggleElementLock`): with their bound
+    /// text and the children of selected frames, every element is locked unless all of them are
+    /// locked already, in which case all are unlocked. The selection stays. One undo entry;
+    /// `false` if nothing was selected.
+    pub fn toggle_lock_selection(&mut self) -> bool {
+        let mut ids: Vec<String> = Vec::new();
+        let add = |id: &str, ids: &mut Vec<String>| {
+            if !ids.iter().any(|x| x == id) {
+                ids.push(id.to_string());
+            }
+        };
+        for el in self.selected_live() {
+            add(&el.id, &mut ids);
+            if let Some(text) = self.bound_text(&el.id) {
+                add(&text.id, &mut ids);
+            }
+            if is_frame(el) {
+                for child in self.frame_children(&el.id) {
+                    add(&child, &mut ids);
+                }
+            }
+        }
+        if ids.is_empty() {
+            return false;
+        }
+        let lock = ids.iter().filter_map(|id| self.element(id)).all(|e| !e.locked);
+        for id in &ids {
+            self.update(id, |e| e.locked = lock);
+        }
+        self.commit()
+    }
+
+    /// Whether "Unlock all" applies (`actionUnlockAllElements`'s `predicate`): nothing is selected
+    /// and some element is locked.
+    pub fn can_unlock_all(&self) -> bool {
+        self.selection.is_empty() && self.elements().iter().any(|e| !e.is_deleted && e.locked)
+    }
+
+    /// Unlock every locked element and select them (`actionUnlockAllElements`). One undo entry;
+    /// `false` if none was locked.
+    pub fn unlock_all(&mut self) -> bool {
+        let locked: Vec<String> =
+            self.elements().iter().filter(|e| !e.is_deleted && e.locked).map(|e| e.id.clone()).collect();
+        if locked.is_empty() {
+            return false;
+        }
+        for id in &locked {
+            self.update(id, |e| e.locked = false);
+        }
+        // Bound text is selected through its container here.
+        let select: Vec<String> =
+            locked.into_iter().filter(|id| self.element(id).is_some_and(|e| e.container_id.is_none())).collect();
+        self.set_selection(&select);
+        self.commit()
     }
 }

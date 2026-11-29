@@ -247,10 +247,18 @@ impl Document {
 
     /// `getElementsAtPosition`: live, unlocked, non-bound-text elements hit at `p`, back to front.
     pub(crate) fn elements_at_position(&self, p: Point, zoom: f64) -> Vec<&Element> {
+        self.elements_at_position_with(p, zoom, false)
+    }
+
+    /// [`Document::elements_at_position`], with locked elements too when `include_locked`
+    /// (`includeLockedElements`).
+    fn elements_at_position_with(&self, p: Point, zoom: f64, include_locked: bool) -> Vec<&Element> {
         self.scene
             .elements
             .iter()
-            .filter(|e| !e.is_deleted && !e.locked && !(e.kind == "text" && e.container_id.is_some()))
+            .filter(|e| {
+                !e.is_deleted && (include_locked || !e.locked) && !(e.kind == "text" && e.container_id.is_some())
+            })
             .filter(|e| !e.is_invisibly_small())
             .filter(|e| self.hit_element(e, p, zoom))
             .filter(|e| self.cursor_in_frame(e, p))
@@ -261,7 +269,18 @@ impl Document {
     /// (`getElementAtPosition`). With `prefer_selected`, an already selected element among
     /// several hits wins, so overlapping elements can still be dragged.
     pub fn element_at(&self, p: Point, zoom: f64, prefer_selected: bool) -> Option<String> {
-        let hits = self.elements_at_position(p, zoom);
+        self.element_at_with(p, zoom, prefer_selected, false)
+    }
+
+    /// The element a right-click at `p` is on (`handleCanvasContextMenu`: `getElementAtPosition`
+    /// with `preferSelected` and `includeLockedElements`), so a locked element can still be
+    /// selected there and unlocked.
+    pub fn context_menu_target(&self, p: Point, zoom: f64) -> Option<String> {
+        self.element_at_with(p, zoom, true, true)
+    }
+
+    fn element_at_with(&self, p: Point, zoom: f64, prefer_selected: bool, include_locked: bool) -> Option<String> {
+        let hits = self.elements_at_position_with(p, zoom, include_locked);
         match hits.len() {
             0 => None,
             1 => Some(hits[0].id.clone()),
