@@ -436,7 +436,10 @@ impl Document {
     }
 
     /// The pointer-down / hover decision in Excalidraw's priority order: handles, line points,
-    /// elements, the selection box.
+    /// elements, the selection box. The element is `getElementAtPosition` without `preferSelected`,
+    /// as `handleSelectionOnPointerDown` asks for it: the topmost one, even when a selected element
+    /// below is hit too (through its selection box, say a selected frame's), so a click there picks
+    /// the topmost one while a drag still moves the selection ([`Document::hits_selected_element`]).
     pub fn hover_target(&self, p: Point, zoom: f64) -> HoverTarget {
         if let Some(h) = self.handle_at(p, zoom) {
             return HoverTarget::Handle(h);
@@ -444,7 +447,7 @@ impl Document {
         if let Some((element, index)) = self.linear_point_at(p, zoom) {
             return HoverTarget::LinearPoint { element, index };
         }
-        if let Some(id) = self.element_at(p, zoom, true) {
+        if let Some(id) = self.element_at(p, zoom, false) {
             return HoverTarget::Element(id);
         }
         if self.hits_selection_box(p, zoom) {

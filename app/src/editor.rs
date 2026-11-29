@@ -1885,4 +1885,27 @@ mod tests {
         r.drag(at(57.0, 50.0), at(90.0, 50.0), CMD);
         assert_eq!(r.x_of("a"), 7.0);
     }
+
+    #[test]
+    fn a_child_of_the_selected_frame_is_clicked_then_dragged_out() {
+        // Either z-order of frame and child (frames are transparent: only their outline is hit).
+        for frame_first in [true, false] {
+            let frame = ("f", "frame", 0.0, 0.0, 300.0, None);
+            let child = ("c", "rectangle", 50.0, 50.0, 100.0, Some("f"));
+            let mut r = scene(&if frame_first { [frame, child] } else { [child, frame] });
+            r.doc.set_selection(&["f".into()]);
+            // A press on the child hits the selected frame through its selection box: the drag
+            // moves the frame, child and all (`someHitElementIsSelected`).
+            r.drag(at(100.0, 100.0), at(110.0, 100.0), NONE);
+            assert_eq!(r.selected(), ["f"]);
+            assert_eq!((r.x_of("f"), r.x_of("c")), (10.0, 60.0));
+            // A click there selects the child alone (`getElementAtPosition` is the topmost hit)...
+            r.click(at(110.0, 100.0), NONE);
+            assert_eq!(r.selected(), ["c"]);
+            // ...which then drags out of the frame.
+            r.drag(at(110.0, 100.0), at(510.0, 100.0), NONE);
+            assert_eq!((r.x_of("f"), r.x_of("c")), (10.0, 460.0));
+            assert_eq!(r.doc.element("c").unwrap().frame_id, None, "frame first: {frame_first}");
+        }
+    }
 }
