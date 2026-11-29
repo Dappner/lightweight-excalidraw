@@ -6,6 +6,7 @@ mod cursors;
 mod editor;
 #[cfg(target_os = "macos")]
 mod finder;
+mod frame_name;
 mod gallery;
 mod icons;
 mod image_input;

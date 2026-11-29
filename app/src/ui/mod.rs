@@ -24,6 +24,10 @@ pub const RADIUS_SMALL: u8 = 6;
 pub const RADIUS_CARD: u8 = 14;
 /// Corner radius of dialogs and popovers (settings, palette, rename).
 pub const RADIUS_DIALOG: u8 = 12;
+/// Corner radius of a field typed into on the canvas itself (a frame's name being renamed).
+pub const RADIUS_INLINE: u8 = 4;
+/// Padding of that field around its text.
+pub const INLINE_PADDING: f32 = 6.0;
 /// Padding inside dialogs and popovers that hold rows (the ⌘K palette, menus).
 pub const POPOVER_PADDING: u8 = 6;
 /// Rows inside a popover: concentric with its corners (see [`inner_radius`]).

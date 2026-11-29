@@ -5,7 +5,9 @@
 //!
 //! The behaviour follows Excalidraw's `App.tsx` pointer handlers (`handleCanvasPointerDown`,
 //! `onPointerMoveFromPointerDownHandler`, `onPointerUpFromPointerDownHandler`,
-//! `handleCanvasDoubleClick`, `handleTextOnPointerDown`) for the 0.18 line.
+//! `handleCanvasDoubleClick`, `handleTextOnPointerDown`, `handleSelectionOnPointerDown`) for the
+//! 0.18 line. Groups are selected whole; a double-click (or Cmd/Ctrl-click) enters a group so its
+//! members can be picked one level at a time (see `excalidraw_edit::groups`).
 
 use std::collections::HashSet;
 
@@ -16,6 +18,7 @@ use excalidraw_edit::{
 };
 
 use crate::cursors::{self, Handle};
+use crate::frame_name::FrameNameSession;
 use crate::tool::{HintContext, Tool};
 
 /// Arrows and lines only start once the pointer moved this far (`DRAGGING_THRESHOLD`, scene units),
@@ -34,12 +37,16 @@ enum Gesture {
     Press {
         down: Point,
         hit: Option<String>,
-        was_selected: bool,
+        /// The press already put `hit` into the selection (`wasAddedToSelection`), so the
+        /// release leaves the selection alone.
+        added: bool,
         shift: bool,
         alt: bool,
         /// Cmd/Ctrl was held at the press: select without dragging (`withCmdOrCtrl`).
         no_drag: bool,
         moved: Option<MoveGesture>,
+        /// The frame under the pointer while the selection is dragged (`frameToHighlight`).
+        frame_highlight: Option<String>,
     },
     BoxSelect {
         start: Point,
@@ -100,6 +107,10 @@ pub enum Command {
     Enter,
     SetTool(Tool),
     ToggleLock,
+    /// Cmd+G.
+    Group,
+    /// Cmd+Shift+G.
+    Ungroup,
 }
 
 /// What the mouse cursor should look like.
@@ -117,6 +128,8 @@ pub struct Editor {
     /// What's under the pointer, for the cursor (updated on every move without a button).
     hover: HoverTarget,
     pub text: Option<TextSession>,
+    /// A frame's name being renamed (double-click on the name).
+    pub frame_name: Option<FrameNameSession>,
     /// The canvas zoom, set before each batch of events; thresholds scale with it.
     pub zoom: f64,
     last_click: Option<(f64, Point)>,
@@ -134,6 +147,7 @@ impl Default for Editor {
             gesture: Gesture::None,
             hover: HoverTarget::Nothing,
             text: None,
+            frame_name: None,
             zoom: 1.0,
             last_click: None,
             pending_double: false,
@@ -154,6 +168,7 @@ fn shape_tool(tool: Tool) -> Option<ShapeTool> {
         Tool::Arrow => ShapeTool::Arrow,
         Tool::Line => ShapeTool::Line,
         Tool::Freedraw => ShapeTool::Freedraw,
+        Tool::Frame => ShapeTool::Frame,
         _ => return None,
     })
 }
@@ -170,7 +185,14 @@ impl Editor {
 
     /// Whether the document has changes that aren't committed yet (a drag in progress): don't save.
     pub fn is_busy(&self, doc: &Document) -> bool {
-        self.is_dragging() || self.text.is_some() || doc.has_pending_changes()
+        self.is_dragging() || self.text.is_some() || self.frame_name.is_some() || doc.has_pending_changes()
+    }
+
+    /// Ends renaming a frame, keeping what was typed.
+    pub fn finish_frame_name(&mut self, doc: &mut Document) {
+        if let Some(session) = self.frame_name.take() {
+            doc.rename_frame(&session.frame, &session.text);
+        }
     }
 
     pub fn is_editing_text(&self) -> bool {
@@ -186,6 +208,22 @@ impl Editor {
     pub fn box_select(&self) -> Option<Rect> {
         match &self.gesture {
             Gesture::BoxSelect { start, current, .. } => Some(Rect::from_corners(*start, *current)),
+            _ => None,
+        }
+    }
+
+    /// The frame the dragged selection would join if dropped now (draws the frame highlight).
+    pub fn frame_highlight(&self) -> Option<&str> {
+        match &self.gesture {
+            Gesture::Press { moved: Some(_), frame_highlight, .. } => frame_highlight.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The frame being drawn, whose would-be children are highlighted (`elementsToHighlight`).
+    pub fn frame_being_drawn(&self) -> Option<&str> {
+        match &self.gesture {
+            Gesture::Create { g, tool: Tool::Frame, started: true, .. } => Some(g.id()),
             _ => None,
         }
     }
@@ -212,6 +250,7 @@ impl Editor {
         if self.text.is_some() {
             self.finish_text(doc);
         }
+        self.finish_frame_name(doc);
         self.cancel(doc);
         if tool != Tool::Selection && tool != self.tool {
             doc.clear_selection();
@@ -224,6 +263,7 @@ impl Editor {
     pub fn reset_after_reload(&mut self) {
         self.gesture = Gesture::None;
         self.text = None;
+        self.frame_name = None;
         self.hover = HoverTarget::Nothing;
     }
 
@@ -246,6 +286,7 @@ impl Editor {
         if self.text.is_some() {
             self.finish_text(doc);
         }
+        self.finish_frame_name(doc);
         let double = self.last_click.take().is_some_and(|(t, at)| {
             time - t <= DOUBLE_CLICK_TIME && distance(at, p) * self.zoom <= DOUBLE_CLICK_DISTANCE
         });
@@ -260,7 +301,7 @@ impl Editor {
             Tool::Text => self.text_tool_down(doc, p),
             Tool::Eraser => {
                 let mut hits = Vec::new();
-                add_unique(&mut hits, doc.elements_hit_by_segment(p, p, self.zoom));
+                add_unique(&mut hits, doc.with_outermost_groups(&doc.elements_hit_by_segment(p, p, self.zoom)));
                 doc.set_erase_preview(&hits);
                 self.gesture = Gesture::Erase { last: p, hits };
             }
@@ -292,33 +333,51 @@ impl Editor {
                 }
             }
             HoverTarget::Element(id) => {
+                // `handleSelectionOnPointerDown`
                 let was_selected = doc.selection().contains(&id);
-                if !was_selected {
-                    if m.shift {
-                        doc.toggle_selected(&id);
-                    } else {
-                        doc.set_selection(std::slice::from_ref(&id));
+                let some_hit_selected = doc.hits_selected_element(p, self.zoom);
+                let in_selection_box = doc.hits_selection_box(p, self.zoom);
+                if !some_hit_selected && !m.shift && !in_selection_box {
+                    doc.clear_selection_for_hit(Some(&id));
+                }
+                let mut added = false;
+                if m.ctrl {
+                    // Cmd/Ctrl drills down to the element, whatever its groups.
+                    added = !was_selected;
+                    doc.edit_group_for_element(&id);
+                } else if !was_selected {
+                    if doc
+                        .editing_group()
+                        .is_some_and(|g| doc.element(&id).is_some_and(|e| !e.group_ids.iter().any(|x| x == g)))
+                    {
+                        doc.clear_selection();
+                    }
+                    if !some_hit_selected && !in_selection_box {
+                        doc.add_to_selection(&id);
+                        added = true;
                     }
                 }
                 self.gesture = Gesture::Press {
                     down: p,
                     hit: Some(id),
-                    was_selected,
+                    added,
                     shift: m.shift,
                     alt: m.alt,
                     no_drag: m.ctrl,
                     moved: None,
+                    frame_highlight: None,
                 };
             }
             HoverTarget::SelectionBox => {
                 self.gesture = Gesture::Press {
                     down: p,
                     hit: None,
-                    was_selected: true,
+                    added: false,
                     shift: m.shift,
                     alt: m.alt,
                     no_drag: m.ctrl,
                     moved: None,
+                    frame_highlight: None,
                 };
             }
             HoverTarget::Nothing => {
@@ -338,7 +397,7 @@ impl Editor {
         match &mut self.gesture {
             Gesture::None => {}
             Gesture::Press { no_drag: true, .. } => {}
-            Gesture::Press { down, alt, moved, .. } => {
+            Gesture::Press { down, alt, moved, frame_highlight, .. } => {
                 if moved.is_none() {
                     if *alt {
                         let ids = doc.selection().to_vec();
@@ -348,6 +407,7 @@ impl Editor {
                 }
                 if let Some(g) = moved {
                     doc.move_selection(g, p, m);
+                    *frame_highlight = doc.frame_to_highlight(p);
                 }
             }
             Gesture::BoxSelect { start, current, base, additive } => {
@@ -368,7 +428,8 @@ impl Editor {
                 *highlight = doc.update_create(g, p, pressure, zoom, m);
             }
             Gesture::Erase { last, hits } => {
-                let touched = doc.elements_hit_by_segment(*last, p, zoom);
+                // Groups are (un)erased whole.
+                let touched = doc.with_outermost_groups(&doc.elements_hit_by_segment(*last, p, zoom));
                 if m.alt {
                     // Alt takes elements back out of the marked set ("hold Alt to revert").
                     hits.retain(|id| !touched.contains(id));
@@ -392,16 +453,18 @@ impl Editor {
                     self.clicked(doc, p, time);
                 }
             }
-            Gesture::Press { hit, was_selected, shift, moved, .. } => match moved {
+            Gesture::Press { hit, added, shift, moved, .. } => match moved {
                 Some(g) => {
-                    doc.finish_move(g);
+                    doc.finish_move_at(g, p);
                 }
                 None => {
                     // A click, not a drag: it may change the selection after all.
-                    if let Some(id) = hit {
-                        if shift && was_selected {
+                    if let Some(id) = hit
+                        && !added
+                    {
+                        if shift {
                             doc.toggle_selected(&id);
-                        } else if !shift && was_selected && doc.selection().len() > 1 {
+                        } else {
                             doc.set_selection(&[id]);
                         }
                     }
@@ -458,7 +521,17 @@ impl Editor {
 
     // ---- double click, text ----
 
+    /// `handleCanvasDoubleClick`: on a member of a selected group, enter the group; else edit
+    /// text there.
     fn double_click(&mut self, doc: &mut Document, p: Point) {
+        // The name label of a frame: rename it (the label's own `onDoubleClick`).
+        if let Some(frame) = doc.frame_name_at(p) {
+            self.frame_name = FrameNameSession::new(doc, &frame);
+            return;
+        }
+        if doc.enter_group_at(p, self.zoom) {
+            return;
+        }
         self.edit_text_at(doc, p);
     }
 
@@ -537,7 +610,7 @@ impl Editor {
                     doc.clear_selection();
                 }
             }
-            _ if self.is_dragging() || self.text.is_some() => {}
+            _ if self.is_dragging() || self.text.is_some() || self.frame_name.is_some() => {}
             Command::Delete => {
                 doc.delete_selection();
             }
@@ -557,6 +630,12 @@ impl Editor {
             }
             Command::Nudge { dx, dy } => {
                 doc.nudge(dx, dy);
+            }
+            Command::Group => {
+                doc.group_selection();
+            }
+            Command::Ungroup => {
+                doc.ungroup_selection();
             }
             Command::Enter => {
                 if let [id] = doc.selection() {
@@ -1269,6 +1348,135 @@ mod tests {
             r.ed.command(&mut r.doc, Command::SetTool(tool));
             assert_eq!(r.ed.cursor(&r.doc, false), icon, "{tool:?}");
         }
+    }
+
+    /// Squares at `xs` (ids "a", "b", ...) where the first `n` share group "g" (inside "outer"
+    /// when `nested`).
+    fn grouped(xs: &[f64], n: usize, nested: bool) -> Rig {
+        let mut r = Rig::new(xs);
+        let groups = if nested { r#"["g","outer"]"# } else { r#"["g"]"# };
+        let mut json = r.doc.serialize().unwrap();
+        for i in 0..n {
+            let id = (b'a' + i as u8) as char;
+            let start = json.find(&format!(r#""id":"{id}""#)).unwrap();
+            let at = start + json[start..].find(r#""groupIds":[]"#).unwrap();
+            json.replace_range(at..at + r#""groupIds":[]"#.len(), &format!(r#""groupIds":{groups}"#));
+        }
+        r.doc = Document::load_str(&json).unwrap();
+        r
+    }
+
+    #[test]
+    fn clicking_a_grouped_element_selects_and_drags_the_whole_group() {
+        let mut r = grouped(&[0.0, 200.0, 400.0], 2, false);
+        r.click(at(50.0, 50.0), NONE);
+        assert_eq!(r.selected(), ["a", "b"]);
+        r.drag(at(250.0, 50.0), at(250.0, 150.0), NONE);
+        assert_eq!((r.doc.element("a").unwrap().y, r.doc.element("b").unwrap().y), (100.0, 100.0));
+        assert_eq!(r.doc.element("c").unwrap().y, 0.0);
+        // Box selecting part of a group takes all of it.
+        r.click(at(800.0, 800.0), NONE);
+        r.drag(at(-20.0, -20.0), at(120.0, 220.0), NONE);
+        assert_eq!(r.selected(), ["a", "b"]);
+    }
+
+    #[test]
+    fn double_click_enters_the_group_and_a_click_outside_leaves_it() {
+        let mut r = grouped(&[0.0, 200.0, 400.0], 2, true);
+        r.step = 0.1;
+        r.click(at(50.0, 50.0), NONE);
+        assert_eq!(r.selected(), ["a", "b"]);
+        r.click(at(50.0, 50.0), NONE);
+        assert_eq!(r.doc.editing_group(), Some("outer"), "first level");
+        assert!(!r.ed.is_editing_text(), "the double click entered the group instead of adding text");
+        assert_eq!(r.selected(), ["a", "b"], "`g`, one level down, is selected");
+        // Another double click goes one more level down.
+        r.click(at(50.0, 50.0), NONE);
+        r.click(at(50.0, 50.0), NONE);
+        assert_eq!(r.doc.editing_group(), Some("g"));
+        assert_eq!(r.selected(), ["a"]);
+        r.step = 1.0;
+        // Another member of the edited group is picked on its own, and can be dragged alone.
+        r.click(at(250.0, 50.0), NONE);
+        assert_eq!(r.selected(), ["b"]);
+        assert_eq!(r.doc.editing_group(), Some("g"));
+        r.drag(at(250.0, 50.0), at(250.0, 80.0), NONE);
+        assert_eq!((r.doc.element("a").unwrap().y, r.doc.element("b").unwrap().y), (0.0, 30.0));
+        // Clicking outside the group leaves it.
+        r.click(at(450.0, 50.0), NONE);
+        assert_eq!(r.doc.editing_group(), None);
+        assert_eq!(r.selected(), ["c"]);
+        r.click(at(50.0, 50.0), NONE);
+        assert_eq!(r.selected(), ["a", "b"]);
+    }
+
+    #[test]
+    fn cmd_click_selects_one_member_of_a_group() {
+        let mut r = grouped(&[0.0, 200.0], 2, false);
+        r.click(at(50.0, 50.0), Modifiers { ctrl: true, ..NONE });
+        assert_eq!(r.selected(), ["a"]);
+        assert_eq!(r.doc.editing_group(), Some("g"));
+    }
+
+    #[test]
+    fn shift_click_toggles_whole_groups() {
+        let mut r = grouped(&[0.0, 200.0, 400.0], 2, false);
+        r.click(at(450.0, 50.0), NONE);
+        r.click(at(50.0, 50.0), SHIFT);
+        assert_eq!(r.selected(), ["a", "b", "c"]);
+        r.click(at(250.0, 50.0), SHIFT);
+        assert_eq!(r.selected(), ["c"]);
+    }
+
+    #[test]
+    fn group_and_ungroup_commands() {
+        let mut r = Rig::new(&[0.0, 200.0, 400.0]);
+        r.ed.command(&mut r.doc, Command::SelectAll);
+        r.ed.command(&mut r.doc, Command::Group);
+        let g = r.doc.element("a").unwrap().group_ids.clone();
+        assert_eq!(g.len(), 1);
+        r.click(at(800.0, 800.0), NONE);
+        r.click(at(450.0, 50.0), NONE);
+        assert_eq!(r.selected(), ["a", "b", "c"], "a click selects the new group");
+        r.ed.command(&mut r.doc, Command::Ungroup);
+        assert!(r.doc.element("a").unwrap().group_ids.is_empty());
+        r.click(at(800.0, 800.0), NONE);
+        r.click(at(450.0, 50.0), NONE);
+        assert_eq!(r.selected(), ["c"]);
+    }
+
+    #[test]
+    fn the_eraser_takes_the_whole_group() {
+        let mut r = grouped(&[0.0, 200.0, 400.0], 2, false);
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Eraser));
+        r.click(at(50.0, 50.0), NONE);
+        let ids: Vec<_> = r.live().iter().map(|e| e.id.clone()).collect();
+        assert_eq!(ids, ["c"]);
+    }
+
+    #[test]
+    fn the_frame_tool_draws_a_frame_around_elements() {
+        let mut r = Rig::new(&[50.0, 500.0]);
+        r.ed.command(&mut r.doc, Command::SetTool(Tool::Frame));
+        r.down(at(0.0, -20.0), NONE);
+        r.ed.pointer_drag(&mut r.doc, at(200.0, 150.0), NONE, None);
+        let drawn = r.ed.frame_being_drawn().map(str::to_string).expect("a frame is being drawn");
+        assert_eq!(r.doc.elements_in_resizing_frame(&drawn), ["a"], "highlighted while drawing");
+        r.up(at(200.0, 150.0), NONE);
+        let frame = r.live().last().map(|e| (*e).clone()).unwrap();
+        assert_eq!(frame.kind, "frame");
+        assert_eq!(r.ed.tool, Tool::Selection);
+        assert_eq!(r.selected(), std::slice::from_ref(&frame.id));
+        assert_eq!(r.doc.element("a").unwrap().frame_id.as_deref(), Some(frame.id.as_str()));
+        assert_eq!(r.doc.element("b").unwrap().frame_id, None);
+        // Dragging `b` in shows the frame highlight and makes it a child.
+        r.click(at(550.0, 50.0), NONE);
+        r.down(at(550.0, 50.0), NONE);
+        r.ed.pointer_drag(&mut r.doc, at(150.0, 60.0), NONE, None);
+        assert_eq!(r.ed.frame_highlight(), Some(frame.id.as_str()));
+        r.up(at(150.0, 60.0), NONE);
+        assert_eq!(r.ed.frame_highlight(), None);
+        assert_eq!(r.doc.element("b").unwrap().frame_id.as_deref(), Some(frame.id.as_str()));
     }
 
     #[test]

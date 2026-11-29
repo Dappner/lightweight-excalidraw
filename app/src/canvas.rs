@@ -13,6 +13,7 @@ use excalidraw_edit::{Document, Modifiers, Point};
 use excalidraw_render::Scene;
 
 use crate::editor::{Command, Cursor, Editor};
+use crate::frame_name;
 use crate::image_input::{self, ClipboardImage, ClipboardUnavailable, ClipboardWrite};
 use crate::overlay::{self, Mapper};
 use crate::render::{MAX_TEXTURE_PIXELS, Renderer, Request, Update};
@@ -253,6 +254,12 @@ impl Canvas {
         } else {
             self.text_rect = None;
         }
+        if let Some(session) = &mut editor.frame_name {
+            let finish = frame_name::show(ui.ctx(), &mapper, doc, session, background).unwrap_or(true);
+            if finish {
+                editor.finish_frame_name(doc);
+            }
+        }
         editor.sync_text(doc);
 
         self.set_cursor(ui, &response, doc, editor, &painter);
@@ -299,7 +306,7 @@ impl Canvas {
         editor: &mut Editor,
     ) {
         let ctx = ui.ctx();
-        let keyboard_free = !ctx.wants_keyboard_input() && !editor.is_editing_text();
+        let keyboard_free = !ctx.wants_keyboard_input() && !editor.is_editing_text() && editor.frame_name.is_none();
         let image_paste = self.paste_without_text(ui);
         if keyboard_free {
             self.keys(ui, doc, editor);
@@ -400,6 +407,8 @@ impl Canvas {
                         doc.change_z_order(excalidraw_edit::ZOrder::BringForward);
                     }
                     Key::D if !m.alt => editor.command(doc, Command::Duplicate),
+                    Key::G if m.shift && !m.alt => editor.command(doc, Command::Ungroup),
+                    Key::G if !m.alt => editor.command(doc, Command::Group),
                     Key::A if !m.alt => editor.command(doc, Command::SelectAll),
                     Key::Z if m.shift && !m.alt => editor.command(doc, Command::Redo),
                     Key::Z if !m.alt => editor.command(doc, Command::Undo),
@@ -1132,6 +1141,7 @@ mod tests {
             (Key::Num7, Tool::Freedraw),
             (Key::T, Tool::Text),
             (Key::E, Tool::Eraser),
+            (Key::F, Tool::Frame),
             (Key::V, Tool::Selection),
         ] {
             h.key(key);
@@ -1141,6 +1151,69 @@ mod tests {
         assert!(h.editor.tool_lock);
         h.key(Key::Q);
         assert!(!h.editor.tool_lock);
+    }
+
+    #[test]
+    fn cmd_g_groups_and_cmd_shift_g_ungroups() {
+        let mut h = Harness::new();
+        // A second shape, drawn on the empty strip below the first.
+        h.key(Key::R);
+        h.drag(PointerButton::Primary, pos2(50.0, 480.0), pos2(200.0, 560.0));
+        h.key_with(Key::A, EguiModifiers::COMMAND);
+        assert_eq!(h.doc.selection().len(), 2);
+        h.key_with(Key::G, EguiModifiers::COMMAND);
+        let groups = h.doc.element("a").unwrap().group_ids.clone();
+        assert_eq!(groups.len(), 1);
+        assert!(h.doc.elements().iter().all(|e| e.group_ids == groups));
+        // A click on one selects both.
+        h.key(Key::Escape);
+        h.click(h.on_canvas(pos2(400.0, 200.0)));
+        assert_eq!(h.doc.selection().len(), 2);
+        h.key_with(Key::G, EguiModifiers { shift: true, ..EguiModifiers::COMMAND });
+        assert!(h.doc.elements().iter().all(|e| e.group_ids.is_empty()));
+        h.key_with(Key::Z, EguiModifiers::COMMAND);
+        assert!(h.doc.elements().iter().all(|e| e.group_ids == groups), "undo regroups");
+    }
+
+    #[test]
+    fn the_f_key_draws_a_frame() {
+        let mut h = Harness::new();
+        h.key(Key::F);
+        assert_eq!(h.editor.tool, Tool::Frame);
+        let a = h.on_canvas(pos2(0.0, 0.0));
+        h.drag(PointerButton::Primary, a - vec2(20.0, 20.0), h.on_canvas(pos2(800.0, 400.0)) + vec2(20.0, 20.0));
+        let frame = h.doc.elements().iter().find(|e| e.kind == "frame").expect("a frame").id.clone();
+        assert_eq!(h.doc.element("a").unwrap().frame_id.as_deref(), Some(frame.as_str()));
+        assert_eq!(h.editor.tool, Tool::Selection);
+    }
+
+    #[test]
+    fn double_clicking_a_frame_name_renames_the_frame() {
+        let mut h = Harness::new();
+        h.doc = Document::load_str(
+            r##"{"type":"excalidraw","version":2,"elements":[{"id":"f","type":"frame","x":0,"y":0,"width":800,
+            "height":400,"strokeColor":"#bbb","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":2,
+            "roughness":0,"opacity":100,"angle":0,"seed":1,"groupIds":[],"roundness":null,"version":1,
+            "versionNonce":1,"isDeleted":false,"boundElements":null,"updated":1,"link":null,"locked":false,
+            "frameId":null,"strokeStyle":"solid","name":null}],"appState":{}}"##,
+        )
+        .unwrap();
+        h.canvas.fit();
+        h.frames(2);
+        let label = h.doc.frame_name_rect("f").unwrap();
+        let on_label = h.on_canvas(pos2((label.x + 10.0) as f32, (label.y + label.height / 2.0) as f32));
+        h.click(on_label);
+        assert_eq!(h.doc.selection(), ["f"], "a click on the name selects the frame");
+        h.click(on_label);
+        assert!(h.editor.frame_name.is_some(), "a double click opens the name for editing");
+        h.frames(2);
+        // The name opens selected, so typing replaces it.
+        h.frame(vec![Event::Text("Login".into())]);
+        h.key(Key::Enter);
+        assert!(h.editor.frame_name.is_none());
+        assert_eq!(h.doc.element("f").unwrap().name.as_deref(), Some("Login"));
+        h.key_with(Key::Z, EguiModifiers::COMMAND);
+        assert_eq!(h.doc.element("f").unwrap().name, None);
     }
 
     #[test]

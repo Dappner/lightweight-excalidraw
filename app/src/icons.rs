@@ -78,6 +78,8 @@ const ERASER: Icon = Icon {
         "M18 13.3l-6.3 -6.3",
     ],
 };
+/// `frameToolIcon` (tabler `frame`).
+const FRAME: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M4 7l16 0", "M4 17l16 0", "M7 4l0 16", "M17 4l0 16"] };
 const HAND: Icon = Icon {
     view: 24.0,
     stroke: 1.25,
@@ -187,6 +189,7 @@ impl Glyph {
             Glyph::Tool(Tool::Text) => &TEXT,
             Glyph::Tool(Tool::Image) => &IMAGE,
             Glyph::Tool(Tool::Eraser) => &ERASER,
+            Glyph::Tool(Tool::Frame) => &FRAME,
             Glyph::Locked => &LOCKED,
             Glyph::Unlocked => &UNLOCKED,
             Glyph::Menu => &MENU,

@@ -1,5 +1,6 @@
 //! Everything drawn over the scene while editing: the selection outline and transform handles, the
-//! box selection, the binding highlight and the eraser. Drawn with egui every frame, at constant
+//! dashed outlines of selected groups, the box selection, the binding and frame highlights and the
+//! eraser. Drawn with egui every frame, at constant
 //! on-screen size, so the pointer never lags behind the (worker thread) render.
 //!
 //! Colours and sizes follow Excalidraw's `renderInteractiveScene.ts` and `renderElement.ts`
@@ -25,6 +26,19 @@ const POINT_RADIUS: f32 = 5.0;
 /// `BINDING_HIGHLIGHT_THICKNESS` and `_OFFSET`.
 const BINDING_THICKNESS: f32 = 10.0;
 const BINDING_OFFSET: f32 = 4.0;
+/// Selected groups: `oc.black`, dashed 8 on and 4 off (`renderSelectionBorder` with `dashed`).
+const GROUP_OUTLINE: Color32 = Color32::BLACK;
+/// The same through the dark theme's canvas inversion.
+const GROUP_OUTLINE_ON_DARK: Color32 = Color32::from_rgb(0xdd, 0xdd, 0xdd);
+const GROUP_DASH: f32 = 8.0;
+const GROUP_GAP: f32 = 4.0;
+/// `renderFrameHighlight` and `renderElementsBoxHighlight`: `rgb(0,118,255)`; the frame's line is
+/// `FRAME_STYLE.strokeWidth` wide with `FRAME_STYLE.radius` corners (screen points).
+const FRAME_HIGHLIGHT: Color32 = Color32::from_rgb(0, 118, 255);
+const FRAME_HIGHLIGHT_WIDTH: f32 = 2.0;
+const FRAME_HIGHLIGHT_RADIUS: f64 = 8.0;
+/// `DEFAULT_TRANSFORM_HANDLE_SPACING * 2`: padding of the box around an element to highlight.
+const BOX_HIGHLIGHT_PADDING: f64 = 4.0;
 /// Eraser cursor circle radius, as in `setEraserCursor`.
 const ERASER_RADIUS: f32 = 5.0;
 
@@ -58,8 +72,17 @@ pub fn paint(painter: &Painter, m: &Mapper, doc: &Document, editor: &Editor, bac
         binding_highlight(painter, m, element);
     }
 
+    if let Some(frame) = editor.frame_highlight().and_then(|id| doc.element(id)) {
+        frame_highlight(painter, m, frame);
+    }
+    if let Some(frame) = editor.frame_being_drawn() {
+        elements_box_highlight(painter, m, doc, &doc.elements_in_resizing_frame(frame));
+    }
+
     if !editor.is_editing_text() && editor.tool == Tool::Selection {
-        selection_overlay(painter, m, &doc.selection_overlay(zoom), doc.selection().len(), selection);
+        let dark = luminance(background) < 0.4;
+        let group = if dark { GROUP_OUTLINE_ON_DARK } else { GROUP_OUTLINE };
+        selection_overlay(painter, m, &doc.selection_overlay(zoom), doc.selection().len(), selection, group);
     }
 
     if let Some(rect) = editor.box_select() {
@@ -71,12 +94,24 @@ pub fn paint(painter: &Painter, m: &Mapper, doc: &Document, editor: &Editor, bac
     }
 }
 
-fn selection_overlay(painter: &Painter, m: &Mapper, overlay: &SelectionOverlay, selected: usize, color: Color32) {
+fn selection_overlay(
+    painter: &Painter,
+    m: &Mapper,
+    overlay: &SelectionOverlay,
+    selected: usize,
+    color: Color32,
+    group_color: Color32,
+) {
     let stroke = Stroke::new(1.0_f32, color);
     // A lone straight line or arrow shows only its point handles, no box (`shouldShowBoundingBox`).
     let boxed = !(overlay.handles.handles.is_empty() && !overlay.linear_handles.is_empty());
     for outline in overlay.outlines.iter().filter(|_| boxed) {
         painter.add(closed(corners(m, outline), stroke));
+    }
+    for outline in &overlay.group_outlines {
+        let mut points = corners(m, outline).to_vec();
+        points.push(points[0]);
+        painter.extend(Shape::dashed_line(&points, Stroke::new(1.0_f32, group_color), GROUP_DASH, GROUP_GAP));
     }
     if selected > 1
         && let Some(group) = &overlay.group_box
@@ -98,6 +133,38 @@ fn selection_overlay(painter: &Painter, m: &Mapper, overlay: &SelectionOverlay, 
     }
     for handle in overlay.linear_handles.iter().filter(|h| !h.is_midpoint) {
         painter.circle(m.pt(handle.point), POINT_RADIUS, POINT_FILL, Stroke::new(1.0_f32, POINT_STROKE));
+    }
+}
+
+/// The frame the dragged selection would join (`renderFrameHighlight`): its box with rounded
+/// corners, drawn at constant on-screen width.
+fn frame_highlight(painter: &Painter, m: &Mapper, frame: &Element) {
+    let zoom = f64::from(m.zoom());
+    let rect = OrientedRect { x: frame.x, y: frame.y, width: frame.width, height: frame.height, angle: frame.angle };
+    let c = rect.center();
+    let radius = (FRAME_HIGHLIGHT_RADIUS / zoom).min(rect.width.abs() / 2.0).min(rect.height.abs() / 2.0);
+    let (s, co) = frame.angle.sin_cos();
+    let points: Vec<Pos2> = rounded_rect_points(rect.width.abs() / 2.0, rect.height.abs() / 2.0, radius)
+        .map(|(dx, dy)| m.pt(Point::new(c.x + dx * co - dy * s, c.y + dx * s + dy * co)))
+        .collect();
+    painter.add(closed(points, Stroke::new(FRAME_HIGHLIGHT_WIDTH, FRAME_HIGHLIGHT)));
+}
+
+/// The elements a frame being drawn would take in (`renderElementsBoxHighlight`): one box per
+/// selected-whole group and per loose element.
+fn elements_box_highlight(painter: &Painter, m: &Mapper, doc: &Document, ids: &[String]) {
+    let zoom = f64::from(m.zoom());
+    let pad = BOX_HIGHLIGHT_PADDING / zoom;
+    let stroke = Stroke::new(1.0_f32, FRAME_HIGHLIGHT);
+    for [x1, y1, x2, y2] in doc.highlight_boxes(ids) {
+        let rect = OrientedRect {
+            x: x1 - pad,
+            y: y1 - pad,
+            width: x2 - x1 + 2.0 * pad,
+            height: y2 - y1 + 2.0 * pad,
+            angle: 0.0,
+        };
+        painter.add(closed(corners(m, &rect), stroke));
     }
 }
 

@@ -10,7 +10,7 @@ use eframe::egui::{
     StrokeKind, Ui, Vec2, vec2,
 };
 
-use super::{RADIUS, body};
+use super::{INLINE_PADDING, RADIUS, RADIUS_INLINE, body};
 use crate::icons::{Glyph, Icons, icon_rect};
 
 /// Excalidraw's island colours in the light and dark themes.
@@ -176,6 +176,45 @@ pub fn menu_row(ui: &mut Ui, colors: &Colors, label: &str, shortcut: &str) -> bo
         painter.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, shortcut, body(12.0), LABEL_COLOR);
     }
     response.clicked()
+}
+
+/// `--color-primary`: the ring of a field being typed into on the canvas.
+pub const PRIMARY: Color32 = Color32::from_rgb(0x69, 0x65, 0xdb);
+
+/// A one-line field typed into on the canvas, over the text it edits (Excalidraw's frame name
+/// `<input>`: the canvas colour behind it, an inset 1px primary ring, rounded corners). `at` is
+/// where the text starts; the field reaches [`INLINE_PADDING`] around it. Returns the text box's
+/// response.
+pub fn inline_text_field(
+    ui: &mut Ui,
+    id: eframe::egui::Id,
+    text: &mut String,
+    font: eframe::egui::FontId,
+    ink: Color32,
+    background: Color32,
+) -> Response {
+    let pad = INLINE_PADDING;
+    let frame = Frame::new()
+        .fill(background)
+        .corner_radius(CornerRadius::same(RADIUS_INLINE))
+        .inner_margin(Margin::same(pad as i8))
+        .stroke(Stroke::new(1.0_f32, PRIMARY));
+    frame
+        .show(ui, |ui| {
+            ui.visuals_mut().text_cursor.stroke.color = ink;
+            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0xc5, 0xc1, 0xff);
+            let width = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), ink).size().x) + font.size;
+            ui.add(
+                eframe::egui::TextEdit::singleline(text)
+                    .id(id)
+                    .font(font)
+                    .text_color(ink)
+                    .frame(false)
+                    .margin(Margin::ZERO)
+                    .desired_width(width),
+            )
+        })
+        .inner
 }
 
 /// Light controls for egui widgets inside an island (text fields, sliders), whatever the system

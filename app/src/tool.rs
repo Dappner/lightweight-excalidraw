@@ -4,6 +4,9 @@
 //! the image in the middle of the view, which is what Excalidraw does when it is picked from the
 //! keyboard (`insertOnCanvasDirectly`); with the mouse Excalidraw lets you click to place it.
 //!
+//! The frame tool sits in Excalidraw's "more tools" menu; here it is the last toolbar button,
+//! with Excalidraw's `F` key and no number.
+//!
 //! Ported from Excalidraw's `shapes.tsx` (order and keys), `HintViewer.tsx` and `locales/en.json`
 //! (hint texts), MIT licensed.
 
@@ -23,10 +26,11 @@ pub enum Tool {
     Text,
     Image,
     Eraser,
+    Frame,
 }
 
 /// Toolbar order, left to right.
-pub const TOOLS: [Tool; 11] = [
+pub const TOOLS: [Tool; 12] = [
     Tool::Hand,
     Tool::Selection,
     Tool::Rectangle,
@@ -38,13 +42,14 @@ pub const TOOLS: [Tool; 11] = [
     Tool::Text,
     Tool::Image,
     Tool::Eraser,
+    Tool::Frame,
 ];
 
 impl Tool {
     /// The small number in the corner of the button; the hand has none.
     pub fn number(self) -> Option<char> {
         Some(match self {
-            Tool::Hand => return None,
+            Tool::Hand | Tool::Frame => return None,
             Tool::Selection => '1',
             Tool::Rectangle => '2',
             Tool::Diamond => '3',
@@ -72,6 +77,7 @@ impl Tool {
             Tool::Freedraw => 'P',
             Tool::Text => 'T',
             Tool::Eraser => 'E',
+            Tool::Frame => 'F',
         })
     }
 
@@ -88,6 +94,7 @@ impl Tool {
             Tool::Text => "Text",
             Tool::Image => "Insert image",
             Tool::Eraser => "Eraser",
+            Tool::Frame => "Frame tool",
         }
     }
 
@@ -110,6 +117,7 @@ impl Tool {
             Key::T | Key::Num8 => Tool::Text,
             Key::Num9 => Tool::Image,
             Key::E | Key::Num0 => Tool::Eraser,
+            Key::F => Tool::Frame,
             _ => return None,
         })
     }
@@ -217,6 +225,7 @@ mod tests {
             (Key::E, Tool::Eraser),
             (Key::Num0, Tool::Eraser),
             (Key::H, Tool::Hand),
+            (Key::F, Tool::Frame),
         ];
         for (key, tool) in keys {
             assert_eq!(Tool::from_key(key), Some(tool), "{key:?}");
@@ -225,12 +234,12 @@ mod tests {
     }
 
     #[test]
-    fn every_toolbar_tool_has_a_unique_number_except_the_hand() {
+    fn every_toolbar_tool_has_a_unique_number_except_the_hand_and_the_frame() {
         let mut seen = std::collections::HashSet::new();
         for tool in TOOLS {
             match tool.number() {
                 Some(n) => assert!(seen.insert(n), "{n} repeated"),
-                None => assert_eq!(tool, Tool::Hand),
+                None => assert!(matches!(tool, Tool::Hand | Tool::Frame), "{tool:?}"),
             }
         }
     }
