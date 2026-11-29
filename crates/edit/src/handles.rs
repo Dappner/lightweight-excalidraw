@@ -256,14 +256,15 @@ impl Document {
                 height: y2 - y1 + pad * 2.0,
                 angle: 0.0,
             });
-            overlay.handles = handles_from_coords(
-                [x1, y1, x2, y2, (x1 + x2) / 2.0, (y1 + y2) / 2.0],
-                0.0,
-                zoom,
-                OMIT_DEFAULT,
-                4.0,
-                2.0,
-            );
+            // `renderSelectionElement`'s multi-selection handles: frames cannot be rotated
+            // (`isFrameSelected`).
+            let omit = if selected.iter().any(|e| crate::frame::is_frame(e)) {
+                Omit { rotation: true, ..OMIT_DEFAULT }
+            } else {
+                OMIT_DEFAULT
+            };
+            overlay.handles =
+                handles_from_coords([x1, y1, x2, y2, (x1 + x2) / 2.0, (y1 + y2) / 2.0], 0.0, zoom, omit, 4.0, 2.0);
         }
         overlay
     }

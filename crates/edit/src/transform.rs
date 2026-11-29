@@ -154,7 +154,9 @@ pub(crate) fn finish_move(doc: &mut Document, g: MoveGesture, pointer: Option<Po
 
 pub(crate) fn begin_rotate(doc: &Document, _pointer: Point) -> Option<RotateGesture> {
     let ids = doc.transformable_selection();
-    if ids.is_empty() {
+    // `maybeHandleResize`: "Frames cannot be rotated", nor anything selected with one (the
+    // rotation handle of a multi-selection is still hit, it just does nothing).
+    if ids.is_empty() || doc.selected_elements().iter().any(|e| is_frame(e)) {
         return None;
     }
     let selected: Vec<&Element> = ids.iter().filter_map(|id| doc.element(id)).collect();
@@ -186,9 +188,6 @@ pub(crate) fn rotate(doc: &mut Document, g: &RotateGesture, pointer: Point, mods
     }
     for id in &g.ids {
         let Some(el) = doc.element(id).cloned() else { continue };
-        if is_frame(&el) {
-            continue;
-        }
         let [x1, y1, x2, y2, _, _] = doc.abs_coords(&el);
         let (cx, cy) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
         let orig_angle = g.originals.get(id).map_or(el.angle, |o| o.angle);

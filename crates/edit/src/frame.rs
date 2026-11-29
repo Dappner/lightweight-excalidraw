@@ -5,8 +5,8 @@
 //! `filterElementsEligibleAsFrameChildren`, `addElementsToFrame`, `removeElementsFromFrame`,
 //! `replaceAllElementsInFrame`, `getElementsCompletelyInFrame`, `getElementsInNewFrame`,
 //! `omitPartialGroups`, `getElementsInResizingFrame`, `getTargetFrame`, `isElementInFrame`,
-//! `updateFrameMembershipOfSelectedElements`, `getFrameLikeTitle`), `scene/selection.ts`
-//! (`getElementsWithinSelection`), `bounds.ts` (`getElementLineSegments`), `utils/bbox.ts`
+//! `updateFrameMembershipOfSelectedElements`, `getFrameLikeTitle`), `bounds.ts`
+//! (`getElementLineSegments`), `utils/bbox.ts`
 //! (`doLineSegmentsIntersect`) and `App.tsx` (`getTopLayerFrameAtSceneCoords`, the frame part of
 //! the pointer-up handler, the frame name label).
 //!
@@ -221,33 +221,15 @@ impl Document {
     }
 
     /// `elementOverlapsWithFrame`: inside the frame, crossing its edge, or around it.
-    fn overlaps_frame(&self, el: &Element, frame: &Element) -> bool {
+    pub(crate) fn overlaps_frame(&self, el: &Element, frame: &Element) -> bool {
         self.in_frame_bounds(&[el], frame) || self.intersects_frame(el, frame) || self.contains_frame(el, frame)
     }
 
-    /// `getElementsWithinSelection(elements, frame, elementsMap, false)` over the live elements:
-    /// unlocked, not bound text, with their bounds (cut to their own frame) inside the frame's
-    /// box, and overlapping their own frame if they have one.
+    /// `getElementsWithinSelection(elements, frame, elementsMap, false)` over the live elements.
     fn elements_within_frame_box(&self, frame: &Element) -> Vec<&Element> {
-        let [sx1, sy1, sx2, sy2, ..] = self.abs_coords(frame);
-        self.elements()
-            .iter()
-            .filter(|e| !e.is_deleted && !e.locked && e.container_id.is_none())
-            .filter(|e| {
-                let [mut x1, mut y1, mut x2, mut y2] = self.element_bounds(e);
-                if let Some(own) = e.frame_id.as_deref().and_then(|f| self.element(f)) {
-                    let [fx1, fy1, fx2, fy2] = self.element_bounds(own);
-                    x1 = x1.max(fx1);
-                    y1 = y1.max(fy1);
-                    x2 = x2.min(fx2);
-                    y2 = y2.min(fy2);
-                }
-                sx1 <= x1 && sy1 <= y1 && sx2 >= x2 && sy2 >= y2
-            })
-            .filter(|e| {
-                e.frame_id.as_deref().and_then(|f| self.element(f)).is_none_or(|own| self.overlaps_frame(e, own))
-            })
-            .collect()
+        let [x1, y1, x2, y2, ..] = self.abs_coords(frame);
+        let live: Vec<&Element> = self.elements().iter().filter(|e| !e.is_deleted).collect();
+        self.elements_within_selection(&live, [x1, y1, x2, y2], false)
     }
 
     /// `getElementsCompletelyInFrame`: inside the frame's box, not in a group with a frame, and

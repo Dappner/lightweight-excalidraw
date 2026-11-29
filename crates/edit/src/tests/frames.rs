@@ -2,7 +2,7 @@
 //! resized, deleting, duplicating and renaming.
 
 use super::editing::{doc, rect_json};
-use crate::{Document, HandleKind, Modifiers, Point, ShapeTool};
+use crate::{Document, HandleKind, Modifiers, Point, Rect, ShapeTool};
 
 const NO: Modifiers = Modifiers { shift: false, alt: false, ctrl: false };
 
@@ -198,6 +198,71 @@ fn grouping_across_frames_takes_the_elements_out() {
     let mut d = doc(&[child, frame_json("f", 0.0, 0.0, 300.0, 200.0)]);
     d.set_selection(&["c".into(), "f".into()]);
     assert!(!d.can_group());
+}
+
+/// `a`, `b` (crossing the frame's right edge) and `c` (entirely outside the frame) in frame `f`.
+fn frame_with_children() -> Document {
+    doc(&[
+        rect_json("a", 50.0, 50.0, 50.0, 50.0, r#","frameId":"f""#),
+        rect_json("b", 250.0, 50.0, 100.0, 50.0, r#","frameId":"f""#),
+        rect_json("c", 400.0, 50.0, 50.0, 50.0, r#","frameId":"f""#),
+        frame_json("f", 0.0, 0.0, 300.0, 200.0),
+    ])
+}
+
+/// `getElementsWithinSelection(elements, selectionElement, elementsMap, false)`: the box takes a
+/// frame and its children together, measures children by the part inside their frame, and skips
+/// children that do not overlap their frame at all (they are clipped away).
+#[test]
+fn box_selection_takes_a_frame_with_its_visible_children() {
+    let d = frame_with_children();
+    assert_eq!(d.elements_in_box(Rect::new(-10.0, -10.0, 520.0, 320.0)), ["a", "b", "f"]);
+    // Only the visible part of `b` has to be in the box.
+    assert_eq!(d.elements_in_box(Rect::new(240.0, 40.0, 70.0, 70.0)), ["b"]);
+    // `c` is not visible anywhere, so no box takes it.
+    assert!(d.elements_in_box(Rect::new(390.0, 40.0, 100.0, 100.0)).is_empty());
+}
+
+/// With a frame and its children both selected, nothing happens to a child twice
+/// (`dragSelectedElements`' `elementsToUpdate` set, `duplicateElements` skipping children of a
+/// duplicated frame, `getSelectedElements({ includeElementsInFrames })`), the group action is off
+/// (`frameAndChildrenSelectedTogether`), and nothing rotates (`maybeHandleResize`).
+#[test]
+fn a_frame_selected_with_its_children_acts_once_on_each() {
+    let mut d = frame_with_children();
+    let boxed = d.elements_in_box(Rect::new(-10.0, -10.0, 520.0, 320.0));
+    d.set_selection(&boxed);
+    assert_eq!(d.selection(), ["a", "b", "f"]);
+
+    let g = d.begin_move(p(10.0, 10.0), 1.0).unwrap();
+    d.move_selection(&g, p(110.0, 10.0), NO);
+    assert!(d.finish_move_at(g, p(110.0, 10.0)));
+    let xs: Vec<f64> = ["a", "b", "c", "f"].iter().map(|id| d.element(id).unwrap().x).collect();
+    assert_eq!(xs, [150.0, 350.0, 500.0, 100.0], "each moved once, `c` with its frame");
+    assert!(["a", "b", "c"].iter().all(|id| frame_of(&d, id).as_deref() == Some("f")));
+
+    let json: serde_json::Value = serde_json::from_str(&d.copy_selection().unwrap()).unwrap();
+    let copied: Vec<&str> = json["elements"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
+    assert_eq!(copied.len(), 4, "each copied once: {copied:?}");
+
+    assert!(!d.can_group());
+
+    assert!(d.begin_rotate(p(0.0, 0.0)).is_none());
+    let handles: Vec<HandleKind> = d.selection_overlay(1.0).handles.handles.iter().map(|h| h.kind).collect();
+    assert!(!handles.is_empty() && !handles.contains(&HandleKind::Rotation), "{handles:?}");
+
+    let copies = d.duplicate_selection();
+    assert_eq!(copies.len(), 1, "the frame copy is selected");
+    assert_eq!(d.elements().len(), 8, "four copies, not six");
+    d.undo();
+
+    // `deleteSelectedElements`: the selected children stay (still pointing at the deleted frame,
+    // as in Excalidraw), the unselected one is let go; all three end up selected.
+    assert!(d.delete_selection());
+    assert!(d.element("f").unwrap().is_deleted);
+    assert!(["a", "b", "c"].iter().all(|id| !d.element(id).unwrap().is_deleted));
+    assert_eq!((frame_of(&d, "a").as_deref(), frame_of(&d, "c")), (Some("f"), None));
+    assert_eq!(d.selection(), ["a", "b", "c"]);
 }
 
 #[test]

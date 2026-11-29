@@ -311,18 +311,37 @@ impl Document {
         self.element(id).is_some_and(|e| !e.is_deleted && self.hit_element(e, p, zoom))
     }
 
-    /// Ids of live elements fully contained in `rect` (`getElementsWithinSelection`), bound text
-    /// excluded (the container stands for it).
+    /// Ids of the elements a selection box `rect` takes (the box selection of
+    /// `onPointerMoveFromPointerDownHandler`: `getElementsWithinSelection(elements,
+    /// selectionElement, elementsMap, false)`). A frame and its children can come out together:
+    /// the box selection does not drop the children of a boxed frame.
     pub fn elements_in_box(&self, rect: Rect) -> Vec<String> {
-        let (sx1, sy1, sx2, sy2) = (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
-        let mut hits: Vec<&Element> = self
-            .scene
-            .elements
+        let live: Vec<&Element> = self.elements().iter().filter(|e| !e.is_deleted).collect();
+        let selection = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+        self.elements_within_selection(&live, selection, false).into_iter().map(|e| e.id.clone()).collect()
+    }
+
+    /// `getElementsWithinSelection`: of `elements`, the unlocked ones that are not bound text and
+    /// whose bounds, cut to their frame's, lie inside `selection` (`[x1, y1, x2, y2]`); with
+    /// `exclude_elements_in_frames` the children of frames among them are dropped
+    /// (`excludeElementsInFramesFromSelection`); an element in a frame only counts where it
+    /// overlaps that frame (`elementOverlapsWithFrame`), as it is clipped to it.
+    pub(crate) fn elements_within_selection<'a>(
+        &'a self,
+        elements: &[&'a Element],
+        selection: [f64; 4],
+        exclude_elements_in_frames: bool,
+    ) -> Vec<&'a Element> {
+        let [sx1, sy1, sx2, sy2] = selection;
+        // `getContainingFrame` over the non-deleted elements.
+        let containing_frame =
+            |e: &Element| e.frame_id.as_deref().and_then(|f| self.element(f)).filter(|f| !f.is_deleted);
+        let mut within: Vec<&Element> = elements
             .iter()
-            .filter(|e| !e.is_deleted && !e.is_invisibly_small())
+            .copied()
             .filter(|e| {
                 let [mut x1, mut y1, mut x2, mut y2] = self.element_bounds(e);
-                if let Some(frame) = e.frame_id.as_deref().and_then(|f| self.element(f)) {
+                if let Some(frame) = containing_frame(e) {
                     let [fx1, fy1, fx2, fy2] = self.element_bounds(frame);
                     x1 = x1.max(fx1);
                     y1 = y1.max(fy1);
@@ -332,11 +351,13 @@ impl Document {
                 !e.locked && e.container_id.is_none() && sx1 <= x1 && sy1 <= y1 && sx2 >= x2 && sy2 >= y2
             })
             .collect();
-        // Frames and their children are not selected together: keep the frames.
-        let frames: Vec<&str> =
-            hits.iter().filter(|e| matches!(e.kind.as_str(), "frame" | "magicframe")).map(|e| e.id.as_str()).collect();
-        hits.retain(|e| e.frame_id.as_deref().is_none_or(|f| !frames.contains(&f)));
-        hits.into_iter().map(|e| e.id.clone()).collect()
+        if exclude_elements_in_frames {
+            let frames: Vec<&str> =
+                within.iter().filter(|e| crate::frame::is_frame(e)).map(|e| e.id.as_str()).collect();
+            within.retain(|e| e.frame_id.as_deref().is_none_or(|f| !frames.contains(&f)));
+        }
+        within.retain(|e| containing_frame(e).is_none_or(|frame| self.overlaps_frame(e, frame)));
+        within
     }
 
     /// Live selected elements, in z-order.
