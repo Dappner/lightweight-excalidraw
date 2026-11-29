@@ -4,17 +4,24 @@
 //! The renderer draws the viewport plus a margin into a pixmap. While you pan inside that
 //! margin the same texture is just moved; zooming stretches it until a sharp frame arrives.
 //! Nothing repaints continuously: frames are drawn when the view or scene changes.
+//!
+//! Also the canvas-side chrome that belongs to the drawing: the right-click menu
+//! ([`crate::context_menu`]), link icons, their tooltips and the link popover
+//! ([`crate::link_popover`]).
 
 use eframe::egui::{
-    Color32, ColorImage, Context, CursorIcon, Event, Key, Painter, PointerButton, Pos2, Rect, Sense, TextureHandle,
-    TextureOptions, Ui, Vec2, pos2, vec2,
+    Color32, ColorImage, Context, CursorIcon, Event, Key, OpenUrl, Painter, PointerButton, Pos2, Rect, Sense,
+    TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
-use excalidraw_edit::{Document, Modifiers, Point};
+use excalidraw_edit::{Document, LinkTarget, Modifiers, Point, ZOrder};
 use excalidraw_render::Scene;
 
+use crate::context_menu::{self, Action, ContextMenu};
 use crate::editor::{Command, Cursor, Editor};
 use crate::frame_name;
+use crate::icons::Icons;
 use crate::image_input::{self, ClipboardImage, ClipboardUnavailable, ClipboardWrite};
+use crate::link_popover::{self, Outcome};
 use crate::overlay::{self, Mapper};
 use crate::render::{MAX_TEXTURE_PIXELS, Renderer, Request, Update};
 use crate::text_editor;
@@ -26,6 +33,8 @@ const MARGIN: f32 = 96.0;
 /// Points moved by an arrow key press.
 const ARROW_STEP: f32 = 40.0;
 const TEXTURE: TextureOptions = TextureOptions::LINEAR;
+/// `HYPERLINK_TOOLTIP_DELAY`, seconds: hovering a link icon this long shows the link.
+const LINK_TOOLTIP_DELAY: f64 = 0.3;
 
 pub struct Canvas {
     pub view: View,
@@ -63,6 +72,17 @@ pub struct Canvas {
     pasted_text: bool,
     /// Why the last image paste, copy or cut failed, for the app to show.
     pub error: Option<String>,
+    /// Reads the clipboard's text for Paste in the context menu (tests put in their own).
+    pub read_text: Box<dyn FnMut() -> Option<String>>,
+    /// The right-click menu, while open, and the view it was opened in (it closes when the view
+    /// moves).
+    menu: Option<(ContextMenu, View)>,
+    /// The menu was opened in this frame's input.
+    menu_fresh: bool,
+    /// The link icon under the pointer and since when (egui time), for the tooltip.
+    link_tooltip: Option<(String, f64)>,
+    /// The link icons and the popover's buttons.
+    icons: Icons,
 }
 
 impl Canvas {
@@ -86,6 +106,11 @@ impl Canvas {
             paste_key_down: false,
             pasted_text: false,
             error: None,
+            read_text: Box::new(image_input::read_clipboard_text),
+            menu: None,
+            menu_fresh: false,
+            link_tooltip: None,
+            icons: Icons::default(),
         }
     }
 
@@ -134,6 +159,8 @@ impl Canvas {
         self.pan = None;
         self.captured = false;
         self.text_rect = None;
+        self.menu = None;
+        self.link_tooltip = None;
         match view {
             Some(view) => {
                 self.view = view;
@@ -177,7 +204,16 @@ impl Canvas {
             self.fit_follows_size = true;
         }
         editor.zoom = f64::from(self.view.zoom);
+        self.menu_fresh = false;
         self.interact(ui, &response, rect, doc, editor);
+        if self.menu.is_some_and(|(_, view)| view != self.view) {
+            self.menu = None;
+        }
+        if let Some(id) = editor.follow.take()
+            && let Some(link) = doc.element(&id).and_then(|e| e.link.clone())
+        {
+            self.follow_link(ui.ctx(), doc, &link);
+        }
 
         for frame in self.renderer.poll() {
             if self.texture.is_none() && !frame.request.fresh {
@@ -240,6 +276,7 @@ impl Canvas {
 
         let mapper = Mapper { view: self.view, origin: rect.min.to_vec2() };
         overlay::paint(&painter, &mapper, doc, editor, background);
+        overlay::link_icons(&painter, ui.ctx(), &mut self.icons, &mapper, doc);
         if let Some(session) = &mut editor.text {
             if let Some(out) = text_editor::show(ui.ctx(), &mapper, doc, session) {
                 self.text_rect = Some(out.rect);
@@ -261,8 +298,177 @@ impl Canvas {
             }
         }
         editor.sync_text(doc);
+        self.link_tooltip(ui.ctx(), &mapper, doc, editor);
+        self.link_popover(ui.ctx(), &mapper, doc, editor);
+        self.context_menu(ui, doc, editor);
 
         self.set_cursor(ui, &response, doc, editor, &painter);
+    }
+
+    /// The right-click menu, while open.
+    #[cfg(test)]
+    pub fn menu(&self) -> Option<ContextMenu> {
+        self.menu.map(|(menu, _)| menu)
+    }
+
+    /// Shows the right-click menu and runs what is chosen. A press anywhere else closes it.
+    fn context_menu(&mut self, ui: &Ui, doc: &mut Document, editor: &mut Editor) {
+        let Some((menu, _)) = self.menu else { return };
+        let shown = context_menu::show(ui.ctx(), &menu, doc);
+        let pressed_elsewhere = !self.menu_fresh
+            && ui.input(|i| {
+                i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !shown.rect.contains(p))
+            });
+        if let Some(action) = shown.chosen {
+            self.menu = None;
+            self.run_menu_action(ui, doc, editor, &menu, action);
+        } else if pressed_elsewhere {
+            self.menu = None;
+        }
+    }
+
+    /// Runs a context menu item, like its shortcut would.
+    fn run_menu_action(
+        &mut self,
+        ui: &Ui,
+        doc: &mut Document,
+        editor: &mut Editor,
+        menu: &ContextMenu,
+        action: Action,
+    ) {
+        match action {
+            Action::Cut => self.copy_or_cut(ui, doc, editor, true),
+            Action::Copy => self.copy_or_cut(ui, doc, editor, false),
+            Action::Paste => {
+                // Where the menu was opened.
+                editor.pointer = Some(menu.at);
+                if !self.paste_image(doc, editor, false)
+                    && let Some(text) = (self.read_text)()
+                {
+                    let centre = self.centre_in_scene();
+                    editor.paste(doc, &text, centre, f64::from(self.size.x / self.view.zoom), false);
+                }
+            }
+            Action::SelectAll => editor.command(doc, Command::SelectAll),
+            Action::UnlockAll => {
+                doc.unlock_all();
+            }
+            Action::Group => editor.command(doc, Command::Group),
+            Action::Ungroup => editor.command(doc, Command::Ungroup),
+            Action::SendBackward => {
+                doc.change_z_order(ZOrder::SendBackward);
+            }
+            Action::BringForward => {
+                doc.change_z_order(ZOrder::BringForward);
+            }
+            Action::SendToBack => {
+                doc.change_z_order(ZOrder::SendToBack);
+            }
+            Action::BringToFront => {
+                doc.change_z_order(ZOrder::BringToFront);
+            }
+            Action::Link => editor.command(doc, Command::EditLink),
+            Action::Duplicate => editor.command(doc, Command::Duplicate),
+            Action::ToggleLock => editor.command(doc, Command::ToggleElementLock),
+            Action::Delete => editor.command(doc, Command::Delete),
+        }
+    }
+
+    /// Follows a clicked link: web and mail links open in the system's browser or mail program
+    /// (`window.open`), links to an element of this drawing zoom to fit it (`scrollToContent`
+    /// with `fitToContent`, without the animation); anything else does nothing.
+    fn follow_link(&mut self, ctx: &Context, doc: &Document, link: &str) {
+        match doc.link_target(link) {
+            LinkTarget::Url(url) => ctx.open_url(OpenUrl::new_tab(url)),
+            LinkTarget::Elements(ids) => {
+                if let Some(r) = doc.common_bounds(&ids) {
+                    let scene =
+                        Rect::from_min_size(pos2(r.x as f32, r.y as f32), vec2(r.width as f32, r.height as f32));
+                    self.view = View::fit(scene, self.size);
+                    self.fit_follows_size = false;
+                    self.pending_fit = false;
+                }
+            }
+            LinkTarget::None => {}
+        }
+    }
+
+    /// The link of the icon under the pointer, after hovering it for `HYPERLINK_TOOLTIP_DELAY`
+    /// (`showHyperlinkTooltip`); "Go to target element" for a link into this drawing.
+    fn link_tooltip(&mut self, ctx: &Context, m: &Mapper, doc: &Document, editor: &Editor) {
+        let now = ctx.input(|i| i.time);
+        let hovered = editor.hovered_link().filter(|_| !editor.is_dragging() && self.menu.is_none());
+        match hovered {
+            Some(id) if self.link_tooltip.as_ref().is_none_or(|(t, _)| t != id) => {
+                self.link_tooltip = Some((id.to_string(), now));
+            }
+            Some(_) => {}
+            None => self.link_tooltip = None,
+        }
+        let Some((id, since)) = &self.link_tooltip else { return };
+        let wait = since + LINK_TOOLTIP_DELAY - now;
+        if wait > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            return;
+        }
+        let (Some(icon), Some(link)) =
+            (doc.link_icon(id, f64::from(m.view.zoom)), doc.element(id).and_then(|e| e.link.clone()))
+        else {
+            return;
+        };
+        let text = if icon.element_link { "Go to target element".to_string() } else { link };
+        let a = m.pt(Point::new(icon.rect.x, icon.rect.y));
+        let b = m.pt(Point::new(icon.rect.x + icon.rect.width, icon.rect.y + icon.rect.height));
+        crate::ui::island::tooltip(ctx, eframe::egui::Id::new("link-tooltip"), Rect::from_two_pos(a, b), &text);
+    }
+
+    /// The selected element's link popover: shown while the selection tool is idle, closed when
+    /// the selection changes, hidden after the pointer has been away for a moment (info mode).
+    fn link_popover(&mut self, ctx: &Context, m: &Mapper, doc: &mut Document, editor: &mut Editor) {
+        let Some(session) = &editor.link else { return };
+        if doc.link_subject().as_deref() != Some(session.element.as_str()) {
+            editor.finish_link(doc);
+            return;
+        }
+        if !link_popover::visible(editor.tool, editor.is_dragging(), self.menu.is_some()) {
+            return;
+        }
+        let Some(session) = &mut editor.link else { return };
+        let Some((outcome, _)) = link_popover::show(ctx, m, doc, session, &mut self.icons) else {
+            editor.link = None;
+            return;
+        };
+        if !session.editing {
+            let now = ctx.input(|i| i.time);
+            let pointer = ctx.input(|i| i.pointer.latest_pos());
+            let hide = pointer.is_none_or(|p| link_popover::should_hide(m, doc, &session.element, p));
+            if hide {
+                let at = *session.hide_at.get_or_insert(now + link_popover::AUTO_HIDE_TIMEOUT);
+                if now >= at && outcome.is_none() {
+                    editor.link = None;
+                    return;
+                }
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - now).max(0.0)));
+            } else {
+                session.hide_at = None;
+            }
+        }
+        match outcome {
+            Some(Outcome::Commit) => editor.commit_link(doc),
+            Some(Outcome::Cancel) => editor.cancel_link_edit(),
+            Some(Outcome::Edit) => {
+                editor.open_link_editor(doc);
+            }
+            Some(Outcome::Remove) => editor.remove_link(doc),
+            Some(Outcome::Open) => {
+                if let Some(link) =
+                    editor.link.as_ref().and_then(|s| doc.element(&s.element)).and_then(|e| e.link.clone())
+                {
+                    self.follow_link(ctx, doc, &link);
+                }
+            }
+            None => {}
+        }
     }
 
     /// The mouse cursor and the eraser's circle.
@@ -306,7 +512,10 @@ impl Canvas {
         editor: &mut Editor,
     ) {
         let ctx = ui.ctx();
-        let keyboard_free = !ctx.wants_keyboard_input() && !editor.is_editing_text() && editor.frame_name.is_none();
+        let keyboard_free = !ctx.wants_keyboard_input()
+            && !editor.is_editing_text()
+            && editor.frame_name.is_none()
+            && !editor.is_editing_link();
         let image_paste = self.paste_without_text(ui);
         if keyboard_free {
             self.keys(ui, doc, editor);
@@ -324,6 +533,23 @@ impl Canvas {
         let edit_mods = |m: &eframe::egui::Modifiers| Modifiers { shift: m.shift, alt: m.alt, ctrl: m.command };
         for event in events {
             match event {
+                // With the menu open a press only closes it; a right-click (re)opens it there.
+                Event::PointerButton { pos, button, pressed: true, .. }
+                    if self.pan.is_none()
+                        && !self.captured
+                        && over_canvas(pos)
+                        && (self.menu.is_some() || button == PointerButton::Secondary) =>
+                {
+                    self.menu = None;
+                    if button == PointerButton::Secondary {
+                        let p = to_scene(&self.view, pos);
+                        editor.zoom = f64::from(self.view.zoom);
+                        if let Some(kind) = editor.context_menu_at(doc, p) {
+                            self.menu = Some((ContextMenu { pos, at: p, kind }, self.view));
+                            self.menu_fresh = true;
+                        }
+                    }
+                }
                 Event::PointerButton { pos, button, pressed: true, modifiers }
                     if self.pan.is_none() && !self.captured && over_canvas(pos) =>
                 {
@@ -392,6 +618,13 @@ impl Canvas {
         });
         for (key, m) in presses {
             let plain = !m.command && !m.alt && !m.ctrl;
+            if self.menu.is_some() {
+                // The menu has the keyboard: Escape closes it, nothing reaches the drawing.
+                if key == Key::Escape {
+                    self.menu = None;
+                }
+                continue;
+            }
             if m.command {
                 match key {
                     Key::OpenBracket if m.alt || m.shift => {
@@ -407,6 +640,7 @@ impl Canvas {
                         doc.change_z_order(excalidraw_edit::ZOrder::BringForward);
                     }
                     Key::D if !m.alt => editor.command(doc, Command::Duplicate),
+                    Key::L if m.shift && !m.alt => editor.command(doc, Command::ToggleElementLock),
                     Key::G if m.shift && !m.alt => editor.command(doc, Command::Ungroup),
                     Key::G if !m.alt => editor.command(doc, Command::Group),
                     Key::A if !m.alt => editor.command(doc, Command::SelectAll),
@@ -514,6 +748,17 @@ impl Canvas {
         }
     }
 
+    /// Copies the selection to the clipboard and, for a cut, deletes it, but only once it is known
+    /// to be on the clipboard.
+    fn copy_or_cut(&mut self, ui: &Ui, doc: &mut Document, editor: &mut Editor, cut: bool) {
+        let Some(text) = editor.copy(doc) else { return };
+        if !cut {
+            self.put_on_clipboard(ui, text, "Couldn't copy: the clipboard refused it.");
+        } else if self.put_on_clipboard(ui, text, "Couldn't cut: the clipboard refused it, so nothing was removed.") {
+            editor.cut(doc);
+        }
+    }
+
     /// Copy, cut and paste. egui turns the platform's shortcuts into these events and reads the
     /// system clipboard's text for the paste; an image is read here. Like `pasteFromClipboard`,
     /// an image on the clipboard wins over text that comes with it.
@@ -534,23 +779,8 @@ impl Canvas {
         });
         for event in events {
             match event {
-                Event::Copy => {
-                    if let Some(text) = editor.copy(doc) {
-                        self.put_on_clipboard(ui, text, "Couldn't copy: the clipboard refused it.");
-                    }
-                }
-                // The selection is deleted only once it is known to be on the clipboard.
-                Event::Cut => {
-                    if let Some(text) = editor.copy(doc)
-                        && self.put_on_clipboard(
-                            ui,
-                            text,
-                            "Couldn't cut: the clipboard refused it, so nothing was removed.",
-                        )
-                    {
-                        editor.cut(doc);
-                    }
-                }
+                Event::Copy => self.copy_or_cut(ui, doc, editor, false),
+                Event::Cut => self.copy_or_cut(ui, doc, editor, true),
                 Event::Paste(text) if !self.paste_image(doc, editor, false) => {
                     let centre = self.centre_in_scene();
                     editor.paste(doc, &text, centre, f64::from(self.size.x / self.view.zoom), plain);
@@ -636,6 +866,8 @@ mod tests {
         cover: bool,
         /// What the app last put on the clipboard.
         copied: Option<String>,
+        /// URLs the app asked the system to open.
+        opened: Vec<String>,
     }
 
     impl Harness {
@@ -653,6 +885,7 @@ mod tests {
             // Never the real clipboard: what is on it must not change the tests.
             canvas.read_image = Box::new(|| Ok(None));
             canvas.write_text = Box::new(|_| ClipboardWrite::Written);
+            canvas.read_text = Box::new(|| None);
             let mut h = Self {
                 ctx,
                 canvas,
@@ -663,6 +896,7 @@ mod tests {
                 modifiers: EguiModifiers::NONE,
                 cover: false,
                 copied: None,
+                opened: Vec::new(),
             };
             // Two frames: the first lays the canvas out, the second can hit-test against it.
             h.frame(vec![]);
@@ -692,8 +926,10 @@ mod tests {
                 }
             });
             for command in output.platform_output.commands {
-                if let eframe::egui::OutputCommand::CopyText(text) = command {
-                    self.copied = Some(text);
+                match command {
+                    eframe::egui::OutputCommand::CopyText(text) => self.copied = Some(text),
+                    eframe::egui::OutputCommand::OpenUrl(open) => self.opened.push(open.url),
+                    _ => {}
                 }
             }
         }
@@ -739,6 +975,34 @@ mod tests {
         fn key(&mut self, key: Key) {
             let m = self.modifiers;
             self.key_with(key, m);
+        }
+
+        fn right_click(&mut self, at: Pos2) {
+            self.hover(at);
+            self.press(PointerButton::Secondary, at, true);
+            self.press(PointerButton::Secondary, at, false);
+        }
+
+        /// The middle of the context menu's item labelled `label`.
+        fn menu_item(&self, label: &str) -> Pos2 {
+            let menu = self.canvas.menu().expect("the menu is open");
+            let rect = self.ctx.memory(|m| m.area_rect(eframe::egui::Id::new("canvas-context-menu"))).unwrap();
+            let mut y = rect.top() + 1.0 + f32::from(crate::ui::POPOVER_PADDING);
+            for entry in context_menu::entries(menu.kind, &self.doc) {
+                match entry {
+                    context_menu::Entry::Item { label: l, .. } if l == label => return pos2(rect.center().x, y + 16.0),
+                    context_menu::Entry::Item { .. } => y += 32.0,
+                    context_menu::Entry::Separator => y += 9.0,
+                }
+            }
+            panic!("no {label:?} in the menu");
+        }
+
+        /// Where the link icon of `id` is on the canvas.
+        fn link_icon(&self, id: &str) -> Pos2 {
+            let icon = self.doc.link_icon(id, f64::from(self.canvas.view.zoom)).expect("an icon");
+            let c = icon.rect.center();
+            self.on_canvas(pos2(c.x as f32, c.y as f32))
         }
 
         fn scene_under(&self, canvas_point: Pos2) -> Pos2 {
@@ -1283,5 +1547,190 @@ mod tests {
         h.press(PointerButton::Primary, pos2(100.0, 30.0), true);
         assert!(h.editor.is_dragging());
         h.press(PointerButton::Primary, pos2(100.0, 30.0), false);
+    }
+
+    #[test]
+    fn right_click_selects_and_the_menu_runs_the_chosen_item() {
+        let mut h = Harness::new();
+        let inside = h.on_canvas(pos2(400.0, 200.0));
+        h.right_click(inside);
+        assert_eq!(h.doc.selection(), ["a"], "right-click selects what is under it");
+        assert_eq!(h.canvas.menu().unwrap().kind, context_menu::MenuKind::Element);
+        assert!(!h.editor.is_dragging(), "the right button starts no gesture");
+        // Escape closes it; the selection stays.
+        h.key(Key::Escape);
+        assert!(h.canvas.menu().is_none());
+        assert_eq!(h.doc.selection(), ["a"]);
+
+        // A click elsewhere only closes it: the drawing doesn't see the click.
+        h.right_click(inside);
+        h.click(pos2(20.0, 580.0));
+        assert!(h.canvas.menu().is_none());
+        assert_eq!(h.doc.selection(), ["a"], "the click on empty canvas didn't deselect");
+
+        // Copy, then Delete, from the menu.
+        h.right_click(inside);
+        h.click(h.menu_item("Copy"));
+        assert!(h.copied.take().is_some_and(|c| c.contains("excalidraw/clipboard")));
+        h.right_click(inside);
+        h.click(h.menu_item("Delete"));
+        assert!(h.canvas.menu().is_none());
+        assert!(h.doc.element("a").unwrap().is_deleted);
+        assert!(!h.editor.is_dragging(), "the click on the item didn't reach the canvas");
+        h.key_with(Key::Z, EguiModifiers::COMMAND);
+        assert!(!h.doc.element("a").unwrap().is_deleted);
+    }
+
+    #[test]
+    fn the_canvas_menu_pastes_where_it_was_opened_and_selects_all() {
+        let mut h = Harness::new();
+        h.key_with(Key::A, EguiModifiers::COMMAND);
+        h.frame(vec![Event::Copy]);
+        let copied = h.copied.take().unwrap();
+        h.key(Key::Escape);
+        h.canvas.read_text = Box::new(move || Some(copied.clone()));
+
+        let empty = pos2(200.0, 560.0);
+        h.right_click(empty);
+        assert_eq!(h.canvas.menu().unwrap().kind, context_menu::MenuKind::Canvas);
+        assert!(h.doc.selection().is_empty(), "nothing under the pointer, nothing selected");
+        let scene = h.scene_under(empty);
+        h.click(h.menu_item("Paste"));
+        let [id] = h.doc.selection() else { panic!("the pasted element is selected") };
+        let pasted = h.doc.element(id).unwrap();
+        let centre = pos2((pasted.x + pasted.width / 2.0) as f32, (pasted.y + pasted.height / 2.0) as f32);
+        assert!(close(centre, scene), "pasted at {centre:?}, menu opened at {scene:?}");
+
+        h.key(Key::Escape);
+        // Away from the pasted copy.
+        h.right_click(pos2(780.0, 60.0));
+        h.click(h.menu_item("Select all"));
+        assert_eq!(h.doc.selection().len(), 2);
+    }
+
+    #[test]
+    fn locked_elements_are_unlocked_from_the_menu() {
+        let mut h = Harness::new();
+        let inside = h.on_canvas(pos2(400.0, 200.0));
+        h.click(inside);
+        h.key_with(Key::L, EguiModifiers { shift: true, ..EguiModifiers::COMMAND });
+        assert!(h.doc.element("a").unwrap().locked, "Cmd+Shift+L locks");
+        h.key(Key::Escape);
+        h.frames(40); // Not a double click.
+        h.click(inside);
+        assert!(h.doc.selection().is_empty(), "a click passes through a locked element");
+
+        // Right-click still finds it, and offers Unlock.
+        h.right_click(inside);
+        assert_eq!(h.doc.selection(), ["a"]);
+        h.click(h.menu_item("Unlock"));
+        assert!(!h.doc.element("a").unwrap().locked);
+
+        // Or, with nothing selected, Unlock all from the canvas menu.
+        h.right_click(inside);
+        h.click(h.menu_item("Lock"));
+        h.key(Key::Escape);
+        h.right_click(pos2(20.0, 580.0));
+        h.click(h.menu_item("Unlock all"));
+        assert!(!h.doc.element("a").unwrap().locked);
+        assert_eq!(h.doc.selection(), ["a"], "what was unlocked is selected");
+    }
+
+    #[test]
+    fn add_link_from_the_menu_and_click_the_icon_to_open_it() {
+        let mut h = Harness::new();
+        let inside = h.on_canvas(pos2(400.0, 200.0));
+        h.right_click(inside);
+        h.click(h.menu_item("Add link"));
+        assert!(h.editor.is_editing_link());
+        h.frames(2);
+        h.frame(vec![Event::Text("https://excalidraw.com".into())]);
+        h.key(Key::Enter);
+        assert_eq!(h.doc.element("a").unwrap().link.as_deref(), Some("https://excalidraw.com"));
+        assert!(!h.editor.is_editing_link(), "Enter keeps it and shows the link");
+        assert!(h.editor.text.is_none(), "Enter didn't also edit the shape's text");
+
+        // Deselected, the element shows its link icon; hovering it shows the link, a click opens it.
+        h.key(Key::Escape);
+        h.key(Key::Escape);
+        assert!(h.doc.selection().is_empty());
+        let icon = h.link_icon("a");
+        h.hover(icon);
+        h.frames(30);
+        assert!(h.ctx.memory(|m| m.area_rect(eframe::egui::Id::new("link-tooltip"))).is_some(), "the tooltip");
+        h.click(icon);
+        assert_eq!(h.opened, ["https://excalidraw.com"]);
+        assert!(h.doc.selection().is_empty(), "a click on the icon doesn't select");
+
+        // One undo removes the link again.
+        h.key_with(Key::Z, EguiModifiers::COMMAND);
+        assert_eq!(h.doc.element("a").unwrap().link, None);
+    }
+
+    #[test]
+    fn links_that_are_not_web_or_mail_are_never_opened() {
+        let mut h = Harness::new();
+        for link in ["javascript:alert(1)", "file:///etc/passwd", "[[Obsidian note]]", "/usr/bin/true"] {
+            h.doc.set_link("a", link);
+            h.frames(1);
+            h.click(h.link_icon("a"));
+            assert!(h.opened.is_empty(), "{link} was opened");
+        }
+        h.doc.set_link("a", "mailto:someone@example.com");
+        h.frames(1);
+        h.click(h.link_icon("a"));
+        assert_eq!(h.opened, ["mailto:someone@example.com"]);
+    }
+
+    #[test]
+    fn a_link_to_an_element_of_the_drawing_zooms_to_it() {
+        let mut h = Harness::new();
+        h.doc = Document::load_str(
+            r##"{"type":"excalidraw","version":2,"elements":[
+            {"id":"a","type":"rectangle","x":0,"y":0,"width":100,"height":100,"strokeColor":"#000","backgroundColor":"#ffc9c9",
+            "fillStyle":"solid","strokeWidth":2,"roughness":0,"opacity":100,"angle":0,"seed":1,"groupIds":[],"link":null,"locked":false},
+            {"id":"b","type":"rectangle","x":2000,"y":1000,"width":100,"height":100,"strokeColor":"#000","backgroundColor":"#ffc9c9",
+            "fillStyle":"solid","strokeWidth":2,"roughness":0,"opacity":100,"angle":0,"seed":2,"groupIds":[],
+            "link":"https://excalidraw.com/?element=a","locked":false}],"appState":{}}"##,
+        )
+        .unwrap();
+        h.canvas.fit();
+        h.frames(2);
+        assert!(h.doc.link_icon("b", 1.0).unwrap().element_link, "drawn as an element link");
+        h.click(h.link_icon("b"));
+        assert!(h.opened.is_empty(), "not handed to the browser");
+        assert_eq!(h.canvas.view.zoom, 1.0, "fitted to a (no closer than 100%)");
+        assert!(close(h.on_canvas(pos2(50.0, 50.0)), pos2(400.0, 300.0)), "a is in the middle");
+    }
+
+    #[test]
+    fn the_popover_of_the_selected_element_removes_its_link() {
+        let mut h = Harness::new();
+        h.doc.set_link("a", "https://excalidraw.com");
+        let inside = h.on_canvas(pos2(400.0, 200.0));
+        h.click(inside);
+        assert_eq!(h.doc.selection(), ["a"]);
+        h.hover(inside + vec2(5.0, 5.0));
+        h.frames(1);
+        let session = h.editor.link.as_ref().expect("hovering the selected element shows its link");
+        assert!(!session.editing);
+        let popover = h.ctx.memory(|m| m.area_rect(eframe::egui::Id::new("link-popover"))).unwrap();
+        // Remove is the rightmost button.
+        let remove = pos2(popover.right() - 1.0 - 5.0 - 16.0, popover.center().y);
+        h.click(remove);
+        assert_eq!(h.doc.element("a").unwrap().link, None);
+        assert!(h.doc.serialize().unwrap().contains(r#""link":null"#));
+        assert!(h.editor.link.is_none());
+        assert_eq!(h.doc.selection(), ["a"], "the click stayed in the popover");
+
+        // Escape in the editor leaves the link as it was.
+        h.doc.set_link("a", "https://excalidraw.com");
+        h.editor.command(&mut h.doc, Command::EditLink);
+        h.frames(2);
+        h.frame(vec![Event::Text("https://other.example".into())]);
+        h.key(Key::Escape);
+        assert!(!h.editor.is_editing_link());
+        assert_eq!(h.doc.element("a").unwrap().link.as_deref(), Some("https://excalidraw.com"));
+        assert_eq!(h.doc.selection(), ["a"], "the Escape was the editor's");
     }
 }

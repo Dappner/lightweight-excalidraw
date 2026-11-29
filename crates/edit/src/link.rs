@@ -134,6 +134,28 @@ impl Document {
         }
     }
 
+    /// Where the link popover of element `id` hangs from (`getCoordsForPopover`): the middle of
+    /// the element's top edge, in scene units.
+    pub fn link_popover_anchor(&self, id: &str) -> Option<Point> {
+        let el = self.element(id).filter(|e| !e.is_deleted)?;
+        let [x1, y1, ..] = self.abs_coords(el);
+        Some(Point::new(x1 + el.width / 2.0, y1))
+    }
+
+    /// The scene-space half of `shouldHideLinkPopup`: whether `p` is over element `id`'s bounding
+    /// box (`hitElementBoundingBox`) or in the band above it that leads up to the popover, which
+    /// is `space_above` scene units high (`SPACE_BOTTOM`, which Excalidraw applies in scene
+    /// units here). The popover itself is tested by the caller, on screen.
+    pub fn link_popover_keeps_open(&self, id: &str, p: Point, space_above: f64) -> bool {
+        let Some(el) = self.element(id).filter(|e| !e.is_deleted) else { return false };
+        let [bx1, by1, bx2, by2] = self.element_bounds(el);
+        if p.x >= bx1 && p.x <= bx2 && p.y >= by1 && p.y <= by2 {
+            return true;
+        }
+        let [x1, y1, x2, ..] = self.abs_coords(el);
+        p.x >= x1 && p.x <= x2 && p.y >= y1 - space_above && p.y <= y1
+    }
+
     /// `getElementsFromId`: the live element with id `id`, or the members of group `id`.
     fn elements_for_link_id(&self, id: &str) -> Vec<String> {
         self.elements()

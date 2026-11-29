@@ -7,7 +7,9 @@
 //! `onPointerMoveFromPointerDownHandler`, `onPointerUpFromPointerDownHandler`,
 //! `handleCanvasDoubleClick`, `handleTextOnPointerDown`, `handleSelectionOnPointerDown`) for the
 //! 0.18 line. Groups are selected whole; a double-click (or Cmd/Ctrl-click) enters a group so its
-//! members can be picked one level at a time (see `excalidraw_edit::groups`).
+//! members can be picked one level at a time (see `excalidraw_edit::groups`). Right-click selects
+//! like `handleCanvasContextMenu`; a press on an element's link icon follows the link on release
+//! (`redirectToLink`), and hovering the selected element shows its link (`Hyperlink.tsx`).
 
 use std::collections::HashSet;
 
@@ -17,6 +19,7 @@ use excalidraw_edit::{
     Point, PointDragGesture, Rect, ResizeGesture, RotateGesture, ShapeTool, TextEdit, TextTarget,
 };
 
+use crate::context_menu::MenuKind;
 use crate::cursors::{self, Handle};
 use crate::frame_name::FrameNameSession;
 use crate::tool::{HintContext, Tool};
@@ -27,6 +30,8 @@ const LINE_START_THRESHOLD: f64 = 10.0;
 /// Two clicks this close in time (seconds) and space (screen points) make a double click.
 const DOUBLE_CLICK_TIME: f64 = 0.45;
 const DOUBLE_CLICK_DISTANCE: f64 = 8.0;
+/// `DRAGGING_THRESHOLD` (screen points): a press on a link icon that moved further is not a click.
+const DRAGGING_THRESHOLD: f64 = 10.0;
 
 /// What the pointer is doing between a press and the release.
 #[derive(Debug)]
@@ -75,6 +80,26 @@ enum Gesture {
         last: Point,
         hits: Vec<String>,
     },
+    /// Pressed on the link icon of `element`: released there without dragging, the link is
+    /// followed.
+    LinkPress {
+        element: String,
+        down: Point,
+    },
+}
+
+/// The link popover of the one selected element (`showHyperlinkPopup`): showing its link
+/// (`"info"`) or editing it (`"editor"`).
+#[derive(Debug)]
+pub struct LinkSession {
+    pub element: String,
+    pub editing: bool,
+    /// The field's content while editing.
+    pub text: String,
+    /// Just opened for editing: the field still has to take the keyboard focus.
+    pub fresh: bool,
+    /// When the shown link hides, the pointer having moved away (seconds, egui time).
+    pub hide_at: Option<f64>,
 }
 
 /// An open text editor.
@@ -111,6 +136,10 @@ pub enum Command {
     Group,
     /// Cmd+Shift+G.
     Ungroup,
+    /// Cmd+Shift+L: lock or unlock the selection.
+    ToggleElementLock,
+    /// Cmd+K (or the context menu): add or edit the selected element's link.
+    EditLink,
 }
 
 /// What the mouse cursor should look like.
@@ -137,6 +166,12 @@ pub struct Editor {
     pending_double: bool,
     /// The last pointer position in scene units.
     pub pointer: Option<Point>,
+    /// The element whose link icon is under the pointer.
+    hover_link: Option<String>,
+    /// The link popover, if open.
+    pub link: Option<LinkSession>,
+    /// An element whose link was clicked: the canvas follows it.
+    pub follow: Option<String>,
 }
 
 impl Default for Editor {
@@ -152,6 +187,9 @@ impl Default for Editor {
             last_click: None,
             pending_double: false,
             pointer: None,
+            hover_link: None,
+            link: None,
+            follow: None,
         }
     }
 }
@@ -251,6 +289,10 @@ impl Editor {
             self.finish_text(doc);
         }
         self.finish_frame_name(doc);
+        if tool != Tool::Selection {
+            // The popover hides when another tool is picked.
+            self.finish_link(doc);
+        }
         self.cancel(doc);
         if tool != Tool::Selection && tool != self.tool {
             doc.clear_selection();
@@ -265,6 +307,9 @@ impl Editor {
         self.text = None;
         self.frame_name = None;
         self.hover = HoverTarget::Nothing;
+        self.hover_link = None;
+        self.link = None;
+        self.follow = None;
     }
 
     /// Abandons the gesture in progress, rolling back its changes.
@@ -287,6 +332,7 @@ impl Editor {
             self.finish_text(doc);
         }
         self.finish_frame_name(doc);
+        self.finish_link(doc);
         let double = self.last_click.take().is_some_and(|(t, at)| {
             time - t <= DOUBLE_CLICK_TIME && distance(at, p) * self.zoom <= DOUBLE_CLICK_DISTANCE
         });
@@ -316,7 +362,16 @@ impl Editor {
     }
 
     fn select_down(&mut self, doc: &mut Document, p: Point, m: Modifiers) {
-        match doc.hover_target(p, self.zoom) {
+        let target = doc.hover_target(p, self.zoom);
+        // A link icon (only unselected elements have one, so never over a handle of the selection).
+        if !matches!(target, HoverTarget::Handle(_) | HoverTarget::LinearPoint { .. })
+            && let Some(element) = doc.link_at(p, self.zoom)
+        {
+            self.pending_double = false;
+            self.gesture = Gesture::LinkPress { element, down: p };
+            return;
+        }
+        match target {
             HoverTarget::Handle(HandleKind::Rotation) => {
                 if let Some(g) = doc.begin_rotate(p) {
                     self.gesture = Gesture::Rotate(g);
@@ -395,7 +450,7 @@ impl Editor {
         self.pointer = Some(p);
         let zoom = self.zoom;
         match &mut self.gesture {
-            Gesture::None => {}
+            Gesture::None | Gesture::LinkPress { .. } => {}
             Gesture::Press { no_drag: true, .. } => {}
             Gesture::Press { down, alt, moved, frame_highlight, .. } => {
                 if moved.is_none() {
@@ -492,6 +547,12 @@ impl Editor {
                     doc.delete(&hits);
                 }
             }
+            Gesture::LinkPress { element, down } => {
+                // `redirectToLink`: pressed and released on the icon, without dragging.
+                if distance(down, p) * zoom <= DRAGGING_THRESHOLD && doc.link_at(p, zoom).as_deref() == Some(&element) {
+                    self.follow = Some(element);
+                }
+            }
         }
     }
 
@@ -511,12 +572,111 @@ impl Editor {
             Tool::Selection | Tool::Text => doc.hover_target(p, self.zoom),
             _ => HoverTarget::Nothing,
         };
+        self.hover_link = if self.tool == Tool::Selection { doc.link_at(p, self.zoom) } else { None };
+        // `handleCanvasPointerMove`: hovering the selected element that has a link shows it.
+        if self.hover_link.is_none()
+            && self.link.is_none()
+            && self.tool == Tool::Selection
+            && let Some(id) = doc.link_subject()
+            && doc.element(&id).is_some_and(|e| e.link.as_deref().is_some_and(|l| !l.is_empty()))
+            && doc.element_at(p, self.zoom, false).as_deref() == Some(id.as_str())
+        {
+            self.link =
+                Some(LinkSession { element: id, editing: false, text: String::new(), fresh: false, hide_at: None });
+        }
     }
 
     /// The pointer left the canvas.
     pub fn pointer_left(&mut self) {
         self.pointer = None;
         self.hover = HoverTarget::Nothing;
+        self.hover_link = None;
+    }
+
+    /// The element whose link icon is under the pointer.
+    pub fn hovered_link(&self) -> Option<&str> {
+        self.hover_link.as_deref()
+    }
+
+    // ---- context menu ----
+
+    /// A right-click at `p` (`handleCanvasContextMenu`): an element there (locked ones too) that
+    /// isn't selected becomes the selection, with its groups; then the element menu is for that
+    /// element or a press inside the selection, the canvas menu otherwise. `None` (no menu) during
+    /// a drag.
+    pub fn context_menu_at(&mut self, doc: &mut Document, p: Point) -> Option<MenuKind> {
+        if self.is_dragging() {
+            return None;
+        }
+        if self.text.is_some() {
+            self.finish_text(doc);
+        }
+        self.finish_frame_name(doc);
+        self.finish_link(doc);
+        self.pointer = Some(p);
+        let hit = doc.context_menu_target(p, self.zoom);
+        let in_selection = !doc.selection().is_empty() && doc.hits_selection_box(p, self.zoom);
+        if let Some(id) = &hit
+            && !doc.selection().contains(id)
+        {
+            doc.set_selection(std::slice::from_ref(id));
+        }
+        Some(if hit.is_some() || in_selection { MenuKind::Element } else { MenuKind::Canvas })
+    }
+
+    // ---- links ----
+
+    /// Opens the link editor for the one selected element (`actionLink`). Returns whether it
+    /// did: not with zero or several elements selected, while text is edited or dragged, or when
+    /// it is open already.
+    pub fn open_link_editor(&mut self, doc: &mut Document) -> bool {
+        if self.is_dragging() || self.text.is_some() || self.link.as_ref().is_some_and(|l| l.editing) {
+            return false;
+        }
+        self.finish_frame_name(doc);
+        let Some(element) = doc.link_subject() else { return false };
+        let text = doc.element(&element).and_then(|e| e.link.clone()).unwrap_or_default();
+        self.link = Some(LinkSession { element, editing: true, text, fresh: true, hide_at: None });
+        true
+    }
+
+    /// Whether the link editor is open.
+    pub fn is_editing_link(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| l.editing)
+    }
+
+    /// Keeps what was typed into the link editor (`handleSubmit`) and goes back to showing the
+    /// link (`showHyperlinkPopup: "info"`).
+    pub fn commit_link(&mut self, doc: &mut Document) {
+        if let Some(session) = &mut self.link
+            && session.editing
+        {
+            doc.set_link(&session.element, &session.text);
+            session.editing = false;
+            session.hide_at = None;
+        }
+    }
+
+    /// Leaves the link editor without changing the link.
+    pub fn cancel_link_edit(&mut self) {
+        if let Some(session) = &mut self.link {
+            session.editing = false;
+            session.hide_at = None;
+        }
+    }
+
+    /// Closes the popover, keeping what was typed into the editor (Excalidraw submits when the
+    /// editor goes away).
+    pub fn finish_link(&mut self, doc: &mut Document) {
+        self.commit_link(doc);
+        self.link = None;
+    }
+
+    /// The popover's Remove button (`handleRemove`): `link: null`, and the popover closes.
+    pub fn remove_link(&mut self, doc: &mut Document) {
+        if let Some(session) = self.link.take() {
+            doc.set_link(&session.element, "");
+        }
     }
 
     // ---- double click, text ----
@@ -636,6 +796,12 @@ impl Editor {
             }
             Command::Ungroup => {
                 doc.ungroup_selection();
+            }
+            Command::ToggleElementLock => {
+                doc.toggle_lock_selection();
+            }
+            Command::EditLink => {
+                self.open_link_editor(doc);
             }
             Command::Enter => {
                 if let [id] = doc.selection() {
@@ -781,6 +947,7 @@ impl Editor {
         match self.tool {
             Tool::Hand => Cursor::Icon(CursorIcon::Grab),
             Tool::Eraser => Cursor::Eraser,
+            Tool::Selection if self.hover_link.is_some() => Cursor::Icon(CursorIcon::PointingHand),
             Tool::Selection => match &self.hover {
                 HoverTarget::Handle(kind) => handle_cursor(*kind),
                 HoverTarget::LinearPoint { .. } => Cursor::Icon(CursorIcon::PointingHand),
@@ -1490,5 +1657,69 @@ mod tests {
         let hint = crate::tool::hint(&r.ed.hint_context(&r.doc));
         assert!(hint.unwrap().contains("hold ALT to resize from the center"));
         r.up(se, NONE);
+    }
+
+    #[test]
+    fn right_click_selects_like_handle_canvas_context_menu() {
+        let mut r = Rig::new(&[0.0, 200.0, 400.0]);
+        r.doc.set_selection(&["a".into(), "b".into()]);
+        r.doc.group_selection();
+        r.doc.clear_selection();
+        // On a grouped element: the whole group, and the element menu.
+        assert_eq!(r.ed.context_menu_at(&mut r.doc, at(50.0, 50.0)), Some(MenuKind::Element));
+        assert_eq!(r.selected(), ["a", "b"]);
+        // Inside the selection but on no element: still the element menu, selection kept.
+        assert_eq!(r.ed.context_menu_at(&mut r.doc, at(150.0, 50.0)), Some(MenuKind::Element));
+        assert_eq!(r.selected(), ["a", "b"]);
+        // On another element: it alone.
+        assert_eq!(r.ed.context_menu_at(&mut r.doc, at(450.0, 50.0)), Some(MenuKind::Element));
+        assert_eq!(r.selected(), ["c"]);
+        // On empty canvas: the canvas menu; the selection is left alone.
+        assert_eq!(r.ed.context_menu_at(&mut r.doc, at(800.0, 800.0)), Some(MenuKind::Canvas));
+        assert_eq!(r.selected(), ["c"]);
+        // Not in the middle of a drag.
+        r.down(at(450.0, 50.0), NONE);
+        assert_eq!(r.ed.context_menu_at(&mut r.doc, at(50.0, 50.0)), None);
+        r.up(at(450.0, 50.0), NONE);
+    }
+
+    #[test]
+    fn a_click_on_a_link_icon_follows_the_link_without_selecting() {
+        let mut r = Rig::new(&[0.0]);
+        r.doc.set_link("a", "https://excalidraw.com");
+        let icon = r.doc.link_icon("a", 1.0).unwrap().rect.center();
+        r.ed.pointer_hover(&r.doc, icon);
+        assert_eq!(r.ed.hovered_link(), Some("a"));
+        assert_eq!(r.ed.cursor(&r.doc, false), Cursor::Icon(CursorIcon::PointingHand));
+        r.click(icon, NONE);
+        assert_eq!(r.ed.follow.take().as_deref(), Some("a"));
+        assert!(r.selected().is_empty());
+        // Dragged off the icon: not a click.
+        r.drag(icon, at(icon.x + 40.0, icon.y + 40.0), NONE);
+        assert_eq!(r.ed.follow, None);
+        // Selected, the element has no icon to click (its resize handle is there).
+        r.click(at(50.0, 50.0), NONE);
+        r.click(icon, NONE);
+        assert_eq!(r.ed.follow, None);
+    }
+
+    #[test]
+    fn the_link_editor_opens_for_one_element_and_commits_or_cancels() {
+        let mut r = Rig::new(&[0.0, 200.0]);
+        assert!(!r.ed.open_link_editor(&mut r.doc), "nothing selected");
+        r.ed.command(&mut r.doc, Command::SelectAll);
+        assert!(!r.ed.open_link_editor(&mut r.doc), "two selected");
+        r.click(at(50.0, 50.0), NONE);
+        r.ed.command(&mut r.doc, Command::EditLink);
+        assert!(r.ed.is_editing_link());
+        r.ed.link.as_mut().unwrap().text = "excalidraw.com".into();
+        r.ed.cancel_link_edit();
+        assert_eq!(r.doc.element("a").unwrap().link, None, "cancelled");
+        r.ed.command(&mut r.doc, Command::EditLink);
+        r.ed.link.as_mut().unwrap().text = "excalidraw.com".into();
+        // A press on the canvas keeps what was typed.
+        r.click(at(500.0, 500.0), NONE);
+        assert_eq!(r.doc.element("a").unwrap().link.as_deref(), Some("excalidraw.com"));
+        assert!(r.ed.link.is_none());
     }
 }

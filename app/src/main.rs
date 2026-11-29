@@ -2,6 +2,7 @@ mod app;
 mod autopilot;
 mod canvas;
 mod config;
+mod context_menu;
 mod cursors;
 mod editor;
 #[cfg(target_os = "macos")]
@@ -10,6 +11,7 @@ mod frame_name;
 mod gallery;
 mod icons;
 mod image_input;
+mod link_popover;
 #[cfg(target_os = "macos")]
 mod memory;
 #[cfg(target_os = "macos")]

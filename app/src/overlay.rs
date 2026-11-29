@@ -10,6 +10,7 @@ use eframe::egui::{Color32, CornerRadius, Painter, Pos2, Shape, Stroke, StrokeKi
 use excalidraw_edit::{Document, Element, HandleKind, OrientedRect, Point, SelectionOverlay};
 
 use crate::editor::Editor;
+use crate::icons::{Glyph, Icons};
 use crate::tool::Tool;
 use crate::view::View;
 
@@ -39,6 +40,8 @@ const FRAME_HIGHLIGHT_WIDTH: f32 = 2.0;
 const FRAME_HIGHLIGHT_RADIUS: f64 = 8.0;
 /// `DEFAULT_TRANSFORM_HANDLE_SPACING * 2`: padding of the box around an element to highlight.
 const BOX_HIGHLIGHT_PADDING: f64 = 4.0;
+/// The link icon's stroke (`#1971c2`, in `EXTERNAL_LINK_IMG` and `ELEMENT_LINK_IMG`).
+const LINK_ICON: Color32 = Color32::from_rgb(0x19, 0x71, 0xc2);
 /// Eraser cursor circle radius, as in `setEraserCursor`.
 const ERASER_RADIUS: f32 = 5.0;
 
@@ -133,6 +136,30 @@ fn selection_overlay(
     }
     for handle in overlay.linear_handles.iter().filter(|h| !h.is_midpoint) {
         painter.circle(m.pt(handle.point), POINT_RADIUS, POINT_FILL, Stroke::new(1.0_f32, POINT_STROKE));
+    }
+}
+
+/// The link icons of the linked elements that are not selected (`renderLinkIcon`): a white
+/// square [`excalidraw_edit::link::DEFAULT_LINK_SIZE`] points wide with the external-link icon (or
+/// the element-link arrow), turned with the element. Excalidraw draws them on its static canvas
+/// right after each element; here they are drawn over the scene with the rest of the overlay, so
+/// an element on top doesn't cover another's icon. Never part of an export.
+pub fn link_icons(painter: &Painter, ctx: &eframe::egui::Context, icons: &mut Icons, m: &Mapper, doc: &Document) {
+    use eframe::egui::{Mesh, Rect, emath::Rot2};
+    for (_, icon) in doc.link_icons(f64::from(m.zoom())) {
+        let center = m.pt(icon.rect.center());
+        let size = icon.rect.width as f32 * m.zoom();
+        let rect = Rect::from_center_size(center, Vec2::splat(size));
+        let turn = Rot2::from_angle(icon.angle as f32);
+        let mut back = Mesh::default();
+        back.add_colored_rect(rect, Color32::WHITE);
+        back.rotate(turn, center);
+        painter.add(back);
+        let glyph = if icon.element_link { Glyph::ElementLink } else { Glyph::ExternalLink };
+        let mut front = Mesh::with_texture(icons.get(ctx, glyph, false, LINK_ICON).id());
+        front.add_rect_with_uv(rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        front.rotate(turn, center);
+        painter.add(front);
     }
 }
 

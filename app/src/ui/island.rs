@@ -164,18 +164,65 @@ impl<'a> IconButton<'a> {
     }
 }
 
+/// Width of the rows of island menus.
+pub const MENU_WIDTH: f32 = 220.0;
+/// `$oc-red-7` and `$oc-red-6`: a dangerous menu item's label, and its background while hovered
+/// (`.context-menu-item.dangerous`).
+const DANGER: Color32 = Color32::from_rgb(0xf0, 0x3e, 0x3e);
+const DANGER_HOVER: Color32 = Color32::from_rgb(0xfa, 0x52, 0x52);
+
 /// A row in an island menu: a label, and a shortcut on the right.
 pub fn menu_row(ui: &mut Ui, colors: &Colors, label: &str, shortcut: &str) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(220.0, 32.0), Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(super::RADIUS_SMALL), colors.surface_high);
+    menu_item(ui, colors, label, shortcut, false).clicked()
+}
+
+/// A row in an island menu; `danger` draws it red, like Excalidraw's Delete. Returns its response.
+pub fn menu_item(ui: &mut Ui, colors: &Colors, label: &str, shortcut: &str, danger: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(MENU_WIDTH, 32.0), Sense::click());
+    let hovered = response.hovered();
+    if hovered {
+        let fill = if danger { DANGER_HOVER } else { colors.surface_high };
+        ui.painter().rect_filled(rect, CornerRadius::same(super::RADIUS_SMALL), fill);
     }
+    let ink = match (danger, hovered) {
+        (true, true) => Color32::WHITE,
+        (true, false) => DANGER,
+        _ => colors.on_surface,
+    };
     let painter = ui.painter();
-    painter.text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, label, body(13.5), colors.on_surface);
+    painter.text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, label, body(13.5), ink);
     if !shortcut.is_empty() {
-        painter.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, shortcut, body(12.0), LABEL_COLOR);
+        let key_ink = if danger && hovered { Color32::WHITE } else { LABEL_COLOR };
+        painter.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, shortcut, body(12.0), key_ink);
     }
-    response.clicked()
+    response
+}
+
+/// A hairline between groups of menu rows.
+pub fn menu_separator(ui: &mut Ui, colors: &Colors) {
+    let (rect, _) = ui.allocate_exact_size(vec2(MENU_WIDTH, 9.0), Sense::hover());
+    ui.painter().hline(rect.x_range().shrink(4.0), rect.center().y, Stroke::new(1.0_f32, colors.surface_high));
+}
+
+/// A small label floating over the canvas (Excalidraw's `.excalidraw-tooltip`): `text` centred
+/// above `anchor`, at most `max_width` wide.
+pub fn tooltip(ctx: &Context, id: eframe::egui::Id, anchor: Rect, text: &str) {
+    eframe::egui::Area::new(id)
+        .order(eframe::egui::Order::Tooltip)
+        .fixed_pos(anchor.center_top() - vec2(0.0, 6.0))
+        .pivot(Align2::CENTER_BOTTOM)
+        .constrain(true)
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgb(0x1e, 0x1e, 0x1e))
+                .corner_radius(CornerRadius::same(super::RADIUS_SMALL))
+                .inner_margin(Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.set_max_width(320.0);
+                    ui.label(RichText::new(text).size(12.5).color(Color32::WHITE));
+                });
+        });
 }
 
 /// `--color-primary`: the ring of a field being typed into on the canvas.

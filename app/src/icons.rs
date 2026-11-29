@@ -152,6 +152,23 @@ const LAYER_BACKWARD: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M12 19v-1
 const EDGE_SHARP: Icon = Icon { view: 20.0, stroke: 1.5, paths: &["M4 16V4h12"] };
 const EDGE_ROUND: Icon = Icon { view: 20.0, stroke: 1.5, paths: &["M4 16V10a6 6 0 0 1 6 -6h6"] };
 const LAYER_BACK: Icon = Icon { view: 24.0, stroke: 1.5, paths: &["M12 3v10", "M16 9l-4 4l-4 -4", "M4 18h16"] };
+/// The link icon on linked elements (`EXTERNAL_LINK_IMG` in `components/hyperlink/helpers.ts`:
+/// feather `external-link`).
+const EXTERNAL_LINK: Icon = Icon {
+    view: 24.0,
+    stroke: 2.0,
+    paths: &["M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6", "M15 3h6v6", "M10 14L21 3"],
+};
+/// The icon on elements linking to an element of the same drawing (`ELEMENT_LINK_IMG`: tabler
+/// `arrow-big-right-line`).
+const ELEMENT_LINK: Icon = Icon {
+    view: 24.0,
+    stroke: 2.0,
+    paths: &[
+        "M12 9v-3.586a1 1 0 0 1 1.707 -.707l6.586 6.586a1 1 0 0 1 0 1.414l-6.586 6.586a1 1 0 0 1 -1.707 -.707v-3.586h-6v-6h6z",
+        "M3 9v6",
+    ],
+};
 
 /// What an icon shows.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -173,6 +190,8 @@ pub enum Glyph {
     LayerBack,
     EdgeSharp,
     EdgeRound,
+    ExternalLink,
+    ElementLink,
 }
 
 impl Glyph {
@@ -206,6 +225,8 @@ impl Glyph {
             Glyph::LayerBack => &LAYER_BACK,
             Glyph::EdgeSharp => &EDGE_SHARP,
             Glyph::EdgeRound => &EDGE_ROUND,
+            Glyph::ExternalLink => &EXTERNAL_LINK,
+            Glyph::ElementLink => &ELEMENT_LINK,
         }
     }
 }
@@ -557,6 +578,8 @@ mod tests {
             Glyph::LayerBack,
             Glyph::EdgeSharp,
             Glyph::EdgeRound,
+            Glyph::ExternalLink,
+            Glyph::ElementLink,
         ]);
         for glyph in glyphs {
             for d in glyph.icon().paths {

@@ -847,7 +847,7 @@ impl StyleBar {
         let lines = [
             (format!("{cmd}N"), "New drawing"),
             (format!("{cmd}O"), "Open"),
-            (format!("{cmd}K"), "Recent files"),
+            (format!("{cmd}K"), "Add or edit the selected element's link, else recent files"),
             (format!("{cmd}W"), "Close tab"),
             ("Ctrl+Tab".into(), "Next tab (Shift for previous)"),
             (format!("{cmd}+ / {cmd}−"), "Zoom in / out"),
@@ -861,6 +861,8 @@ impl StyleBar {
             (format!("{cmd}Shift+V"), "Paste text as one element"),
             (format!("{cmd}D"), "Duplicate"),
             (format!("{cmd}G / {cmd}Shift+G"), "Group, ungroup"),
+            (format!("{cmd}Shift+L"), "Lock or unlock (right-click a locked element to unlock it)"),
+            ("Right-click".into(), "Menu of what can be done with the selection or the canvas"),
             ("Double-click".into(), "Select inside a group, rename a frame"),
             (format!("{cmd}A"), "Select all"),
             ("Delete".into(), "Delete"),

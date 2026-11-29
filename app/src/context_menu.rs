@@ -1,0 +1,318 @@
+//! The canvas' right-click menu: Excalidraw's `ContextMenu.tsx` with the items of `App.tsx`
+//! `getContextMenuItems`, restricted to the actions this app has. Right-click on an element (or
+//! inside the selection) shows the element menu, on empty canvas the canvas menu; see
+//! [`crate::editor::Editor::context_menu_at`] for how the selection changes first.
+//!
+//! Items are filtered by their action's `predicate` every frame, separators are not doubled, and
+//! each item shows its shortcut (`actions/shortcuts.ts`) the way `getShortcutKey` writes it.
+
+use eframe::egui::{Area, Context, Id, Order, Pos2, Rect};
+use excalidraw_edit::{Document, Point};
+
+use crate::ui::{POPOVER_PADDING, island};
+
+/// What the menu was opened on (`getContextMenuItems`' `type`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuKind {
+    Canvas,
+    Element,
+}
+
+/// The menu's items that this app implements.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    UnlockAll,
+    Group,
+    Ungroup,
+    SendBackward,
+    BringForward,
+    SendToBack,
+    BringToFront,
+    Link,
+    Duplicate,
+    ToggleLock,
+    Delete,
+}
+
+/// A line of the menu.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Entry {
+    Item { action: Action, label: String, shortcut: String },
+    Separator,
+}
+
+/// An open menu.
+#[derive(Clone, Copy, Debug)]
+pub struct ContextMenu {
+    /// Where it was opened, in window points (its top-left corner).
+    pub pos: Pos2,
+    /// The same point in the scene: where Paste puts things.
+    pub at: Point,
+    pub kind: MenuKind,
+}
+
+/// `getShortcutKey`: `CtrlOrCmd` is Cmd on macOS and Ctrl elsewhere, Alt is Option on macOS.
+fn key(shortcut: &str) -> String {
+    if cfg!(target_os = "macos") {
+        shortcut.replace("CtrlOrCmd", "Cmd").replace("Alt", "Option")
+    } else {
+        shortcut.replace("CtrlOrCmd", "Ctrl")
+    }
+}
+
+impl Action {
+    /// The label (`labels.*` in `locales/en.json`).
+    fn label(self, doc: &Document) -> String {
+        match self {
+            Action::Cut => "Cut".into(),
+            Action::Copy => "Copy".into(),
+            Action::Paste => "Paste".into(),
+            Action::SelectAll => "Select all".into(),
+            Action::UnlockAll => "Unlock all".into(),
+            Action::Group => "Group selection".into(),
+            Action::Ungroup => "Ungroup selection".into(),
+            Action::SendBackward => "Send backward".into(),
+            Action::BringForward => "Bring forward".into(),
+            Action::SendToBack => "Send to back".into(),
+            Action::BringToFront => "Bring to front".into(),
+            // `getContextMenuLabel`
+            Action::Link => {
+                let has_link = doc
+                    .link_subject()
+                    .and_then(|id| doc.element(&id).and_then(|e| e.link.clone()))
+                    .is_some_and(|l| !l.is_empty());
+                if has_link { "Edit link" } else { "Add link" }.into()
+            }
+            Action::Duplicate => "Duplicate".into(),
+            Action::ToggleLock => doc.lock_label().text().into(),
+            Action::Delete => "Delete".into(),
+        }
+    }
+
+    /// The shortcut shown on the right (`shortcutMap`).
+    fn shortcut(self) -> String {
+        let send_to_back = if cfg!(target_os = "macos") { "CtrlOrCmd+Alt+[" } else { "CtrlOrCmd+Shift+[" };
+        let bring_to_front = if cfg!(target_os = "macos") { "CtrlOrCmd+Alt+]" } else { "CtrlOrCmd+Shift+]" };
+        key(match self {
+            Action::Cut => "CtrlOrCmd+X",
+            Action::Copy => "CtrlOrCmd+C",
+            Action::Paste => "CtrlOrCmd+V",
+            Action::SelectAll => "CtrlOrCmd+A",
+            Action::UnlockAll => "",
+            Action::Group => "CtrlOrCmd+G",
+            Action::Ungroup => "CtrlOrCmd+Shift+G",
+            Action::SendBackward => "CtrlOrCmd+[",
+            Action::BringForward => "CtrlOrCmd+]",
+            Action::SendToBack => send_to_back,
+            Action::BringToFront => bring_to_front,
+            Action::Link => "CtrlOrCmd+K",
+            Action::Duplicate => "CtrlOrCmd+D",
+            Action::ToggleLock => "CtrlOrCmd+Shift+L",
+            Action::Delete => "Delete",
+        })
+    }
+
+    /// Whether the item is shown (its action's `predicate`; none means always).
+    fn applies(self, doc: &Document) -> bool {
+        match self {
+            Action::UnlockAll => doc.can_unlock_all(),
+            Action::Group => doc.can_group(),
+            Action::Ungroup => doc.can_ungroup(),
+            Action::Link => doc.link_subject().is_some(),
+            Action::ToggleLock => doc.can_toggle_lock(),
+            _ => true,
+        }
+    }
+}
+
+/// `getContextMenuItems` for `kind`, then `ContextMenu`'s filtering: items whose predicate fails
+/// are left out, and a separator never starts the menu, follows another or ends it.
+pub fn entries(kind: MenuKind, doc: &Document) -> Vec<Entry> {
+    use Action::*;
+    const SEP: Option<Action> = None;
+    let items: &[Option<Action>] = match kind {
+        // Excalidraw's canvas menu also has copy as PNG / SVG / text, and the grid, snapping,
+        // zen mode, view mode and stats toggles, which this app doesn't have.
+        MenuKind::Canvas => &[
+            Some(Paste),
+            SEP,
+            Some(SelectAll),
+            Some(UnlockAll),
+            SEP,
+            // The grid toggle (`actionToggleGridMode`, Cmd+') goes here.
+        ],
+        // Left out for lack of the action: the frame actions, crop, copy as PNG / SVG / text,
+        // copy / paste styles, the text binding actions, add to library, flip, the line editor
+        // and copy link to element.
+        MenuKind::Element => &[
+            SEP,
+            Some(Cut),
+            Some(Copy),
+            Some(Paste),
+            SEP,
+            Some(Group),
+            Some(Ungroup),
+            SEP,
+            Some(SendBackward),
+            Some(BringForward),
+            Some(SendToBack),
+            Some(BringToFront),
+            SEP,
+            Some(Link),
+            SEP,
+            Some(Duplicate),
+            Some(ToggleLock),
+            SEP,
+            Some(Delete),
+        ],
+    };
+    let mut out: Vec<Entry> = Vec::new();
+    for item in items {
+        match item {
+            Some(action) if action.applies(doc) => {
+                out.push(Entry::Item { action: *action, label: action.label(doc), shortcut: action.shortcut() })
+            }
+            Some(_) => {}
+            None if out.last().is_some_and(|e| *e != Entry::Separator) => out.push(Entry::Separator),
+            None => {}
+        }
+    }
+    if out.last() == Some(&Entry::Separator) {
+        out.pop();
+    }
+    out
+}
+
+/// What showing the menu gave.
+pub struct Shown {
+    pub chosen: Option<Action>,
+    /// Where the menu is on screen.
+    pub rect: Rect,
+}
+
+/// Shows `menu` for `doc` as an island at its position, kept inside the window
+/// (`fitInViewport`).
+pub fn show(ctx: &Context, menu: &ContextMenu, doc: &Document) -> Shown {
+    let colors = island::Colors::new(false);
+    let entries = entries(menu.kind, doc);
+    let mut chosen = None;
+    let shown = Area::new(Id::new("canvas-context-menu"))
+        .order(Order::Foreground)
+        .fixed_pos(menu.pos)
+        .constrain(true)
+        .show(ctx, |ui| {
+            island::frame(&colors, POPOVER_PADDING as i8).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = eframe::egui::vec2(0.0, 0.0);
+                for entry in &entries {
+                    match entry {
+                        Entry::Item { action, label, shortcut } => {
+                            let danger = *action == Action::Delete;
+                            if island::menu_item(ui, &colors, label, shortcut, danger).clicked() {
+                                chosen = Some(*action);
+                            }
+                        }
+                        Entry::Separator => island::menu_separator(ui, &colors),
+                    }
+                }
+            });
+        });
+    Shown { chosen, rect: shown.response.rect }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(entries: &[Entry]) -> Vec<&str> {
+        entries
+            .iter()
+            .map(|e| match e {
+                Entry::Item { label, .. } => label.as_str(),
+                Entry::Separator => "---",
+            })
+            .collect()
+    }
+
+    fn doc(locked: bool) -> Document {
+        let rect = |id: &str, x: u32| {
+            format!(
+                r##"{{"id":"{id}","type":"rectangle","x":{x},"y":0,"width":100,"height":100,"angle":0,
+                "strokeColor":"#1e1e1e","backgroundColor":"#ffc9c9","fillStyle":"solid","strokeWidth":2,
+                "strokeStyle":"solid","roughness":0,"opacity":100,"groupIds":[],"frameId":null,"roundness":null,
+                "seed":1,"version":1,"versionNonce":1,"isDeleted":false,"boundElements":null,"updated":1,
+                "link":null,"locked":{locked}}}"##
+            )
+        };
+        let json = format!(
+            r#"{{"type":"excalidraw","version":2,"elements":[{},{}],"appState":{{}}}}"#,
+            rect("a", 0),
+            rect("b", 200)
+        );
+        Document::load_str(&json).unwrap()
+    }
+
+    #[test]
+    fn the_element_menu_follows_excalidraws_order_and_predicates() {
+        let mut d = doc(false);
+        d.set_selection(&["a".into()]);
+        assert_eq!(
+            labels(&entries(MenuKind::Element, &d)),
+            [
+                "Cut",
+                "Copy",
+                "Paste",
+                "---",
+                "Send backward",
+                "Bring forward",
+                "Send to back",
+                "Bring to front",
+                "---",
+                "Add link",
+                "---",
+                "Duplicate",
+                "Lock",
+                "---",
+                "Delete"
+            ]
+        );
+        // Two selected: Group appears, Add link (one element only) goes.
+        d.set_selection(&["a".into(), "b".into()]);
+        let two = labels(&entries(MenuKind::Element, &d)).join(",");
+        assert!(two.contains("Paste,---,Group selection,---,Send backward"), "{two}");
+        assert!(!two.contains("link"), "{two}");
+        assert!(two.contains("Lock all"), "{two}");
+        // Grouped: Ungroup instead of Group.
+        d.group_selection();
+        let grouped = labels(&entries(MenuKind::Element, &d)).join(",");
+        assert!(grouped.contains("Ungroup selection") && !grouped.contains("Group selection"), "{grouped}");
+        // A link: Edit link.
+        d.set_selection(&["a".into()]);
+        d.ungroup_selection();
+        d.set_selection(&["a".into()]);
+        d.set_link("a", "https://excalidraw.com");
+        assert!(labels(&entries(MenuKind::Element, &d)).contains(&"Edit link"));
+    }
+
+    #[test]
+    fn the_canvas_menu_offers_unlock_all_only_with_nothing_selected_and_something_locked() {
+        let d = doc(false);
+        assert_eq!(labels(&entries(MenuKind::Canvas, &d)), ["Paste", "---", "Select all"]);
+        let mut d = doc(true);
+        assert_eq!(labels(&entries(MenuKind::Canvas, &d)), ["Paste", "---", "Select all", "Unlock all"]);
+        d.set_selection(&["a".into()]);
+        assert_eq!(labels(&entries(MenuKind::Canvas, &d)), ["Paste", "---", "Select all"]);
+    }
+
+    #[test]
+    fn shortcuts_are_written_like_excalidraw() {
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(Action::Copy.shortcut(), if mac { "Cmd+C" } else { "Ctrl+C" });
+        assert_eq!(Action::SendToBack.shortcut(), if mac { "Cmd+Option+[" } else { "Ctrl+Shift+[" });
+        assert_eq!(Action::Delete.shortcut(), "Delete");
+        assert_eq!(Action::UnlockAll.shortcut(), "");
+    }
+}

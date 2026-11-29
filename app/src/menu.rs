@@ -88,7 +88,9 @@ pub fn install(ctx: &egui::Context) {
             vec![
                 Item("New Drawing…", Command::NewDrawing, "n", cmd),
                 Item("Open…", Command::Open, "o", cmd),
-                Item("Open Recent…", Command::QuickOpen, "k", cmd),
+                // ⌘K is Excalidraw's link shortcut when one element is selected, so this item goes to the link
+                // editor then; AppKit gives the menu the key before egui sees it.
+                Item("Open Recent…", Command::LinkOrQuickOpen, "k", cmd),
                 Separator,
                 Item("Save", Command::Save, "s", cmd),
                 Item("Save As…", Command::SaveAs, "s", cmd_shift),

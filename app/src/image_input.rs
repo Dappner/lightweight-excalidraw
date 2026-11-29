@@ -55,6 +55,12 @@ pub fn read_clipboard_image() -> Result<Option<ClipboardImage>, ClipboardUnavail
     Ok(Some(ClipboardImage::Rgba { width, height, pixels: image.bytes.into_owned() }))
 }
 
+/// Reads the clipboard's text, for Paste in the context menu (egui only delivers text with a
+/// paste shortcut). `None` if there is none or no clipboard can be opened.
+pub fn read_clipboard_text() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok()
+}
+
 /// What became of writing text to the clipboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardWrite {

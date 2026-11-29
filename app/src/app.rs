@@ -54,7 +54,11 @@ pub enum Command {
     SaveAs,
     Settings,
     Open,
+    /// The recent files palette.
     QuickOpen,
+    /// Cmd+K: Excalidraw's link editor for the one selected element (`actionLink`); with no
+    /// element it applies to, the recent files palette.
+    LinkOrQuickOpen,
     Reload,
     Export,
     ZoomIn,
@@ -82,7 +86,7 @@ const SHORTCUTS: &[(Command, egui::KeyboardShortcut)] = {
         (Command::Save, Shortcut::new(CMD, Key::S)),
         (Command::Settings, Shortcut::new(CMD, Key::Comma)),
         (Command::Open, Shortcut::new(CMD, Key::O)),
-        (Command::QuickOpen, Shortcut::new(CMD, Key::K)),
+        (Command::LinkOrQuickOpen, Shortcut::new(CMD, Key::K)),
         (Command::Reload, Shortcut::new(CMD, Key::R)),
         (Command::Export, Shortcut::new(CMD_SHIFT, Key::E)),
         (Command::ZoomIn, Shortcut::new(CMD, Key::Equals)),
@@ -881,6 +885,18 @@ impl App {
                     },
                     Event::Picked,
                 );
+            }
+            Command::LinkOrQuickOpen => {
+                if let Some(doc) = self.tabs.get_mut(self.active)
+                    && self.quick_open.is_none()
+                {
+                    // Already editing the link: Cmd+K does nothing (the field swallows it on
+                    // excalidraw.com).
+                    if doc.editor.is_editing_link() || doc.editor.open_link_editor(&mut doc.document) {
+                        return;
+                    }
+                }
+                self.run(ctx, Command::QuickOpen);
             }
             Command::QuickOpen => {
                 self.quick_open = match self.quick_open {
@@ -2237,6 +2253,32 @@ mod tests {
         assert_eq!(app.active, 0);
         app.run(&Context::default(), Command::ShowTab(usize::MAX));
         assert_eq!(app.active, 1, "⌘9 shows the last tab");
+    }
+
+    #[test]
+    fn cmd_k_edits_the_selected_elements_link_and_otherwise_opens_recent_files() {
+        let dir = TempDir::new("cmd-k");
+        let a = write_drawing(&dir, "a.excalidraw");
+        let mut app = app_with(vec![a]);
+        pump(&mut app, |a| a.tabs.len() == 1);
+        let ctx = Context::default();
+        // Nothing selected: recent files, as before.
+        app.run(&ctx, Command::LinkOrQuickOpen);
+        assert!(app.quick_open.is_some());
+        app.run(&ctx, Command::LinkOrQuickOpen);
+        assert!(app.quick_open.is_none(), "and again closes it");
+
+        // One element selected: the link editor (`actionLink`).
+        app.doc_mut().unwrap().document.set_selection(&["a".into()]);
+        app.run(&ctx, Command::LinkOrQuickOpen);
+        assert!(app.quick_open.is_none());
+        assert!(app.doc().unwrap().editor.is_editing_link());
+        // Pressed again while editing: nothing (not the palette either).
+        app.run(&ctx, Command::LinkOrQuickOpen);
+        assert!(app.quick_open.is_none() && app.doc().unwrap().editor.is_editing_link());
+        // The menu's Recent files item is always recent files.
+        app.run(&ctx, Command::QuickOpen);
+        assert!(app.quick_open.is_some());
     }
 
     #[test]
