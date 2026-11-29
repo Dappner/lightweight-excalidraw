@@ -125,7 +125,13 @@ impl Document {
         // The common bounds need the document's geometry code: measure the elements in a scratch
         // document, where they keep their own ids.
         let Some(bounds) = scratch_bounds(&elements) else { return false };
-        let (dx, dy) = (at.x - (bounds.x + bounds.width / 2.0), at.y - (bounds.y + bounds.height / 2.0));
+        // The top-left corner goes half the size up and left of `at`, on the grid in grid mode
+        // (`getGridPoint(x - elementsCenterX, ...)`, where `elementsCenterX` is half the width).
+        let corner = crate::grid::grid_point(
+            Point::new(at.x - bounds.width / 2.0, at.y - bounds.height / 2.0),
+            self.effective_grid_size(),
+        );
+        let (dx, dy) = (corner.x - bounds.x, corner.y - bounds.y);
 
         let new_ids: HashMap<String, String> = elements.iter().map(|(_, e)| (e.id.clone(), self.new_id())).collect();
         let (files, new_file_ids) = self.reconcile_files(files);

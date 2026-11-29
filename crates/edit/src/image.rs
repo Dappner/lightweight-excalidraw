@@ -101,7 +101,8 @@ impl Document {
         let width = height * (natural_w / natural_h);
 
         // `createImageElement`: the creation style, except that images never have a stroke colour
-        // or rounded corners when they are made.
+        // or rounded corners when they are made; centred on the grid point in grid mode.
+        let place = ImagePlacement { at: crate::grid::grid_point(place.at, self.effective_grid_size()), ..place };
         let frame = if place.into_frame { self.top_layer_frame_at(place.at) } else { None };
         let id = self.new_id();
         let style = &self.creation;

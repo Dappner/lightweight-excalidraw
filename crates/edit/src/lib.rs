@@ -30,6 +30,7 @@
 //! | Links | [`link`] | `link_icon`, `link_icons`, `link_at`, `link_subject`, `set_link`, `link_target` |
 //! | Clipboard | [`clipboard`] | `copy_selection`, `cut_selection`, `paste` |
 //! | Images | [`image`] | `insert_image` |
+//! | Grid mode | [`grid`] | `grid`, `toggle_grid_mode`, `effective_grid_size`, `snap_grid` |
 //! | Style | [`style`] | `style_of`, `apply_style`, `change_z_order`, `set_creation_style`, `set_view_background` |
 //! | Undo | [`history`] | `commit`, `cancel_gesture`, `undo`, `redo` |
 //!
@@ -65,6 +66,7 @@ mod elements;
 mod findex;
 mod frame;
 pub mod gesture;
+pub mod grid;
 pub mod groups;
 pub mod handles;
 pub mod history;
@@ -92,6 +94,7 @@ pub use excalidraw_render::{
 };
 pub use frame::frame_title;
 pub use gesture::{MoveGesture, PointDragGesture, ResizeGesture, RotateGesture};
+pub use grid::{GridSettings, grid_point};
 pub use handles::{Handle, HandleKind, LinearHandle, SelectionOverlay, TransformHandles};
 pub use hit::HoverTarget;
 pub use image::{ImageError, ImagePlacement, ImageSource};

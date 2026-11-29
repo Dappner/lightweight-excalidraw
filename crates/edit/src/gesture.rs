@@ -25,6 +25,9 @@ pub struct MoveGesture {
     pub(crate) moving: Vec<String>,
     pub(crate) originals: HashMap<String, Element>,
     pub(crate) zoom: f64,
+    /// Top-left of the common bounds of the moving elements before the move (without bound
+    /// text), which grid mode snaps (`calculateOffset` in `dragElements.ts`).
+    pub(crate) bounds_origin: Option<Point>,
 }
 
 /// Resizing the selection by one of its eight handles.
@@ -64,7 +67,8 @@ impl Document {
         crate::transform::begin_move(self, pointer, zoom)
     }
 
-    /// Move to the current pointer position. Shift locks the movement to one axis.
+    /// Move to the current pointer position. Shift locks the movement to one axis. In grid mode
+    /// the selection's top-left corner snaps to the grid (not with Cmd/Ctrl).
     pub fn move_selection(&mut self, g: &MoveGesture, pointer: Point, mods: Modifiers) {
         crate::transform::move_selection(self, g, pointer, mods);
     }
@@ -88,7 +92,8 @@ impl Document {
     }
 
     /// Resize to the current pointer position. Shift keeps the aspect ratio, Alt resizes from
-    /// the centre. Bound text is re-wrapped, bound arrows follow.
+    /// the centre. Bound text is re-wrapped, bound arrows follow. In grid mode the dragged
+    /// handle snaps to the grid (not with Cmd/Ctrl).
     pub fn resize(&mut self, g: &ResizeGesture, pointer: Point, mods: Modifiers) {
         crate::transform::resize(self, g, pointer, mods);
     }
@@ -102,7 +107,9 @@ impl Document {
         crate::transform::begin_rotate(self, pointer)
     }
 
-    /// Rotate to the current pointer position. Shift snaps to 15 degree steps.
+    /// Rotate to the current pointer position. Shift snaps to 15 degree steps. In grid mode the
+    /// pointer snaps to the grid first, as Excalidraw passes the snapped pointer to
+    /// `transformElements` (not with Cmd/Ctrl).
     pub fn rotate(&mut self, g: &RotateGesture, pointer: Point, mods: Modifiers) {
         crate::transform::rotate(self, g, pointer, mods);
     }
@@ -116,9 +123,9 @@ impl Document {
         crate::transform::begin_point_drag(self, element, index, pointer)
     }
 
-    /// Move the point to the pointer (Shift snaps the segment to 15 degree steps). Returns the
-    /// element an end point would bind to if released now, for the highlight; Ctrl/Cmd disables
-    /// binding.
+    /// Move the point to the pointer (Shift snaps the segment to 15 degree steps; grid mode
+    /// snaps the point to the grid). Returns the element an end point would bind to if released
+    /// now, for the highlight; Ctrl/Cmd disables binding and grid snapping.
     pub fn drag_point(&mut self, g: &PointDragGesture, pointer: Point, zoom: f64, mods: Modifiers) -> Option<String> {
         crate::transform::drag_point(self, g, pointer, zoom, mods)
     }

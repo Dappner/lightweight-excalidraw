@@ -78,7 +78,7 @@ pub struct Document {
     layout: Layout,
     /// Top-level keys of the file as parsed (`type`, `version`, `source`, `appState`, `files`,
     /// unknown keys). `elements` is a placeholder holding its position; it is replaced on save.
-    root: Map<String, Value>,
+    pub(crate) root: Map<String, Value>,
     /// The Obsidian markdown around the drawing block (`None` for plain JSON).
     markdown: Option<Markdown>,
     /// The file as read, until the first change: saving an untouched document writes it back
@@ -409,7 +409,7 @@ impl Document {
     }
 
     /// Note that something changed: invalidates cached output and the pristine original.
-    fn touch(&mut self) {
+    pub(crate) fn touch(&mut self) {
         self.revision += 1;
         self.original = None;
     }

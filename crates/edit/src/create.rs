@@ -7,7 +7,10 @@
 //! (`newFrameElement` from `createFrameElementOnPointerDown`); when a frame is drawn, what lies
 //! completely inside joins it (`getElementsInNewFrame`). Shapes drawn inside a frame belong to the
 //! frame under the pointer and go just below it in the z-order (`frameId: topLayerFrame`,
-//! `Scene.insertElement`).
+//! `Scene.insertElement`). In grid mode shapes, lines, arrows and frames start on the grid and
+//! their dragged corner or end snaps to it (`getGridPoint` in `createGenericElementOnPointerDown`,
+//! `createFrameElementOnPointerDown`, `handleLinearElementOnPointerDown` and `onPointerMove`);
+//! freedraw doesn't, and Cmd/Ctrl turns snapping off.
 
 use serde_json::json;
 
@@ -79,13 +82,17 @@ fn perfect_size(width: f64, height: f64) -> (f64, f64) {
 }
 
 impl Document {
-    /// Pointer down with a shape tool: insert the new element at `pointer` with zero size and
-    /// clear the selection (the new element is selected when the gesture finishes). `zoom` is only
-    /// used to bind an arrow that starts on a shape.
+    /// Pointer down with a shape tool: insert the new element at `pointer` (on the grid in grid
+    /// mode) with zero size and clear the selection (the new element is selected when the gesture
+    /// finishes). `zoom` is only used to bind an arrow that starts on a shape.
     pub fn begin_create(&mut self, tool: ShapeTool, pointer: Point, zoom: f64, mods: Modifiers) -> CreateGesture {
         let id = self.new_id();
         let kind = tool.kind();
         let mut start_target = None;
+        // Binding looks at the pointer itself; the element starts on the grid (`originInGrid`).
+        let bind_at = pointer;
+        let pointer =
+            if tool == ShapeTool::Freedraw { pointer } else { crate::grid::grid_point(pointer, self.snap_grid(mods)) };
         if tool == ShapeTool::Frame {
             let mut raw = crate::elements::base(id.clone(), kind, pointer.x, pointer.y, 0.0, 0.0, None);
             raw.insert("strokeColor".into(), json!(crate::frame::FRAME_STROKE_COLOR));
@@ -106,7 +113,7 @@ impl Document {
                 let mut m = new_linear(id.clone(), kind, pointer.x, pointer.y);
                 m.insert("points".into(), json!([[0, 0]]));
                 if tool == ShapeTool::Arrow && !mods.ctrl {
-                    start_target = self.hovered_element_for_binding(pointer, zoom);
+                    start_target = self.hovered_element_for_binding(bind_at, zoom);
                 }
                 m
             }
@@ -145,6 +152,8 @@ impl Document {
         mods: Modifiers,
     ) -> Option<String> {
         let origin = g.start;
+        let raw_pointer = pointer;
+        let pointer = crate::grid::grid_point(pointer, self.snap_grid(mods));
         match g.tool {
             ShapeTool::Rectangle | ShapeTool::Diamond | ShapeTool::Ellipse | ShapeTool::Frame => {
                 // `dragNewElement`
@@ -175,18 +184,19 @@ impl Document {
                 let el = self.element(&g.id)?.clone();
                 let (mut dx, mut dy) = (pointer.x - el.x, pointer.y - el.y);
                 if mods.shift {
-                    (dx, dy) = locked_align_size(Point::new(el.x, el.y), pointer.x, pointer.y);
+                    // `getLockedLinearCursorAlignSize` with the pointer itself, not the grid point.
+                    (dx, dy) = locked_align_size(Point::new(el.x, el.y), raw_pointer.x, raw_pointer.y);
                 }
                 self.update(&g.id, |e| set_points(e, vec![[0.0, 0.0], [dx, dy]]));
                 if g.tool == ShapeTool::Arrow && !mods.ctrl {
-                    return self.hovered_element_for_binding(pointer, zoom);
+                    return self.hovered_element_for_binding(raw_pointer, zoom);
                 }
                 None
             }
             ShapeTool::Freedraw => {
                 // One sample at a time: no copy of the whole stroke per pointer move.
                 let el = self.element(&g.id)?;
-                let p = [pointer.x - el.x, pointer.y - el.y];
+                let p = [raw_pointer.x - el.x, raw_pointer.y - el.y];
                 if el.points.last() == Some(&p) {
                     return None;
                 }

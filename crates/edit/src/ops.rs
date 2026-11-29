@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::{
-    Binding, BoundElement, Document, Modifiers, Point,
+    Binding, BoundElement, Document, Point,
     bounds::is_linear,
     frame::is_frame,
     random::{random_id, random_integer},
@@ -414,11 +414,24 @@ impl Document {
         self.display_epoch += 1;
     }
 
-    /// Move the selection by `(dx, dy)` scene units (arrow keys: 1, with Shift 5).
+    /// Move the selection by `(dx, dy)` scene units (arrow keys: 1, with Shift 5; in grid mode
+    /// the grid size, with Shift 1; see [`Document::nudge_step`]). Never snaps to the grid.
     pub fn nudge(&mut self, dx: f64, dy: f64) -> bool {
         let Some(g) = self.begin_move(Point::new(0.0, 0.0), 1.0) else { return false };
-        self.move_selection(&g, Point::new(dx, dy), Modifiers::default());
+        crate::transform::move_by(self, &g, dx, dy, None);
         self.finish_move(g)
+    }
+
+    /// How far an arrow key moves the selection (`onKeyDown`): `ELEMENT_TRANSLATE_AMOUNT` (1), or
+    /// with Shift `ELEMENT_SHIFT_TRANSLATE_AMOUNT` (5); in grid mode the grid size, or with
+    /// Shift 1.
+    pub fn nudge_step(&self, shift: bool) -> f64 {
+        match (self.effective_grid_size(), shift) {
+            (Some(size), false) => size,
+            (_, true) if self.effective_grid_size().is_some() => 1.0,
+            (_, true) => 5.0,
+            _ => 1.0,
+        }
     }
 }
 

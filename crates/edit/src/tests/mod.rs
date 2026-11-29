@@ -3,6 +3,7 @@
 mod clipboard;
 mod editing;
 mod frames;
+mod grid;
 mod groups;
 mod image;
 mod links;

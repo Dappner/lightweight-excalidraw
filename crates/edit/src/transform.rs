@@ -86,7 +86,14 @@ pub(crate) fn begin_move(doc: &Document, pointer: Point, zoom: f64) -> Option<Mo
         }
     }
     let originals = doc.snapshot_elements(&moving);
-    Some(MoveGesture { start: pointer, ids, moving, originals, zoom })
+    // `dragSelectedElements`: the common bounds of what is updated, bound text aside.
+    let updated: Vec<&Element> = moving
+        .iter()
+        .filter_map(|id| originals.get(id))
+        .filter(|e| !(is_text(e) && e.container_id.as_deref().is_some_and(|c| moving.iter().any(|m| m == c))))
+        .collect();
+    let bounds_origin = common_bounds_array(doc, &updated).map(|b| Point::new(b[0], b[1]));
+    Some(MoveGesture { start: pointer, ids, moving, originals, zoom, bounds_origin })
 }
 
 pub(crate) fn move_selection(doc: &mut Document, g: &MoveGesture, pointer: Point, mods: Modifiers) {
@@ -97,6 +104,16 @@ pub(crate) fn move_selection(doc: &mut Document, g: &MoveGesture, pointer: Point
         } else {
             dx = 0.0;
         }
+    }
+    move_by(doc, g, dx, dy, doc.snap_grid(mods));
+}
+
+/// Move everything `g` moves by `(dx, dy)` from where it started. With a grid, the offset is
+/// adjusted so the top-left of the common bounds lands on the grid (`calculateOffset`).
+pub(crate) fn move_by(doc: &mut Document, g: &MoveGesture, mut dx: f64, mut dy: f64, grid: Option<f64>) {
+    if let (Some(o), Some(_)) = (g.bounds_origin, grid) {
+        let snapped = crate::grid::grid_point(Point::new(o.x + dx, o.y + dy), grid);
+        (dx, dy) = (snapped.x - o.x, snapped.y - o.y);
     }
     for id in &g.moving {
         let Some(orig) = g.originals.get(id) else { continue };
@@ -156,6 +173,7 @@ pub(crate) fn begin_rotate(doc: &Document, _pointer: Point) -> Option<RotateGest
 }
 
 pub(crate) fn rotate(doc: &mut Document, g: &RotateGesture, pointer: Point, mods: Modifiers) {
+    let pointer = crate::grid::grid_point(pointer, doc.snap_grid(mods));
     if let [id] = g.ids.as_slice() {
         rotate_single(doc, id, pointer, mods.shift);
         doc.update_bound_elements(id, None, &[]);
@@ -441,7 +459,9 @@ fn js_sign(v: f64) -> f64 {
 }
 
 pub(crate) fn resize(doc: &mut Document, g: &ResizeGesture, pointer: Point, mods: Modifiers) {
-    let (px, py) = (pointer.x - g.offset.x, pointer.y - g.offset.y);
+    // `getGridPoint(pointer - resize.offset)` in `maybeHandleResize`.
+    let at = Point::new(pointer.x - g.offset.x, pointer.y - g.offset.y);
+    let Point { x: px, y: py } = crate::grid::grid_point(at, doc.snap_grid(mods));
     if let [id] = g.ids.as_slice() {
         let (Some(latest), Some(orig)) = (doc.element(id).cloned(), g.originals.get(id).cloned()) else { return };
         if is_text(&orig) {
@@ -959,11 +979,14 @@ pub(crate) fn drag_point(
     mods: Modifiers,
 ) -> Option<String> {
     let el = doc.element(&g.element).cloned()?;
+    // `handlePointDragging`: `_getShiftLockedDelta` and `createPointAt` snap to the grid.
+    let grid = doc.snap_grid(mods);
     let new_point = if mods.shift && el.points.len() > 1 {
         let reference = el.points[if g.index == 0 { 1 } else { g.index - 1 }];
-        doc.shift_locked_point(&el, reference, pointer)
+        doc.shift_locked_point(&el, reference, crate::grid::grid_point(pointer, grid))
     } else {
-        doc.create_point_at(&el, Point::new(pointer.x - g.offset.x, pointer.y - g.offset.y))
+        let at = Point::new(pointer.x - g.offset.x, pointer.y - g.offset.y);
+        doc.create_point_at(&el, crate::grid::grid_point(at, grid))
     };
     doc.move_points(&g.element, &[(g.index, new_point)], (None, None));
     doc.redraw_arrow_label(&g.element);
