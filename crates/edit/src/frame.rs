@@ -58,6 +58,16 @@ pub(crate) fn frame_contains_point(frame: &Element, p: Point) -> bool {
 
 type Segment = [Point; 2];
 
+/// How a pointer drag ended, as `isElementInFrame` and `getTargetFrame` read it.
+#[derive(Debug, Clone, Copy)]
+enum Release<'a> {
+    /// The selection was dragged (`selectedElementsAreBeingDragged`), with this frame
+    /// highlighted under the pointer (`frameToHighlight`).
+    Dragged(Option<&'a str>),
+    /// Nothing was dragged.
+    NotDragged,
+}
+
 fn push_unique<'a>(into: &mut Vec<&'a Element>, e: &'a Element) {
     if !into.iter().any(|x| x.id == e.id) {
         into.push(e);
@@ -369,10 +379,10 @@ impl Document {
         self.add_elements_to_frame(children, frame_id);
     }
 
-    /// `getTargetFrame` while the selection is dragged: the frame under the pointer
-    /// (`frame_to_highlight`) for selected elements, unless an element's own frame is selected
-    /// too.
-    fn target_frame_while_dragging<'a>(&'a self, el: &'a Element, highlight: Option<&str>) -> Option<&'a Element> {
+    /// `getTargetFrame`: for a selected element of a dragged selection the frame under the
+    /// pointer (`frameToHighlight`), unless the element's own frame is selected too; otherwise
+    /// the element's own frame.
+    fn target_frame<'a>(&'a self, el: &'a Element, release: Release<'_>) -> Option<&'a Element> {
         let el = match el.container_id.as_deref().and_then(|c| self.element(c)) {
             Some(container) if el.kind == "text" => container,
             _ => el,
@@ -382,13 +392,19 @@ impl Document {
         if el.frame_id.as_deref().is_some_and(selected) && selected(&el.id) {
             return containing();
         }
-        if selected(&el.id) { highlight.and_then(|f| self.element(f)) } else { containing() }
+        match release {
+            Release::Dragged(highlight) if selected(&el.id) => highlight.and_then(|f| self.element(f)),
+            _ => containing(),
+        }
     }
 
-    /// `isElementInFrame` for an element of a selection that is being dragged with the pointer
-    /// over `highlight`.
-    fn in_frame_after_drag(&self, el: &Element, highlight: Option<&str>) -> bool {
-        let Some(frame) = self.target_frame_while_dragging(el, highlight) else { return false };
+    /// `isElementInFrame` at the release of a pointer drag. Only a selected element of a
+    /// dragged selection can be found outside its target frame; anything else is in it as long
+    /// as there is one ("if the element is not selected, or it is selected but not being dragged,
+    /// frame membership won't update, so return true").
+    fn in_frame_after_release(&self, el: &Element, release: Release<'_>) -> bool {
+        let Some(frame) = self.target_frame(el, release) else { return false };
+        let Release::Dragged(highlight) = release else { return true };
         let el = match el.container_id.as_deref().and_then(|c| self.element(c)) {
             Some(container) if el.kind == "text" => container,
             _ => el,
@@ -435,6 +451,32 @@ impl Document {
     /// being edited leave that group.
     pub(crate) fn update_frame_membership_after_drag(&mut self, p: Point) {
         let highlight = self.frame_to_highlight(p);
+        self.update_frame_membership_at_release(p, Release::Dragged(highlight.as_deref()));
+    }
+
+    /// The release of a Cmd/Ctrl box selection at `p`: one undo entry for what changed; `false`
+    /// if nothing did.
+    ///
+    /// Upstream quirk, ported as is: a Cmd/Ctrl press sets `pointerDownState.drag.hasOccurred` on
+    /// the first move (it is on a selected element, or inside the selection box) although
+    /// nothing is dragged, so `onPointerUpFromPointerDownHandler` still runs its frame update for
+    /// the box-selected elements, with `selectedElementsAreBeingDragged` false. `getTargetFrame`
+    /// then gives each element its own frame and `isElementInFrame` says yes whenever there is
+    /// one, so with the pointer over a frame that is not selected, the selected elements that
+    /// are in another frame move to that one; nothing else changes, except that an element
+    /// whose frame is gone leaves it. The same pointer-up rebinds the selected arrows as after a
+    /// drag (`bindOrUnbindLinearElements`), which leaves arrows that did not move as they were.
+    pub fn finish_cmd_box_select_at(&mut self, p: Point, zoom: f64) -> bool {
+        self.update_frame_membership_at_release(p, Release::NotDragged);
+        let arrows: Vec<String> =
+            self.selected_elements().iter().filter(|e| is_linear(e)).map(|e| e.id.clone()).collect();
+        for id in &arrows {
+            self.rebind_after_arrow_moved(id, zoom, true);
+        }
+        self.commit()
+    }
+
+    fn update_frame_membership_at_release(&mut self, p: Point, release: Release<'_>) {
         let top = self.top_layer_frame_at(p);
         let selected: Vec<Element> = self.selected_elements().into_iter().cloned().collect();
         let selected_ids: Vec<String> = selected.iter().map(|e| e.id.clone()).collect();
@@ -443,7 +485,7 @@ impl Document {
                 let to_add: Vec<String> = selected
                     .iter()
                     .filter(|e| e.frame_id.as_deref() != Some(top.as_str()))
-                    .filter(|e| self.in_frame_after_drag(e, highlight.as_deref()))
+                    .filter(|e| self.in_frame_after_release(e, release))
                     .map(|e| e.id.clone())
                     .collect();
                 if self.editing_group.is_some() {
@@ -454,7 +496,7 @@ impl Document {
             None if self.editing_group.is_some() => {
                 let to_remove: Vec<String> = selected
                     .iter()
-                    .filter(|e| e.frame_id.is_some() && !self.in_frame_after_drag(e, highlight.as_deref()))
+                    .filter(|e| e.frame_id.is_some() && !self.in_frame_after_release(e, release))
                     .map(|e| e.id.clone())
                     .collect();
                 self.leave_editing_group(&to_remove);
@@ -477,7 +519,7 @@ impl Document {
         let leaving: Vec<String> = candidates
             .iter()
             .filter_map(|id| self.element(id))
-            .filter(|e| e.frame_id.is_some() && !is_frame(e) && !self.in_frame_after_drag(e, highlight.as_deref()))
+            .filter(|e| e.frame_id.is_some() && !is_frame(e) && !self.in_frame_after_release(e, release))
             .map(|e| e.id.clone())
             .collect();
         self.remove_elements_from_frame(&leaving);

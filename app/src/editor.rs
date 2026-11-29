@@ -51,6 +51,9 @@ enum Gesture {
         /// Cmd/Ctrl was held at the press (`withCmdOrCtrl`): the selection is not dragged, moving
         /// the pointer box-selects from the press instead.
         no_drag: bool,
+        /// The press was inside the box of a multi-selection, as it was before the press
+        /// (`hasHitCommonBoundingBoxOfSelectedElements`).
+        in_selection_box: bool,
         moved: Option<MoveGesture>,
         /// The frame under the pointer while the selection is dragged (`frameToHighlight`).
         frame_highlight: Option<String>,
@@ -58,13 +61,17 @@ enum Gesture {
     BoxSelect {
         start: Point,
         current: Point,
-        base: Vec<String>,
-        additive: bool,
         /// Started by a Cmd/Ctrl press on an element or inside the selection box
         /// ([`Gesture::Press`] with `no_drag`).
         cmd: bool,
         /// The element that Cmd/Ctrl press was on (`pointerDownState.hit.element`).
         hit: Option<String>,
+        /// The Cmd/Ctrl press was inside the box of a multi-selection, as it was before the press
+        /// (`hasHitCommonBoundingBoxOfSelectedElements`).
+        in_selection_box: bool,
+        /// A move after a Cmd/Ctrl press went through the drag branch, which moves nothing but
+        /// sets `drag.hasOccurred` (see [`Document::finish_cmd_box_select_at`]).
+        dragged: bool,
         /// After a Cmd/Ctrl press, the frame under the pointer (`frameToHighlight`, set in the
         /// drag branch even though nothing is dragged).
         frame_highlight: Option<String>,
@@ -433,6 +440,7 @@ impl Editor {
                     shift: m.shift,
                     alt: m.alt,
                     no_drag: m.ctrl,
+                    in_selection_box,
                     moved: None,
                     frame_highlight: None,
                 };
@@ -445,6 +453,7 @@ impl Editor {
                     shift: m.shift,
                     alt: m.alt,
                     no_drag: m.ctrl,
+                    in_selection_box: true,
                     moved: None,
                     frame_highlight: None,
                 };
@@ -456,10 +465,10 @@ impl Editor {
                 self.gesture = Gesture::BoxSelect {
                     start: p,
                     current: p,
-                    base: doc.selection().to_vec(),
-                    additive: m.shift,
                     cmd: false,
                     hit: None,
+                    in_selection_box: false,
+                    dragged: false,
                     frame_highlight: None,
                 };
             }
@@ -470,7 +479,7 @@ impl Editor {
     pub fn pointer_drag(&mut self, doc: &mut Document, p: Point, m: Modifiers, pressure: Option<f64>) {
         self.pointer = Some(p);
         let zoom = self.zoom;
-        if let Gesture::Press { no_drag: true, down, hit, shift, .. } = &self.gesture {
+        if let Gesture::Press { no_drag: true, down, hit, in_selection_box, .. } = &self.gesture {
             // `onPointerMoveFromPointerDownHandler`: with Cmd/Ctrl held at the press the drag
             // branch moves nothing ("prevent dragging even if we're no longer holding cmd/ctrl")
             // and does not return, so the `selectionElement` that every selection press creates
@@ -478,10 +487,10 @@ impl Editor {
             self.gesture = Gesture::BoxSelect {
                 start: *down,
                 current: *down,
-                base: doc.selection().to_vec(),
-                additive: *shift,
                 cmd: true,
                 hit: hit.clone(),
+                in_selection_box: *in_selection_box,
+                dragged: false,
                 frame_highlight: None,
             };
         }
@@ -500,31 +509,45 @@ impl Editor {
                     *frame_highlight = doc.frame_to_highlight(p);
                 }
             }
-            Gesture::BoxSelect { start, current, base, additive, cmd, hit, frame_highlight } => {
+            Gesture::BoxSelect { start, current, cmd, hit, in_selection_box, dragged, frame_highlight } => {
                 *current = p;
-                if *cmd {
-                    // Worked out from the selection before this move's box selection.
+                // The drag branch: entered while the press point is on a selected element or the
+                // press was inside the selection box, before this move's box selection changes
+                // the selection.
+                if *cmd && (*in_selection_box || doc.hits_selected_element(*start, zoom)) {
                     *frame_highlight = doc.frame_to_highlight(p);
+                    *dragged = true;
                 }
-                // `shouldReuseSelection`: Shift keeps the selection; so does a Cmd/Ctrl press on an
-                // element, which (selected alone since the press) starts the box.
-                let reuse = *additive || hit.is_some();
-                if !reuse {
-                    // Not reusing it also leaves the group being edited.
-                    doc.clear_selection();
+                // The box selection, worked out from the selection as the previous move left it
+                // (`prevState`), so with Shift what a box once took stays selected as it shrinks.
+                // `shouldReuseSelection`: Shift, or nothing selected, keeps the selection; a
+                // Cmd/Ctrl press on an element starts again from that element (with its groups)
+                // on every move; otherwise the box alone decides.
+                let mut reuse = true;
+                if !m.shift && !doc.selection().is_empty() {
+                    match hit.as_deref() {
+                        Some(hit) => doc.set_selection(&[hit.to_string()]),
+                        None => reuse = false,
+                    }
                 }
-                let mut ids = if reuse { base.clone() } else { Vec::new() };
                 let within = doc.elements_in_box(Rect::from_corners(*start, p));
+                let mut ids = if reuse { doc.selection().to_vec() } else { Vec::new() };
                 let boxed_something = !within.is_empty();
                 add_unique(&mut ids, within);
                 if let Some(hit) = hit.as_deref() {
                     // "if using ctrl/cmd, select the hitElement only if we haven't box-selected
                     // anything else" (it is dropped even if the box holds it).
-                    ids.retain(|id| id != hit);
-                    if !boxed_something {
+                    if boxed_something {
+                        ids.retain(|id| id != hit);
+                    } else if !ids.iter().any(|id| id == hit) {
                         ids.push(hit.to_string());
                     }
                 }
+                if !reuse {
+                    // Not reusing the selection also leaves the group being edited.
+                    doc.clear_selection();
+                }
+                // `selectGroupsForSelectedElements`: whole groups, below the one being edited.
                 doc.set_selection(&ids);
             }
             Gesture::Resize { g, .. } => doc.resize(g, p, m),
@@ -559,7 +582,10 @@ impl Editor {
         let zoom = self.zoom;
         match std::mem::replace(&mut self.gesture, Gesture::None) {
             Gesture::None => {}
-            Gesture::BoxSelect { start, current, .. } => {
+            Gesture::BoxSelect { start, current, dragged, .. } => {
+                if dragged {
+                    doc.finish_cmd_box_select_at(p, zoom);
+                }
                 if start == current {
                     self.clicked(doc, p, time);
                 }
@@ -1907,5 +1933,116 @@ mod tests {
             assert_eq!((r.x_of("f"), r.x_of("c")), (10.0, 460.0));
             assert_eq!(r.doc.element("c").unwrap().frame_id, None, "frame first: {frame_first}");
         }
+    }
+
+    /// `onPointerMoveFromPointerDownHandler`'s box selection works from the selection the
+    /// previous move left: with Shift what the box once took stays selected when it shrinks back;
+    /// without Shift the box alone decides. Shift counts on each move, not only at the press.
+    #[test]
+    fn shift_box_selection_keeps_what_the_box_once_took() {
+        let items = [
+            ("a", "rectangle", 0.0, 0.0, 50.0, None),
+            ("b", "rectangle", 100.0, 0.0, 50.0, None),
+            ("c", "rectangle", 300.0, 0.0, 50.0, None),
+        ];
+        let mut r = scene(&items);
+        r.down(at(-10.0, -10.0), SHIFT);
+        r.ed.pointer_drag(&mut r.doc, at(160.0, 60.0), SHIFT, None);
+        assert_eq!(r.selected(), ["a", "b"]);
+        r.ed.pointer_drag(&mut r.doc, at(60.0, 60.0), SHIFT, None);
+        assert_eq!(r.selected(), ["a", "b"], "shrunk off `b` with Shift: `b` stays");
+        r.up(at(60.0, 60.0), SHIFT);
+        assert_eq!(r.selected(), ["a", "b"]);
+
+        // (Not pressing on the selection's handle.)
+        r.doc.clear_selection();
+        r.down(at(-10.0, -10.0), NONE);
+        r.ed.pointer_drag(&mut r.doc, at(160.0, 60.0), NONE, None);
+        assert_eq!(r.selected(), ["a", "b"]);
+        r.ed.pointer_drag(&mut r.doc, at(60.0, 60.0), NONE, None);
+        assert_eq!(r.selected(), ["a"], "without Shift `b` goes");
+        r.up(at(60.0, 60.0), NONE);
+
+        // Pressed with Shift on a selection of `c`: kept while Shift is down, dropped once a
+        // move comes without it.
+        r.doc.set_selection(&["c".into()]);
+        r.down(at(-10.0, -10.0), SHIFT);
+        r.ed.pointer_drag(&mut r.doc, at(60.0, 60.0), SHIFT, None);
+        assert_eq!(r.selected(), ["a", "c"]);
+        r.ed.pointer_drag(&mut r.doc, at(160.0, 60.0), NONE, None);
+        assert_eq!(r.selected(), ["a", "b"]);
+        r.up(at(160.0, 60.0), NONE);
+    }
+
+    /// `selectGroupsForSelectedElements` on every move: a box over part of a group takes the
+    /// whole group; inside an entered group, Shift keeps the group entered and picks members one
+    /// by one, while a box without Shift leaves it.
+    #[test]
+    fn box_selection_takes_whole_groups_unless_the_group_is_entered() {
+        let items = [
+            ("a", "rectangle", 0.0, 0.0, 50.0, None),
+            ("b", "rectangle", 100.0, 0.0, 50.0, None),
+            ("c", "rectangle", 300.0, 0.0, 50.0, None),
+        ];
+        let mut r = scene(&items);
+        r.doc.set_selection(&["a".into(), "b".into()]);
+        assert!(r.doc.group_selection());
+        r.doc.clear_selection();
+        r.drag(at(-10.0, -10.0), at(60.0, 60.0), NONE);
+        assert_eq!(r.selected(), ["a", "b"], "the whole group");
+
+        // Enter the group at `a`.
+        r.step = 0.1;
+        r.click(at(25.0, 25.0), NONE);
+        r.click(at(25.0, 25.0), NONE);
+        assert_eq!((r.selected(), r.doc.editing_group().is_some()), (vec!["a".to_string()], true));
+        r.step = 1.0;
+        r.drag(at(90.0, -10.0), at(160.0, 60.0), SHIFT);
+        assert_eq!(r.selected(), ["a", "b"], "members one by one");
+        assert!(r.doc.editing_group().is_some(), "still in the group");
+        r.drag(at(290.0, -10.0), at(360.0, 60.0), SHIFT);
+        assert_eq!(r.selected(), ["a", "b", "c"]);
+        assert!(r.doc.editing_group().is_some());
+        r.drag(at(90.0, -10.0), at(160.0, 60.0), NONE);
+        assert_eq!(r.selected(), ["a", "b"], "the whole group again");
+        assert!(r.doc.editing_group().is_none());
+    }
+
+    /// The pointer-up handler runs its frame update after a Cmd/Ctrl box selection too
+    /// (`drag.hasOccurred` is set although nothing moves), with the selection not being dragged:
+    /// released over a frame, the box-selected elements of another frame join it; elements in no
+    /// frame stay out.
+    #[test]
+    fn cmd_box_selection_released_over_a_frame_moves_children_of_other_frames_into_it() {
+        let items = [
+            ("a", "rectangle", 20.0, 20.0, 40.0, Some("f1")),
+            ("b", "rectangle", 100.0, 40.0, 40.0, Some("f1")),
+            ("f1", "frame", 0.0, 0.0, 200.0, None),
+            ("o", "rectangle", 300.0, 40.0, 40.0, None),
+            ("f2", "frame", 400.0, 0.0, 200.0, None),
+        ];
+        let frame = |r: &Rig, id: &str| r.doc.element(id).unwrap().frame_id.clone();
+        // Released over nothing: no change.
+        let mut r = scene(&items);
+        r.drag(at(30.0, 30.0), at(350.0, 100.0), CMD);
+        assert_eq!(r.selected(), ["b", "o"]);
+        assert_eq!((frame(&r, "b").as_deref(), frame(&r, "o")), (Some("f1"), None));
+        assert!(!r.doc.can_undo());
+
+        // Released over `f2`.
+        let mut r = scene(&items);
+        r.drag(at(30.0, 30.0), at(450.0, 100.0), CMD);
+        assert_eq!(r.selected(), ["b", "o"]);
+        assert_eq!((frame(&r, "b").as_deref(), frame(&r, "o")), (Some("f2"), None));
+        assert_eq!(frame(&r, "a").as_deref(), Some("f1"), "not selected");
+        assert_eq!((r.x_of("b"), r.x_of("o")), (100.0, 300.0), "nothing moved");
+        r.doc.undo();
+        assert_eq!(frame(&r, "b").as_deref(), Some("f1"));
+
+        // A plain box selection (from empty canvas) has no such pointer-up.
+        let mut r = scene(&items);
+        r.drag(at(90.0, 30.0), at(450.0, 100.0), NONE);
+        assert_eq!(r.selected(), ["b", "o"]);
+        assert_eq!(frame(&r, "b").as_deref(), Some("f1"));
     }
 }
