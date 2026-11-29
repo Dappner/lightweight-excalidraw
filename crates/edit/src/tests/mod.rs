@@ -2,6 +2,8 @@
 
 mod clipboard;
 mod editing;
+mod frames;
+mod groups;
 mod image;
 mod reference;
 mod roundtrip;

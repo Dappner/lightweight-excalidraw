@@ -92,6 +92,9 @@ pub struct Document {
     /// `id` to position in `scene.elements`.
     pub(crate) index: HashMap<String, usize>,
     pub(crate) selection: Vec<String>,
+    /// `editingGroupId`: the group entered by double-click (or Cmd/Ctrl-click), so its members
+    /// are selected one by one. Not stored in the file.
+    pub(crate) editing_group: Option<String>,
     pub(crate) history: History,
     pub(crate) revision: u64,
     /// Bumped by changes that only affect what is drawn (hidden or faded elements).
@@ -187,6 +190,7 @@ impl Document {
             raw,
             index,
             selection: Vec::new(),
+            editing_group: None,
             history: History::default(),
             revision: 0,
             display_epoch: 0,
@@ -330,15 +334,19 @@ impl Document {
     }
 
     /// Selected element ids, in the order they were selected. Only live elements are selected.
+    /// A selected group has all its members in here (bound text stays out: the container stands
+    /// for it); see [`crate::groups`].
     pub fn selection(&self) -> &[String] {
         &self.selection
     }
 
-    fn selectable(&self, id: &str) -> bool {
+    pub(crate) fn selectable(&self, id: &str) -> bool {
         self.element(id).is_some_and(|e| !e.is_deleted)
     }
 
-    /// Replace the selection (ids that do not exist or are deleted are ignored).
+    /// Replace the selection (ids that do not exist or are deleted are ignored) and select the
+    /// groups of the selected elements, relative to the group being edited
+    /// (`selectGroupsForSelectedElements`).
     pub fn set_selection(&mut self, ids: &[String]) {
         let mut next: Vec<String> = Vec::with_capacity(ids.len());
         for id in ids {
@@ -347,23 +355,19 @@ impl Document {
             }
         }
         self.selection = next;
+        self.select_groups_for_selected_elements();
     }
 
-    /// Add the element if it is not selected, remove it otherwise (Shift-click).
-    pub fn toggle_selected(&mut self, id: &str) {
-        if let Some(pos) = self.selection.iter().position(|s| s == id) {
-            self.selection.remove(pos);
-        } else if self.selectable(id) {
-            self.selection.push(id.to_string());
-        }
-    }
-
+    /// Deselect everything and leave the group being edited.
     pub fn clear_selection(&mut self) {
         self.selection.clear();
+        self.editing_group = None;
     }
 
-    /// Select every live, unlocked element that is not bound text (Cmd+A).
+    /// Select every live, unlocked element that is not bound text (Cmd+A), with their groups
+    /// (`actionSelectAll`: leaves the group being edited).
     pub fn select_all(&mut self) {
+        self.editing_group = None;
         self.selection = self
             .scene
             .elements
@@ -371,6 +375,7 @@ impl Document {
             .filter(|e| !e.is_deleted && !e.locked && e.container_id.is_none() && !e.is_invisibly_small())
             .map(|e| e.id.clone())
             .collect();
+        self.select_groups_for_selected_elements();
     }
 
     /// Common bounds of the elements (rotation aware), `None` if none exist.
@@ -400,7 +405,7 @@ impl Document {
             return;
         }
         let state = state(self);
-        self.history.record_before(id, state, &self.selection);
+        self.history.record_before(id, state, &self.selection, self.editing_group.as_deref());
     }
 
     /// Note that something changed: invalidates cached output and the pristine original.
@@ -615,10 +620,15 @@ impl Document {
         self.permute(&order)
     }
 
-    /// Drop selected ids that no longer exist or are deleted.
+    /// Drop selected ids that no longer exist or are deleted, leave a group being edited that
+    /// has no live members left, and select the groups of what remains.
     pub(crate) fn prune_selection(&mut self) {
         let live: Vec<String> = self.selection.iter().filter(|id| self.selectable(id)).cloned().collect();
         self.selection = live;
+        if self.editing_group.as_deref().is_some_and(|g| self.elements_in_group(g).is_empty()) {
+            self.editing_group = None;
+        }
+        self.select_groups_for_selected_elements();
     }
 }
 

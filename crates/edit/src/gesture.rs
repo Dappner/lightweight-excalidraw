@@ -72,7 +72,14 @@ impl Document {
     /// Re-bind or unbind selected arrows depending on where they ended up, then commit the move
     /// as one undo entry. Returns whether anything actually moved.
     pub fn finish_move(&mut self, g: MoveGesture) -> bool {
-        crate::transform::finish_move(self, g)
+        crate::transform::finish_move(self, g, None)
+    }
+
+    /// [`Document::finish_move`] for a drag released with the pointer at `pointer`: elements
+    /// dropped on a frame join it and elements dragged off their frame leave it (the frame under
+    /// the pointer decides, as [`Document::frame_to_highlight`] shows while dragging).
+    pub fn finish_move_at(&mut self, g: MoveGesture, pointer: Point) -> bool {
+        crate::transform::finish_move(self, g, Some(pointer))
     }
 
     /// Start resizing the selection by `handle` (not [`HandleKind::Rotation`]).

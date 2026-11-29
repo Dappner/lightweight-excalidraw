@@ -19,6 +19,8 @@
 //! | Topic | Module | Methods |
 //! | --- | --- | --- |
 //! | Load, save, accessors, selection | [`document`] | `load`, `load_str`, `save`, `to_bytes`, `snapshot`, `elements`, `selection`, ... |
+//! | Groups | [`groups`] | `selected_group_ids`, `editing_group`, `add_to_selection`, `toggle_selected`, `enter_group_at`, `edit_group_for_element`, `group_selection`, `ungroup_selection` |
+//! | Frames | `frame` | `frame_to_highlight`, `elements_in_resizing_frame`, `highlight_boxes`, `frame_name_rect`, `frame_name_at`, `rename_frame` |
 //! | Hit testing | [`hit`] | `element_at`, `elements_in_box`, `hover_target`, `handle_at`, `linear_point_at`, `elements_hit_by_segment` |
 //! | Handles and outlines for drawing | [`handles`] | `selection_overlay`, `element_outline` |
 //! | Drag gestures on existing elements | [`gesture`] | `begin_move` / `move_selection` / `finish_move`, `begin_resize` / `resize` / `finish_resize`, `begin_rotate` / `rotate` / `finish_rotate`, `begin_point_drag` / `drag_point` / `finish_point_drag` |
@@ -62,6 +64,7 @@ mod elements;
 mod findex;
 mod frame;
 pub mod gesture;
+pub mod groups;
 pub mod handles;
 pub mod history;
 pub mod hit;
@@ -85,6 +88,7 @@ pub use excalidraw_render::{
     Bounds, Element, Error, Scene,
     model::{Binding, BoundElement},
 };
+pub use frame::frame_title;
 pub use gesture::{MoveGesture, PointDragGesture, ResizeGesture, RotateGesture};
 pub use handles::{Handle, HandleKind, LinearHandle, SelectionOverlay, TransformHandles};
 pub use hit::HoverTarget;

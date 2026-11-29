@@ -29,14 +29,21 @@ struct Change {
 #[derive(Debug)]
 struct Entry {
     changes: Vec<Change>,
-    selection_before: Vec<String>,
-    selection_after: Vec<String>,
+    selection_before: Selection,
+    selection_after: Selection,
     /// Z-order of the whole document, when this entry moved elements.
     order_before: Option<Vec<String>>,
     order_after: Option<Vec<String>>,
     /// Canvas colour, when this entry changed it.
     bg_before: Option<String>,
     bg_after: Option<String>,
+}
+
+/// The selection and the group being edited.
+#[derive(Debug, Clone, Default)]
+struct Selection {
+    ids: Vec<String>,
+    editing_group: Option<String>,
 }
 
 /// Undo and redo stacks plus the pre-images collected since the last commit.
@@ -47,7 +54,7 @@ pub struct History {
     /// Pre-image of every element touched since the last commit, in the order first touched.
     pending: Vec<(String, Option<ElementState>)>,
     pending_ids: HashSet<String>,
-    pending_selection: Option<Vec<String>>,
+    pending_selection: Option<Selection>,
     /// Element order before the first z-order change of this gesture.
     pending_order: Option<Vec<String>>,
     /// Canvas colour before the first background change of this gesture.
@@ -61,11 +68,20 @@ impl History {
     }
 
     /// Remember what `id` looked like before the first change of the current gesture.
-    pub(crate) fn record_before(&mut self, id: &str, state: Option<ElementState>, selection: &[String]) {
+    pub(crate) fn record_before(
+        &mut self,
+        id: &str,
+        state: Option<ElementState>,
+        selection: &[String],
+        editing_group: Option<&str>,
+    ) {
         if self.pending_ids.insert(id.to_string()) {
             self.pending.push((id.to_string(), state));
         }
-        self.pending_selection.get_or_insert_with(|| selection.to_vec());
+        self.pending_selection.get_or_insert_with(|| Selection {
+            ids: selection.to_vec(),
+            editing_group: editing_group.map(str::to_string),
+        });
     }
 }
 
@@ -115,13 +131,19 @@ impl Document {
         self.history.undo.push(Entry {
             changes,
             selection_before,
-            selection_after: self.selection.clone(),
+            selection_after: Selection { ids: self.selection.clone(), editing_group: self.editing_group.clone() },
             order_before: order_changed.then_some(order_before.unwrap_or_default()),
             order_after: order_changed.then_some(order_after.unwrap_or_default()),
             bg_before: bg_changed.then(|| bg_before.unwrap_or_default()),
             bg_after: bg_changed.then(|| bg_now.unwrap_or_default()),
         });
         true
+    }
+
+    fn restore_selection(&mut self, selection: Selection) {
+        self.selection = selection.ids;
+        self.editing_group = selection.editing_group;
+        self.prune_selection();
     }
 
     /// Remember the element order before a z-order change, once per gesture.
@@ -152,8 +174,7 @@ impl Document {
             }
         }
         if let Some(selection) = selection {
-            self.selection = selection;
-            self.prune_selection();
+            self.restore_selection(selection);
         }
         if let Some(order) = order {
             self.permute_ids(&order);
@@ -185,8 +206,7 @@ impl Document {
                 }
             }
         }
-        self.selection = entry.selection_before.clone();
-        self.prune_selection();
+        self.restore_selection(entry.selection_before.clone());
         if let Some(order) = &entry.order_before {
             self.permute_ids(order);
         }
@@ -203,8 +223,7 @@ impl Document {
         for change in &entry.changes {
             self.restore_state(&change.id, change.after.clone());
         }
-        self.selection = entry.selection_after.clone();
-        self.prune_selection();
+        self.restore_selection(entry.selection_after.clone());
         if let Some(order) = &entry.order_after {
             self.permute_ids(order);
         }

@@ -198,7 +198,10 @@ impl Document {
             self.add_elements_to_frame(&eligible, &frame);
         }
         self.add_files(&files);
+        // Pasted groups are selected whole, outside any group being edited.
+        self.editing_group = None;
         self.selection = selection;
+        self.select_groups_for_selected_elements();
         true
     }
 
@@ -291,6 +294,7 @@ impl Document {
         if created.is_empty() {
             return false;
         }
+        self.editing_group = None;
         self.selection = created;
         true
     }

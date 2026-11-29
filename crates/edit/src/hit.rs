@@ -199,6 +199,16 @@ impl Document {
     /// text counts as part of its container.
     fn hit_element(&self, el: &Element, p: Point, zoom: f64) -> bool {
         let threshold = COLLISION_THRESHOLD / zoom;
+        // A frame is also hit on its name label (`frameNameBound`).
+        if crate::frame::is_frame(el)
+            && let Some(r) = self.frame_name_rect(&el.id)
+            && p.x >= r.x
+            && p.x <= r.x + r.width
+            && p.y >= r.y
+            && p.y <= r.y + r.height
+        {
+            return true;
+        }
         if self.selection.contains(&el.id) && show_bounding_box(&[el]) {
             let padding = if el.kind == "image" { 0.0 } else { threshold };
             if polygon_includes(p, &self.selection_box_polygon(el, padding)) {
@@ -269,6 +279,11 @@ impl Document {
                 }
             }
         }
+    }
+
+    /// Whether any of the elements hit at `p` is selected (`someHitElementIsSelected`).
+    pub fn hits_selected_element(&self, p: Point, zoom: f64) -> bool {
+        self.elements_at_position(p, zoom).iter().any(|e| self.selection.contains(&e.id))
     }
 
     /// Whether `p` hits the element itself: filled shapes inside, transparent ones only near the

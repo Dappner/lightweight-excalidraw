@@ -2,7 +2,8 @@
 //!
 //! Ported from `transformHandles.ts` (`getTransformHandles`, `getTransformHandlesFromCoords`,
 //! `shouldShowBoundingBox`, the `OMIT_SIDES_*` tables) and `renderInteractiveScene.ts`
-//! (selection border padding and the dashed multi-selection box).
+//! (selection border padding, the dashed outlines of selected groups and of the group being
+//! edited, the dashed multi-selection box).
 //!
 //! On desktop Excalidraw draws only the four corner handles and the rotation handle; the sides
 //! are resized by dragging the selection border (see [`Document::handle_at`], which returns
@@ -57,8 +58,13 @@ pub struct LinearHandle {
 /// Everything the app draws for the current selection.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SelectionOverlay {
-    /// One solid 1px outline per selected element, padded by `4 / zoom`.
+    /// One solid 1px outline per selected element that is not selected through a group, padded
+    /// by `4 / zoom`.
     pub outlines: Vec<OrientedRect>,
+    /// One outline per selected group and for the group being edited: their common bounds padded
+    /// by `4 / zoom`, never rotated. Excalidraw strokes them 1px black, dashed 8 on, 4 off
+    /// (screen pixels).
+    pub group_outlines: Vec<OrientedRect>,
     /// The dashed box around a multi-selection (padded by `4 / zoom`, never rotated).
     pub group_box: Option<OrientedRect>,
     pub handles: TransformHandles,
@@ -209,8 +215,25 @@ impl Document {
         if selected.is_empty() {
             return overlay;
         }
-        for el in &selected {
+        let groups = self.selected_group_ids();
+        let editing = self.editing_group();
+        // `isSelectedViaGroup`
+        let via_group = |el: &Element| el.group_ids.iter().any(|g| Some(g.as_str()) != editing && groups.contains(g));
+        for el in selected.iter().filter(|e| !via_group(e)) {
             overlay.outlines.extend(self.element_outline(&el.id, zoom));
+        }
+        let pad = HANDLE_SPACING * 2.0 / zoom;
+        for group in groups.iter().map(String::as_str).chain(editing) {
+            let members = self.elements_in_group(group);
+            if let Some([x1, y1, x2, y2]) = crate::bounds::common_bounds_array(self, &members) {
+                overlay.group_outlines.push(OrientedRect {
+                    x: x1 - pad,
+                    y: y1 - pad,
+                    width: x2 - x1 + pad * 2.0,
+                    height: y2 - y1 + pad * 2.0,
+                    angle: 0.0,
+                });
+            }
         }
         if let [el] = selected.as_slice() {
             if show_bounding_box(&selected) {

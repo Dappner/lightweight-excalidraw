@@ -1,28 +1,131 @@
 //! One-shot edits. Each commits one undo entry unless noted.
 //!
-//! Ported from `actions/actionDeleteSelected.tsx`, `actions/actionDuplicateSelection.tsx`
+//! Ported from `actions/actionDeleteSelected.tsx` (`deleteSelectedElements`,
+//! `handleGroupEditingState`), `actions/actionDuplicateSelection.tsx`
 //! (`duplicateElements`, offset 10 = `DEFAULT_GRID_SIZE / 2`), `binding.ts`
 //! (`fixBindingsAfterDeletion`, `fixBindingsAfterDuplication`) and the arrow-key handling in
 //! `App.tsx`.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
-use crate::{Binding, BoundElement, Document, Modifiers, Point, bounds::is_linear, random::random_integer};
+use crate::{
+    Binding, BoundElement, Document, Modifiers, Point,
+    bounds::is_linear,
+    frame::is_frame,
+    random::{random_id, random_integer},
+};
+
+/// Which element a batch of copies goes after: the last one it matches.
+type Anchor = dyn Fn(&crate::Element) -> bool;
 
 /// `DEFAULT_GRID_SIZE / 2`: how far a duplicate is offset.
 const DUPLICATE_OFFSET: f64 = 10.0;
 
 impl Document {
-    /// Delete the selection (Delete / Backspace): elements are marked `isDeleted`, bound text goes
-    /// with its container, arrows bound to deleted shapes are unbound. Clears the selection.
+    /// Delete the selection (Delete / Backspace, `actionDeleteSelected`): elements are marked
+    /// `isDeleted`, bound text goes with its container, arrows bound to deleted shapes are
+    /// unbound. A deleted frame lets go of its children, which stay and become the selection.
+    /// Inside a group being edited, a remaining member is selected (and editing moves up to the
+    /// enclosing group when only one member is left); otherwise the selection is cleared.
     /// Returns whether anything was deleted.
     pub fn delete_selection(&mut self) -> bool {
-        let ids: Vec<String> = self.selection.clone();
-        self.delete(&ids)
+        let selected: HashSet<String> = self.selection.iter().filter(|id| self.selectable(id)).cloned().collect();
+        if selected.is_empty() {
+            return false;
+        }
+        let frames: HashSet<String> =
+            selected.iter().filter(|id| self.element(id).is_some_and(is_frame)).cloned().collect();
+        // What ends up selected: the children of the deleted frames (bound text by its container).
+        let mut next_selection: Vec<String> = Vec::new();
+        let select = |id: &str, next: &mut Vec<String>| {
+            if !next.iter().any(|s| s == id) {
+                next.push(id.to_string());
+            }
+        };
+        for frame in &frames {
+            for child in self.frame_children(frame) {
+                let Some(el) = self.element(&child) else { continue };
+                match el.container_id.clone().filter(|c| self.selectable(c)) {
+                    Some(container) if el.kind == "text" => select(&container, &mut next_selection),
+                    _ => select(&child, &mut next_selection),
+                }
+            }
+        }
+        let mut select_editing_group = true;
+        let mut doomed: Vec<String> = Vec::new();
+        let mut released: Vec<String> = Vec::new();
+        for el in self.elements().iter().filter(|e| !e.is_deleted) {
+            let in_deleted_frame = el.frame_id.as_ref().is_some_and(|f| frames.contains(f));
+            if selected.contains(&el.id) {
+                if in_deleted_frame {
+                    // Selected with its frame: kept, and selected.
+                    select_editing_group = false;
+                    select(&el.id, &mut next_selection);
+                    continue;
+                }
+                doomed.push(el.id.clone());
+            } else if in_deleted_frame {
+                select_editing_group = false;
+                if el.container_id.is_none() {
+                    select(&el.id, &mut next_selection);
+                }
+                released.push(el.id.clone());
+            } else if el.kind == "text" && el.container_id.as_ref().is_some_and(|c| selected.contains(c)) {
+                doomed.push(el.id.clone());
+            }
+        }
+        for id in &doomed {
+            self.update(id, |e| e.is_deleted = true);
+        }
+        for id in &released {
+            self.update(id, |e| e.frame_id = None);
+        }
+        self.fix_bindings_after_deletion(&doomed);
+        // Select the next member of the group being edited, or of the group around it.
+        let mut editing = self.editing_group.clone();
+        if select_editing_group && let Some(group) = editing.clone() {
+            let members: Vec<String> = self.elements_in_group(&group).iter().map(|e| e.id.clone()).collect();
+            if let Some(first) = members.first() {
+                select(first, &mut next_selection);
+            }
+            if members.len() <= 1 {
+                editing = None;
+                if let Some(last) = members.first().and_then(|id| self.element(id)).cloned()
+                    && let Some(i) = last.group_ids.iter().position(|g| *g == group)
+                    && let Some(outer) = last.group_ids.get(i + 1)
+                {
+                    let outer_members: Vec<String> =
+                        self.elements_in_group(outer).iter().map(|e| e.id.clone()).collect();
+                    if outer_members.len() > 1 {
+                        editing = Some(outer.clone());
+                        for m in &outer_members {
+                            select(m, &mut next_selection);
+                        }
+                    }
+                }
+            }
+        }
+        // `handleGroupEditingState`: still editing a group: its first member is selected.
+        if let Some(group) = editing.as_deref()
+            && let Some(first) = self.elements_in_group(group).first().map(|e| e.id.clone())
+        {
+            next_selection = vec![first];
+        }
+        self.editing_group = editing;
+        self.selection = next_selection
+            .into_iter()
+            .filter(|id| self.element(id).is_some_and(|e| e.container_id.is_none()))
+            .collect();
+        self.prune_selection();
+        self.commit();
+        !doomed.is_empty() || !released.is_empty()
     }
 
-    /// Delete the given elements (the eraser on release). Same rules as
-    /// [`Document::delete_selection`].
+    /// Delete the given elements and, like the eraser (`eraseElements`), the children of deleted
+    /// frames and the text bound to deleted containers. Clears them from the selection.
     pub fn delete(&mut self, ids: &[String]) -> bool {
         let mut doomed: Vec<String> = Vec::new();
         let add = |id: &str, doc: &Document, doomed: &mut Vec<String>| {
@@ -120,69 +223,143 @@ impl Document {
 
     /// Duplicate `ids` offset by `offset` and select the copies **without committing**, for
     /// Alt-drag: duplicate with a zero offset, then `begin_move` and `finish_move` as usual.
+    ///
+    /// `duplicateElements`: bound text and the children of frames come along; the copies of a
+    /// selected group get fresh group ids (below the group being edited) and are inserted
+    /// together above the group's topmost member, a frame's copies above the frame's, anything
+    /// else right above its original. The copies are selected with their groups.
     pub fn duplicate(&mut self, ids: &[String], offset: Point) -> Vec<String> {
-        // Elements to duplicate in z-order: the given ones, their bound text, children of frames.
-        let mut want: Vec<String> = Vec::new();
+        // `getSelectedElements({ includeBoundTextElement: true, includeElementsInFrames: true })`
+        let mut want: HashSet<String> = HashSet::new();
         for id in ids {
-            if self.element(id).is_some_and(|e| !e.is_deleted) && !want.contains(id) {
-                want.push(id.clone());
+            if self.element(id).is_some_and(|e| !e.is_deleted) {
+                want.insert(id.clone());
             }
         }
         for id in want.clone() {
-            if let Some(t) = self.bound_text(&id).map(|t| t.id.clone())
-                && !want.contains(&t)
-            {
-                want.push(t);
+            if let Some(t) = self.bound_text(&id).map(|t| t.id.clone()) {
+                want.insert(t);
             }
-            if self.element(&id).is_some_and(|e| matches!(e.kind.as_str(), "frame" | "magicframe")) {
-                let children: Vec<String> = self
-                    .elements()
-                    .iter()
-                    .filter(|e| !e.is_deleted && e.frame_id.as_deref() == Some(id.as_str()))
-                    .map(|e| e.id.clone())
-                    .collect();
-                for c in children {
-                    if !want.contains(&c) {
-                        want.push(c);
-                    }
+            if self.element(&id).is_some_and(is_frame) {
+                for c in self.elements().iter().filter(|e| !e.is_deleted && e.frame_id.as_deref() == Some(id.as_str()))
+                {
+                    want.insert(c.id.clone());
                 }
             }
         }
-        let ordered: Vec<String> =
-            self.elements().iter().filter(|e| want.contains(&e.id)).map(|e| e.id.clone()).collect();
+        let frames: HashSet<String> =
+            want.iter().filter(|id| self.element(id).is_some_and(is_frame)).cloned().collect();
+        let editing = self.editing_group.clone();
+        let order: Vec<String> = self.element_ids();
+        let mut groups: HashMap<String, String> = HashMap::new();
+        let mut processed: HashSet<String> = HashSet::new();
         let mut old_to_new: HashMap<String, String> = HashMap::new();
-        for id in &ordered {
-            old_to_new.insert(id.clone(), self.new_id());
-        }
-        // Insert each copy right after its original.
+        let mut originals: Vec<String> = Vec::new();
         let mut created: Vec<String> = Vec::new();
-        for id in &ordered {
-            let Some(&pos) = self.index.get(id) else { continue };
-            let Some(mut raw) = self.raw_element(id).cloned() else { continue };
-            let new_id = old_to_new[id].clone();
-            let orig = self.element(id).cloned().unwrap();
-            raw.insert("id".into(), new_id.clone().into());
-            raw.insert("x".into(), crate::document::number(orig.x + offset.x));
-            raw.insert("y".into(), crate::document::number(orig.y + offset.y));
-            raw.insert("seed".into(), crate::document::number(random_integer()));
-            raw.insert("index".into(), serde_json::Value::Null);
-            raw.insert("updated".into(), crate::document::number(crate::random::now_ms()));
-            // Bound text and arrow bindings are remapped below.
-            if self.insert_at(pos + 1, raw).is_err() {
+        let live = |doc: &Document, id: &str| doc.element(id).is_some_and(|e| !e.is_deleted);
+        for id in &order {
+            if processed.contains(id) || !want.contains(id) {
                 continue;
             }
-            created.push(new_id);
+            let Some(el) = self.element(id).cloned() else { continue };
+            // Which elements are copied together, and after which element (the last one that
+            // `after` matches, copies included) they go.
+            let (batch, after): (Vec<String>, Box<Anchor>) = if let Some(group) = self.selected_group_of(id) {
+                let mut batch = Vec::new();
+                for m in self.elements_in_group(&group) {
+                    if is_frame(m) {
+                        batch.extend(self.frame_children(&m.id));
+                    }
+                    batch.push(m.id.clone());
+                }
+                let g = group.clone();
+                (batch, Box::new(move |e| e.group_ids.contains(&g)))
+            } else if el.frame_id.as_deref().is_some_and(|f| frames.contains(f)) {
+                continue;
+            } else if is_frame(&el) {
+                let mut batch = self.frame_children(id);
+                batch.push(id.clone());
+                let f = id.clone();
+                (batch, Box::new(move |e| e.frame_id.as_deref() == Some(f.as_str()) || e.id == f))
+            } else if let Some(text) = self.bound_text(id).map(|t| t.id.clone()) {
+                let c = id.clone();
+                (vec![id.clone(), text], Box::new(move |e| e.id == c || e.container_id.as_deref() == Some(c.as_str())))
+            } else if let Some(container) = el.container_id.clone().filter(|c| live(self, c)) {
+                let (t, c) = (id.clone(), container.clone());
+                (vec![container, id.clone()], Box::new(move |e| e.id == t || e.id == c))
+            } else {
+                let t = id.clone();
+                (vec![id.clone()], Box::new(move |e| e.id == t))
+            };
+            let Some(mut at) = self.elements().iter().rposition(&after) else { continue };
+            for old in batch {
+                if !processed.insert(old.clone()) {
+                    continue;
+                }
+                let Some(orig) = self.element(&old).cloned() else { continue };
+                let Some(mut raw) = self.raw_element(&old).cloned() else { continue };
+                let new_id = self.new_id();
+                processed.insert(new_id.clone());
+                raw.insert("id".into(), new_id.clone().into());
+                raw.insert("x".into(), crate::document::number(orig.x + offset.x));
+                raw.insert("y".into(), crate::document::number(orig.y + offset.y));
+                raw.insert("seed".into(), crate::document::number(random_integer()));
+                raw.insert("index".into(), serde_json::Value::Null);
+                raw.insert("updated".into(), crate::document::number(crate::random::now_ms()));
+                // `getNewGroupIdsForDuplication`: the groups below the one being edited are new.
+                if !orig.group_ids.is_empty() {
+                    let end = editing.as_deref().and_then(|g| orig.group_ids.iter().position(|x| x == g));
+                    let end = end.unwrap_or(orig.group_ids.len());
+                    let ids: Vec<String> = orig
+                        .group_ids
+                        .iter()
+                        .enumerate()
+                        .map(|(i, g)| {
+                            if i < end { groups.entry(g.clone()).or_insert_with(random_id).clone() } else { g.clone() }
+                        })
+                        .collect();
+                    raw.insert("groupIds".into(), serde_json::json!(ids));
+                }
+                // Bound text, arrow bindings and frames are remapped below.
+                if self.insert_at(at + 1, raw).is_err() {
+                    continue;
+                }
+                at += 1;
+                old_to_new.insert(old.clone(), new_id.clone());
+                originals.push(old);
+                created.push(new_id);
+            }
         }
-        self.fix_bindings_after_duplication(&ordered, &old_to_new);
-        // Select the copies (bound text stands behind its container).
-        let sel: Vec<String> = ids
+        self.fix_bindings_after_duplication(&originals, &old_to_new);
+        // `bindElementsToFramesAfterDuplication`
+        for old in &originals {
+            let Some(frame) = self.element(old).and_then(|e| e.frame_id.clone()) else { continue };
+            let next = old_to_new.get(&frame).cloned().unwrap_or(frame);
+            self.update(&old_to_new[old], |e| e.frame_id = Some(next));
+        }
+        // `excludeElementsInFramesFromSelection`, bound text stands behind its container.
+        let new_frames: HashSet<&String> = created.iter().filter(|id| self.element(id).is_some_and(is_frame)).collect();
+        let selection: Vec<String> = created
             .iter()
-            .filter(|id| self.element(id).is_some_and(|e| e.container_id.is_none()))
-            .filter_map(|id| old_to_new.get(id).cloned())
-            .filter(|id| created.contains(id))
+            .filter(|id| {
+                self.element(id).is_some_and(|e| {
+                    e.container_id.is_none() && e.frame_id.as_ref().is_none_or(|f| !new_frames.contains(f))
+                })
+            })
+            .cloned()
             .collect();
-        self.selection = sel.clone();
-        sel
+        self.selection = selection;
+        self.select_groups_for_selected_elements();
+        self.selection.clone()
+    }
+
+    /// The live children of a frame, in z-order (`getFrameChildren`).
+    pub(crate) fn frame_children(&self, frame_id: &str) -> Vec<String> {
+        self.elements()
+            .iter()
+            .filter(|e| !e.is_deleted && e.frame_id.as_deref() == Some(frame_id))
+            .map(|e| e.id.clone())
+            .collect()
     }
 
     /// `bindTextToShapeAfterDuplication` + `fixBindingsAfterDuplication`.
@@ -192,13 +369,14 @@ impl Document {
             let Some(orig) = self.element(old).cloned() else { continue };
             let Some(new_el) = self.element(&new_id).cloned() else { continue };
             // Text bound to the container, and the container of duplicated text.
-            let remap_bound: Option<Vec<BoundElement>> = orig.bound_elements.as_ref().map(|b| {
-                b.iter()
-                    .map(|b| BoundElement {
-                        id: old_to_new.get(&b.id).cloned().unwrap_or_else(|| b.id.clone()),
-                        kind: b.kind.clone(),
-                    })
-                    .collect()
+            // Only what was duplicated along stays bound to the copy (`duplicateElement` starts
+            // the copy with no bound elements).
+            let remap_bound: Option<Vec<BoundElement>> = orig.bound_elements.as_ref().and_then(|b| {
+                let kept: Vec<BoundElement> = b
+                    .iter()
+                    .filter_map(|b| Some(BoundElement { id: old_to_new.get(&b.id)?.clone(), kind: b.kind.clone() }))
+                    .collect();
+                (!kept.is_empty()).then_some(kept)
             });
             let remap_binding = |b: &Option<Binding>| {
                 b.as_ref().map(|b| Binding {
@@ -210,7 +388,7 @@ impl Document {
             let (start, end) = (remap_binding(&orig.start_binding), remap_binding(&orig.end_binding));
             let is_text = new_el.kind == "text";
             self.update(&new_id, |e| {
-                if remap_bound.is_some() {
+                if e.bound_elements.is_some() {
                     e.bound_elements = remap_bound;
                 }
                 if is_text && orig.container_id.is_some() {

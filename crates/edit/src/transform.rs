@@ -114,7 +114,7 @@ pub(crate) fn move_selection(doc: &mut Document, g: &MoveGesture, pointer: Point
     }
 }
 
-pub(crate) fn finish_move(doc: &mut Document, g: MoveGesture) -> bool {
+pub(crate) fn finish_move(doc: &mut Document, g: MoveGesture, pointer: Option<Point>) -> bool {
     let moved = g.moving.iter().any(|id| match (doc.element(id), g.originals.get(id)) {
         (Some(now), Some(orig)) => now.x != orig.x || now.y != orig.y,
         _ => false,
@@ -124,6 +124,9 @@ pub(crate) fn finish_move(doc: &mut Document, g: MoveGesture) -> bool {
             if doc.element(id).is_some_and(is_linear) {
                 doc.rebind_after_arrow_moved(id, g.zoom, true);
             }
+        }
+        if let Some(p) = pointer {
+            doc.update_frame_membership_after_drag(p);
         }
     }
     doc.commit();
@@ -920,6 +923,13 @@ pub(crate) fn finish_resize(doc: &mut Document, g: ResizeGesture, zoom: f64) -> 
     });
     if resized {
         rebind_selected_arrows(doc, &g.ids, zoom);
+        // A resized frame takes in or lets go of elements (`getElementsInResizingFrame`).
+        for id in &g.ids {
+            if doc.element(id).is_some_and(is_frame) {
+                let children = doc.elements_in_resizing_frame(id);
+                doc.replace_all_elements_in_frame(&children, id);
+            }
+        }
     }
     doc.commit();
     resized

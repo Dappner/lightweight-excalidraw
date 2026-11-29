@@ -3,7 +3,11 @@
 //! New elements get Excalidraw's defaults (`newElement`, `newLinearElement`,
 //! `newFreeDrawElement` in `newElement.ts`; stroke `#1e1e1e`, transparent background, roughness 1,
 //! default roundness for rectangles and diamonds, random `seed`, `randomId` ids, fractional
-//! `index`). Text is created through [`crate::text_edit`].
+//! `index`). Text is created through [`crate::text_edit`]. Frames get `FRAME_STYLE`
+//! (`newFrameElement` from `createFrameElementOnPointerDown`); when a frame is drawn, what lies
+//! completely inside joins it (`getElementsInNewFrame`). Shapes drawn inside a frame belong to the
+//! frame under the pointer and go just below it in the z-order (`frameId: topLayerFrame`,
+//! `Scene.insertElement`).
 
 use serde_json::json;
 
@@ -24,6 +28,8 @@ pub enum ShapeTool {
     /// A 2-point line.
     Line,
     Freedraw,
+    /// A frame.
+    Frame,
 }
 
 impl ShapeTool {
@@ -35,6 +41,7 @@ impl ShapeTool {
             ShapeTool::Arrow => "arrow",
             ShapeTool::Line => "line",
             ShapeTool::Freedraw => "freedraw",
+            ShapeTool::Frame => "frame",
         }
     }
 }
@@ -79,6 +86,18 @@ impl Document {
         let id = self.new_id();
         let kind = tool.kind();
         let mut start_target = None;
+        if tool == ShapeTool::Frame {
+            let mut raw = crate::elements::base(id.clone(), kind, pointer.x, pointer.y, 0.0, 0.0, None);
+            raw.insert("strokeColor".into(), json!(crate::frame::FRAME_STROKE_COLOR));
+            raw.insert("strokeWidth".into(), crate::document::number(crate::frame::FRAME_STROKE_WIDTH));
+            raw.insert("roughness".into(), json!(0));
+            raw.insert("opacity".into(), crate::document::number(self.creation.opacity));
+            raw.insert("name".into(), serde_json::Value::Null);
+            let _ = self.insert(raw);
+            self.clear_selection();
+            return CreateGesture { tool, id, start: pointer, start_target };
+        }
+        let frame = self.top_layer_frame_at(pointer);
         let mut raw = match tool {
             ShapeTool::Rectangle | ShapeTool::Diamond | ShapeTool::Ellipse => {
                 new_shape(id.clone(), kind, pointer.x, pointer.y)
@@ -96,11 +115,20 @@ impl Document {
                 m.insert("points".into(), json!([[0, 0]]));
                 m
             }
+            ShapeTool::Frame => unreachable!("frames are made above"),
         };
         crate::style::stamp_new_element(&mut raw, &self.creation.clone(), kind);
         // The insert records the selection before the gesture for undo.
-        let _ = self.insert(raw);
-        self.selection.clear();
+        match frame.as_deref().and_then(|f| self.index.get(f).copied()) {
+            Some(at) => {
+                raw.insert("frameId".into(), json!(frame));
+                let _ = self.insert_at(at, raw);
+            }
+            None => {
+                let _ = self.insert(raw);
+            }
+        }
+        self.clear_selection();
         CreateGesture { tool, id, start: pointer, start_target }
     }
 
@@ -118,7 +146,7 @@ impl Document {
     ) -> Option<String> {
         let origin = g.start;
         match g.tool {
-            ShapeTool::Rectangle | ShapeTool::Diamond | ShapeTool::Ellipse => {
+            ShapeTool::Rectangle | ShapeTool::Diamond | ShapeTool::Ellipse | ShapeTool::Frame => {
                 // `dragNewElement`
                 let mut width = (pointer.x - origin.x).abs();
                 let mut height = (pointer.y - origin.y).abs();
@@ -203,6 +231,10 @@ impl Document {
         }
         if g.tool == ShapeTool::Arrow {
             self.bind_new_arrow(&g.id, g.start_target.clone(), zoom, !mods.ctrl);
+        }
+        if g.tool == ShapeTool::Frame {
+            let inside = self.elements_in_new_frame(&g.id);
+            self.add_elements_to_frame(&inside, &g.id);
         }
         self.selection = vec![g.id.clone()];
         self.commit();

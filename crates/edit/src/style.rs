@@ -585,10 +585,10 @@ impl Document {
             return false;
         }
         match order {
-            ZOrder::SendBackward => shift_groups(&mut ids, &moved, false),
-            ZOrder::BringForward => shift_groups(&mut ids, &moved, true),
-            ZOrder::SendToBack => move_to_end(&mut ids, &indices, false),
-            ZOrder::BringToFront => move_to_end(&mut ids, &indices, true),
+            ZOrder::SendBackward => shift_by_one(self, &mut ids, &moved, false),
+            ZOrder::BringForward => shift_by_one(self, &mut ids, &moved, true),
+            ZOrder::SendToBack => move_all(self, &mut ids, &moved, false),
+            ZOrder::BringToFront => move_all(self, &mut ids, &moved, true),
         }
         if ids == before {
             return false;
@@ -627,7 +627,7 @@ impl Document {
 
     /// Give `moved` fresh fractional keys that sit between their new neighbours, so the `index`
     /// order matches the array. Bound text is in the moved set and stays just after its container.
-    fn sync_moved_indices(&mut self, moved: &HashSet<String>) {
+    pub(crate) fn sync_moved_indices(&mut self, moved: &HashSet<String>) {
         if self.elements().iter().any(|e| e.index.is_none()) {
             self.assign_all_indices();
             return;
@@ -724,69 +724,212 @@ fn groups_of(indices: &[usize]) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// Move each contiguous selected run one step. `forward` is towards the front of the drawing.
-/// Groups are found again after every move, so a later run is not indexed into a stale array.
-fn shift_groups(ids: &mut Vec<String>, moved: &HashSet<String>, forward: bool) {
-    let mut stuck: HashSet<String> = HashSet::new();
-    loop {
-        let indices: Vec<usize> =
-            ids.iter().enumerate().filter(|(_, id)| moved.contains(*id)).map(|(i, _)| i).collect();
-        let mut runs = groups_of(&indices);
-        if forward {
-            runs.reverse();
-        }
-        let Some(run) = runs.into_iter().find(|run| ids[run.clone()].iter().any(|id| !stuck.contains(id))) else {
-            break;
-        };
-        let boundary = if forward { run.end - 1 } else { run.start };
-        let Some(target) = neighbor_index(ids, boundary, forward) else {
-            stuck.extend(ids[run].iter().cloned());
+/// `shiftElementsByOne`: move each contiguous run of the moved elements one step (over a whole
+/// group, frame or container with its label), staying inside the group being edited and, for
+/// frame children, inside their frame. `forward` is towards the front of the drawing.
+fn shift_by_one(doc: &Document, ids: &mut Vec<String>, moved: &HashSet<String>, forward: bool) {
+    let indices = indices_to_move(ids, moved, doc);
+    let mut runs = groups_of(&indices);
+    if forward {
+        runs.reverse();
+    }
+    let el = |id: &String| doc.element(id);
+    let selected_frames: HashSet<String> =
+        indices.iter().map(|&i| &ids[i]).filter(|id| el(id).is_some_and(is_frame)).cloned().collect();
+    for run in runs {
+        let (leading, trailing) = (run.start, run.end - 1);
+        let boundary = if forward { trailing } else { leading };
+        let whole_frame = ids[run.clone()]
+            .iter()
+            .any(|id| el(id).and_then(|e| e.frame_id.as_ref()).is_some_and(|f| selected_frames.contains(f)));
+        let containing_frame = if whole_frame { None } else { el(&ids[boundary]).and_then(|e| e.frame_id.clone()) };
+        let Some(target) = target_index(doc, ids, boundary, forward, containing_frame.as_deref()) else { continue };
+        if target == boundary {
             continue;
-        };
-        let chunk: Vec<String> = ids[run.clone()].to_vec();
-        let next = if forward {
-            let displaced: Vec<String> = ids[run.end..=target].to_vec();
-            let mut next = Vec::new();
-            next.extend(ids[..run.start].iter().cloned());
-            next.extend(displaced);
-            next.extend(chunk);
-            next.extend(ids[target + 1..].iter().cloned());
+        }
+        let next: Vec<String> = if forward {
+            let mut next = ids[..leading].to_vec();
+            next.extend_from_slice(&ids[trailing + 1..=target]);
+            next.extend_from_slice(&ids[leading..=trailing]);
+            next.extend_from_slice(&ids[target + 1..]);
             next
         } else {
-            let displaced: Vec<String> = ids[target..run.start].to_vec();
-            let mut next = Vec::new();
-            next.extend(ids[..target].iter().cloned());
-            next.extend(chunk);
-            next.extend(displaced);
-            next.extend(ids[run.end..].iter().cloned());
+            let mut next = ids[..target].to_vec();
+            next.extend_from_slice(&ids[leading..=trailing]);
+            next.extend_from_slice(&ids[target..leading]);
+            next.extend_from_slice(&ids[trailing + 1..]);
             next
         };
-        if next == *ids {
-            stuck.extend(ids[run].iter().cloned());
-            continue;
-        }
         *ids = next;
     }
 }
 
-fn move_to_end(ids: &mut Vec<String>, indices: &[usize], front: bool) {
-    let moved: HashSet<usize> = indices.iter().copied().collect();
-    let mut taken = Vec::new();
-    let mut rest = Vec::new();
-    for (i, id) in ids.iter().enumerate() {
-        if moved.contains(&i) {
-            taken.push(id.clone());
+/// `getTargetIndex`: where the run whose edge is at `boundary` moves to: the next live element
+/// in that direction, widened to its whole group (one level below the group being edited), its
+/// frame (unless moving within `containing_frame`) or its container and label. `None` if there
+/// is nowhere to go.
+fn target_index(
+    doc: &Document,
+    ids: &[String],
+    boundary: usize,
+    forward: bool,
+    containing_frame: Option<&str>,
+) -> Option<usize> {
+    let el = |i: usize| doc.element(&ids[i]);
+    let source = el(boundary)?;
+    let editing = doc.editing_group.as_deref();
+    let eligible = |e: &Element| {
+        if e.is_deleted {
+            return false;
+        }
+        if let Some(frame) = containing_frame {
+            return e.frame_id.as_deref() == Some(frame);
+        }
+        // Editing a group: the closest sibling, whatever lies between (for legacy reasons).
+        editing.is_none_or(|g| e.group_ids.iter().any(|x| x == g))
+    };
+    let candidate = if forward {
+        (boundary + 1..ids.len()).find(|&i| el(i).is_some_and(eligible))?
+    } else {
+        (0..=boundary.saturating_sub(1)).rev().find(|&i| el(i).is_some_and(eligible))?
+    };
+    let next = el(candidate)?;
+    let index_of = |id: &str| ids.iter().position(|x| x == id);
+    // `getTargetIndexAccountingForBinding`: a container and its label count as one.
+    let with_binding = || -> Option<usize> {
+        let other = if let Some(container) = next.container_id.as_deref() {
+            doc.element(container).map(|c| c.id.clone())
         } else {
-            rest.push(id.clone());
+            next.bound_elements
+                .iter()
+                .flatten()
+                .find(|b| b.kind != "arrow")
+                .and_then(|b| doc.element(&b.id))
+                .map(|t| t.id.clone())
+        };
+        let other = index_of(&other?)?;
+        Some(if forward { other.max(candidate) } else { other.min(candidate) })
+    };
+    if let Some(group) = editing {
+        if source.group_ids == next.group_ids {
+            return Some(with_binding().unwrap_or(candidate));
+        } else if !next.group_ids.iter().any(|g| g == group) {
+            return None;
         }
     }
-    *ids = if front { rest.into_iter().chain(taken).collect() } else { taken.into_iter().chain(rest).collect() };
+    if containing_frame.is_none() && (next.frame_id.is_some() || is_frame(next)) {
+        // `getContiguousFrameRangeElements`
+        let frame = next.frame_id.clone().unwrap_or_else(|| next.id.clone());
+        let of_frame =
+            |i: &usize| el(*i).is_some_and(|e| e.frame_id.as_deref() == Some(frame.as_str()) || e.id == frame);
+        let mut range = (0..ids.len()).filter(of_frame);
+        let first = range.next()?;
+        let last = range.next_back().unwrap_or(first);
+        return Some(if forward { last } else { first });
+    }
+    if next.group_ids.is_empty() {
+        return Some(with_binding().unwrap_or(candidate));
+    }
+    let sibling_group = match editing {
+        Some(g) => {
+            next.group_ids.iter().position(|x| x == g).and_then(|i| i.checked_sub(1)).map(|i| &next.group_ids[i])
+        }
+        None => next.group_ids.last(),
+    };
+    if let Some(group) = sibling_group {
+        let mut members = (0..ids.len()).filter(|&i| el(i).is_some_and(|e| e.group_ids.contains(group)));
+        if let Some(first) = members.next() {
+            let last = members.next_back().unwrap_or(first);
+            return Some(if forward { last } else { first });
+        }
+    }
+    Some(candidate)
 }
 
-/// The next element in the direction of the move. Bound text is already part of the moved run,
-/// so stepping one element hops a container and its label together.
-fn neighbor_index(ids: &[String], boundary: usize, forward: bool) -> Option<usize> {
-    if forward { (boundary + 1 < ids.len()).then_some(boundary + 1) } else { boundary.checked_sub(1) }
+/// `shiftElementsAccountingForFrames` with `shiftElementsToEnd`: children of a frame that is not
+/// moved itself go to the end of their frame's range, everything else to the end of the drawing
+/// (or of the group being edited).
+fn move_all(doc: &Document, ids: &mut Vec<String>, moved: &HashSet<String>, front: bool) {
+    let el = |id: &String| doc.element(id);
+    let frames: HashSet<&String> = moved.iter().filter(|id| el(id).is_some_and(is_frame)).collect();
+    let mut regular: HashSet<String> = HashSet::new();
+    let mut children: Vec<(String, HashSet<String>)> = Vec::new();
+    for id in ids.iter().filter(|id| moved.contains(*id)) {
+        let Some(e) = el(id) else { continue };
+        match e.frame_id.as_ref() {
+            Some(f) if !is_frame(e) && !frames.contains(f) => match children.iter_mut().find(|(k, _)| k == f) {
+                Some((_, set)) => {
+                    set.insert(id.clone());
+                }
+                None => children.push((f.clone(), HashSet::from([id.clone()]))),
+            },
+            _ => {
+                regular.insert(id.clone());
+            }
+        }
+    }
+    for (frame, set) in &children {
+        shift_to_end(doc, ids, set, front, Some(frame));
+    }
+    shift_to_end(doc, ids, &regular, front, None);
+}
+
+/// `shiftElementsToEnd`.
+fn shift_to_end(doc: &Document, ids: &mut Vec<String>, moved: &HashSet<String>, front: bool, frame: Option<&str>) {
+    let indices = indices_to_move(ids, moved, doc);
+    let (Some(&first), Some(&last)) = (indices.first(), indices.last()) else { return };
+    let el = |i: usize| doc.element(&ids[i]);
+    let of_frame = |i: &usize, f: &str| el(*i).is_some_and(|e| e.frame_id.as_deref() == Some(f) || e.id == f);
+    let group_range = || {
+        let g = doc.editing_group.as_deref()?;
+        let mut members = (0..ids.len()).filter(|&i| el(i).is_some_and(|e| e.group_ids.iter().any(|x| x == g)));
+        let a = members.next()?;
+        Some((a, members.next_back().unwrap_or(a)))
+    };
+    let (leading, trailing) = if !front {
+        let leading = match frame {
+            Some(f) => (0..ids.len()).find(|i| of_frame(i, f)).unwrap_or(0),
+            None if doc.editing_group.is_some() => match group_range() {
+                Some((a, _)) => a,
+                None => return,
+            },
+            None => 0,
+        };
+        (leading, last)
+    } else {
+        let trailing = match frame {
+            Some(f) => (0..ids.len()).rev().find(|i| of_frame(i, f)).unwrap_or(ids.len() - 1),
+            None if doc.editing_group.is_some() => match group_range() {
+                Some((_, b)) => b,
+                None => return,
+            },
+            None => ids.len() - 1,
+        };
+        (first, trailing)
+    };
+    if trailing < leading {
+        return;
+    }
+    let chosen: HashSet<usize> = indices.iter().copied().collect();
+    let targets: Vec<String> = indices.iter().map(|&i| ids[i].clone()).collect();
+    let displaced: Vec<String> = (leading..=trailing).filter(|i| !chosen.contains(i)).map(|i| ids[i].clone()).collect();
+    let keep = |range: std::ops::Range<usize>| -> Vec<String> {
+        range.filter(|i| !chosen.contains(i)).map(|i| ids[i].clone()).collect()
+    };
+    let mut next = keep(0..leading);
+    if front {
+        next.extend(displaced);
+        next.extend(targets);
+    } else {
+        next.extend(targets);
+        next.extend(displaced);
+    }
+    next.extend(keep(trailing + 1..ids.len()));
+    *ids = next;
+}
+
+fn is_frame(e: &Element) -> bool {
+    crate::frame::is_frame(e)
 }
 
 #[cfg(test)]
