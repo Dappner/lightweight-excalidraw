@@ -5,14 +5,38 @@ use tiny_skia::{LineCap, LineJoin, Mask, Paint, PixmapMut, Stroke, StrokeDash, T
 use crate::{
     color::Rgba,
     display::{DisplayList, ImagePaint, Item, StyledPath},
+    theme::{FRAME_NAME_DARK, Theme},
 };
 
-pub fn draw(list: &DisplayList, pixmap: &mut PixmapMut<'_>, view: Transform) {
-    draw_items(list.items.iter(), pixmap, view);
+/// How colours are painted: the theme, and whether frame names are the editor's (an HTML label
+/// over the canvas, untouched by the theme filter) or an export's (text, filtered).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Look {
+    pub theme: Theme,
+    pub editor: bool,
+}
+
+impl Look {
+    fn color(self, c: Rgba) -> Rgba {
+        self.theme.canvas(c)
+    }
+
+    /// The colour of a path of `item`.
+    fn item_color(self, item: &Item, c: Rgba) -> Rgba {
+        if item.frame_label && self.theme.is_dark() {
+            let name = Rgba { a: c.a, ..FRAME_NAME_DARK };
+            return if self.editor { name } else { self.color(name) };
+        }
+        self.color(c)
+    }
+}
+
+pub fn draw(list: &DisplayList, pixmap: &mut PixmapMut<'_>, view: Transform, look: Look) {
+    draw_items(list.items.iter(), pixmap, view, look);
 }
 
 /// Draw `items` in order, skipping those outside the pixmap.
-pub fn draw_items<'a>(items: impl Iterator<Item = &'a Item>, pixmap: &mut PixmapMut<'_>, view: Transform) {
+pub fn draw_items<'a>(items: impl Iterator<Item = &'a Item>, pixmap: &mut PixmapMut<'_>, view: Transform, look: Look) {
     let (pw, ph) = (pixmap.width() as f32, pixmap.height() as f32);
     for item in items {
         if !visible(item, view, pw, ph) {
@@ -21,10 +45,10 @@ pub fn draw_items<'a>(items: impl Iterator<Item = &'a Item>, pixmap: &mut Pixmap
         let transform = view.pre_concat(item.transform);
         let mask = item_mask(pixmap.width(), pixmap.height(), item, view, transform);
         if let Some(image) = &item.image {
-            draw_image(pixmap, image, transform, item.opacity, mask.as_ref());
+            draw_image(pixmap, image, transform, item.opacity, mask.as_ref(), look);
         }
         for path in item.paths.iter() {
-            draw_path(pixmap, path, transform, item.opacity, mask.as_ref());
+            draw_path(pixmap, path, transform, item.opacity, mask.as_ref(), |c| look.item_color(item, c));
         }
     }
 }
@@ -109,13 +133,20 @@ fn paint_for(color: Rgba, opacity: f32) -> Paint<'static> {
     paint
 }
 
-fn draw_path(pixmap: &mut PixmapMut<'_>, sp: &StyledPath, transform: Transform, opacity: f32, mask: Option<&Mask>) {
-    if let Some((color, rule)) = sp.fill {
-        let paint = paint_for(color, opacity);
+fn draw_path(
+    pixmap: &mut PixmapMut<'_>,
+    sp: &StyledPath,
+    transform: Transform,
+    opacity: f32,
+    mask: Option<&Mask>,
+    color: impl Fn(Rgba) -> Rgba,
+) {
+    if let Some((c, rule)) = sp.fill {
+        let paint = paint_for(color(c), opacity);
         pixmap.fill_path(&sp.path, &paint, rule, transform, mask);
     }
     if let Some(stroke) = &sp.stroke {
-        let paint = paint_for(stroke.color, opacity);
+        let paint = paint_for(color(stroke.color), opacity);
         let dash = stroke.dash.as_ref().and_then(|d| StrokeDash::new(d.clone(), 0.0));
         let style = Stroke {
             width: stroke.width,
@@ -167,12 +198,19 @@ pub(crate) fn image_transform(image: &ImagePaint, pixmap_size: (u32, u32)) -> Tr
     flip.pre_concat(to_local)
 }
 
-fn draw_image(pixmap: &mut PixmapMut<'_>, image: &ImagePaint, transform: Transform, opacity: f32, mask: Option<&Mask>) {
+fn draw_image(
+    pixmap: &mut PixmapMut<'_>,
+    image: &ImagePaint,
+    transform: Transform,
+    opacity: f32,
+    mask: Option<&Mask>,
+    look: Look,
+) {
     let Some(path) = rounded_rect_path(image.width, image.height, image.radius) else { return };
-    match &image.pixmap {
+    match image.pixels(look.theme) {
         None => {
-            // Excalidraw's canvas placeholder colour.
-            let paint = paint_for(Rgba { r: 0xE7, g: 0xE7, b: 0xE7, a: 255 }, opacity);
+            // Excalidraw's canvas placeholder colour (filtered in the dark theme like the canvas).
+            let paint = paint_for(look.color(Rgba { r: 0xE7, g: 0xE7, b: 0xE7, a: 255 }), opacity);
             pixmap.fill_path(&path, &paint, tiny_skia::FillRule::Winding, transform, mask);
         }
         Some(pm) => {
@@ -180,7 +218,7 @@ fn draw_image(pixmap: &mut PixmapMut<'_>, image: &ImagePaint, transform: Transfo
             let paint = Paint {
                 anti_alias: true,
                 shader: tiny_skia::Pattern::new(
-                    tiny_skia::Pixmap::as_ref(pm),
+                    tiny_skia::Pixmap::as_ref(&pm),
                     tiny_skia::SpreadMode::Pad,
                     tiny_skia::FilterQuality::Bicubic,
                     opacity,

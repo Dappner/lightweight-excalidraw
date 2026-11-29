@@ -71,6 +71,7 @@ impl Built {
             bounds,
             id: "".into(),
             key: 0,
+            frame_label: false,
         })
     }
 }

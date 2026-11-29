@@ -48,6 +48,23 @@ pub struct ImagePaint {
     pub radius: f32,
     /// Mirrored horizontally / vertically.
     pub flip: (bool, bool),
+    /// `pixmap` through the dark theme's image filter, made the first time it is drawn dark.
+    pub dark: Arc<std::sync::OnceLock<Arc<tiny_skia::Pixmap>>>,
+}
+
+impl ImagePaint {
+    /// The pixels to draw in `theme`. In the dark theme raster images go through
+    /// `IMAGE_INVERT_FILTER` and then the canvas filter, so they keep (roughly) their colours;
+    /// SVG images are filtered like the rest of the scene (`shouldResetImageFilter`).
+    pub fn pixels(&self, theme: crate::theme::Theme) -> Option<Arc<tiny_skia::Pixmap>> {
+        let pm = self.pixmap.as_ref()?;
+        let svg = self.encoded.as_ref().is_some_and(|e| e.mime == "image/svg+xml");
+        if !theme.is_dark() {
+            return Some(pm.clone());
+        }
+        let filter: fn(Rgba) -> Rgba = if svg { crate::theme::theme_filter } else { crate::theme::image_filter };
+        Some(self.dark.get_or_init(|| Arc::new(crate::theme::filter_pixmap(pm, filter))).clone())
+    }
 }
 
 /// An embedded image's original file: bytes that decoded successfully and the MIME type of the
@@ -88,6 +105,9 @@ pub struct Item {
     /// frames drawing an item with the same id and key look the same, so an incremental
     /// renderer only redraws what changed.
     pub key: u64,
+    /// The item is a frame's name (`addFrameLabelsAsTextElements`), which the dark theme colours
+    /// with `FRAME_STYLE.nameColorDarkTheme`.
+    pub frame_label: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -209,49 +229,53 @@ impl DisplayList {
 
         let mut items = Vec::new();
         let mut export_bounds: Option<Bounds> = None;
-        let mut push =
-            |built: Arc<CachedBuild>, knockout: Option<tiny_skia::Rect>, clip: Option<tiny_skia::Rect>, root: bool| {
-                let b = built.export_bounds;
-                // Excalidraw sizes the export from root elements only: children of frames do not count.
-                if root {
-                    export_bounds = Some(match export_bounds {
-                        None => b,
-                        Some(a) => Bounds {
-                            min_x: a.min_x.min(b.min_x),
-                            min_y: a.min_y.min(b.min_y),
-                            max_x: a.max_x.max(b.max_x),
-                            max_y: a.max_y.max(b.max_y),
-                        },
-                    });
+        let mut push = |built: Arc<CachedBuild>,
+                        knockout: Option<tiny_skia::Rect>,
+                        clip: Option<tiny_skia::Rect>,
+                        root: bool,
+                        frame_label: bool| {
+            let b = built.export_bounds;
+            // Excalidraw sizes the export from root elements only: children of frames do not count.
+            if root {
+                export_bounds = Some(match export_bounds {
+                    None => b,
+                    Some(a) => Bounds {
+                        min_x: a.min_x.min(b.min_x),
+                        min_y: a.min_y.min(b.min_y),
+                        max_x: a.max_x.max(b.max_x),
+                        max_y: a.max_y.max(b.max_y),
+                    },
+                });
+            }
+            if let Some(mut item) = built.item.clone() {
+                item.knockout = knockout;
+                item.clip = clip;
+                item.id = built.id.clone();
+                item.frame_label = frame_label;
+                // Elements pending erasure (and children of a frame pending erasure) are faded.
+                let faded = !scene.faded.is_empty()
+                    && (scene.faded.contains(&*built.id)
+                        || by_id
+                            .get(&*built.id)
+                            .and_then(|e| e.frame_id.as_deref())
+                            .is_some_and(|f| scene.faded.contains(f)));
+                if faded {
+                    item.opacity *= ELEMENT_READY_TO_ERASE_OPACITY;
                 }
-                if let Some(mut item) = built.item.clone() {
-                    item.knockout = knockout;
-                    item.clip = clip;
-                    item.id = built.id.clone();
-                    // Elements pending erasure (and children of a frame pending erasure) are faded.
-                    let faded = !scene.faded.is_empty()
-                        && (scene.faded.contains(&*built.id)
-                            || by_id
-                                .get(&*built.id)
-                                .and_then(|e| e.frame_id.as_deref())
-                                .is_some_and(|f| scene.faded.contains(f)));
-                    if faded {
-                        item.opacity *= ELEMENT_READY_TO_ERASE_OPACITY;
-                    }
-                    item.key = {
-                        use std::hash::{Hash, Hasher};
-                        let mut h = std::collections::hash_map::DefaultHasher::new();
-                        built.key_hash.hash(&mut h);
-                        let bits =
-                            |r: Option<Rect>| r.map(|r| [r.left(), r.top(), r.right(), r.bottom()].map(f32::to_bits));
-                        item.opacity.to_bits().hash(&mut h);
-                        bits(knockout).hash(&mut h);
-                        bits(clip).hash(&mut h);
-                        h.finish()
-                    };
-                    items.push(item);
-                }
-            };
+                item.key = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    built.key_hash.hash(&mut h);
+                    let bits =
+                        |r: Option<Rect>| r.map(|r| [r.left(), r.top(), r.right(), r.bottom()].map(f32::to_bits));
+                    item.opacity.to_bits().hash(&mut h);
+                    bits(knockout).hash(&mut h);
+                    bits(clip).hash(&mut h);
+                    h.finish()
+                };
+                items.push(item);
+            }
+        };
 
         for el in scene
             .elements
@@ -264,7 +288,7 @@ impl DisplayList {
             if matches!(el.kind.as_str(), "frame" | "magicframe")
                 && let Some(built) = cached(&frame_label(el), "")
             {
-                push(built, None, None, true);
+                push(built, None, None, true, true);
             }
             let container = cached(el, "");
             let element_labels = labels.get(el.id.as_str()).map(Vec::as_slice).unwrap_or_default();
@@ -292,18 +316,18 @@ impl DisplayList {
                 }
             }
             if let Some(built) = container {
-                push(built, knockout, clip, root);
+                push(built, knockout, clip, root, false);
             }
             if placed.is_empty() {
                 for label in element_labels {
                     if let Some(built) = cached(label, "") {
-                        push(built, None, clip, root);
+                        push(built, None, clip, root, false);
                     }
                 }
             } else {
                 for label in &placed {
                     if let Some(built) = cached(label, "placed") {
-                        push(built, None, clip, root);
+                        push(built, None, clip, root, false);
                     }
                 }
             }

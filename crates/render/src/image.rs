@@ -103,6 +103,7 @@ pub fn build_image(el: &Element, ctx: &ShapeContext) -> Option<Built> {
         crop_natural: el.crop.map(|c| (c.natural_width as f32, c.natural_height as f32)),
         radius: radius as f32,
         flip: (scale[0] < 0.0, scale[1] < 0.0),
+        dark: Default::default(),
     };
     Some(Built {
         paths: Vec::new(),

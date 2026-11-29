@@ -1,4 +1,6 @@
-//! `exrender <in.excalidraw> <out.png|out.svg> [--scale N]`
+//! `exrender <in.excalidraw> <out.png|out.svg> [--scale N] [--dark]`
+//!
+//! `--dark` is Excalidraw's "export with dark mode": the drawing as its dark theme shows it.
 use std::{path::PathBuf, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -9,11 +11,12 @@ fn main() -> ExitCode {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--scale" => opts.scale = it.next().and_then(|s| s.parse().ok()).unwrap_or(1.0),
+            "--dark" => opts.theme = excalidraw_render::Theme::Dark,
             _ => paths.push(PathBuf::from(a)),
         }
     }
     let [input, output] = paths.as_slice() else {
-        eprintln!("usage: exrender <in.excalidraw> <out.png|out.svg> [--scale N]");
+        eprintln!("usage: exrender <in.excalidraw> <out.png|out.svg> [--scale N] [--dark]");
         return ExitCode::from(2);
     };
     let scene = match excalidraw_render::load(input) {

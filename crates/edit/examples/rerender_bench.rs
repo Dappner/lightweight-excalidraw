@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use excalidraw_edit::{Document, Modifiers, Point};
 use excalidraw_render::{
-    RenderKind, Renderer,
-    tiny_skia::{Color, Pixmap, Transform},
+    CanvasOptions, RenderKind, Renderer,
+    tiny_skia::{Pixmap, Transform},
 };
 
 fn main() {
@@ -48,7 +48,7 @@ fn main() {
         let (mut inc_t, mut inc_px) = (vec![], vec![]);
         let mut renderer = Renderer::new();
         let mut inc_pixmap = Pixmap::new(w, h).unwrap();
-        renderer.render(&doc.snapshot(), &mut inc_pixmap.as_mut(), view, Color::WHITE);
+        renderer.render(&doc.snapshot(), &mut inc_pixmap.as_mut(), view, &CanvasOptions::default());
         let frames = 200;
         for i in 0..frames {
             let t0 = Instant::now();
@@ -63,7 +63,7 @@ fn main() {
             let t3 = Instant::now();
             // Incremental: the same frame through the `Renderer`.
             let t4 = Instant::now();
-            let kind = renderer.render(&scene, &mut inc_pixmap.as_mut(), view, Color::WHITE);
+            let kind = renderer.render(&scene, &mut inc_pixmap.as_mut(), view, &CanvasOptions::default());
             inc_t.push(t4.elapsed().as_secs_f64() * 1e3);
             if let RenderKind::Partial([_, _, rw, rh]) = kind {
                 inc_px.push(f64::from(rw) * f64::from(rh));

@@ -10,14 +10,38 @@
 //! the same as a full render up to a few anti-aliased edge pixels (the rasteriser rounds
 //! differently at a different offset); a drag of one shape costs a fraction of a millisecond
 //! instead of a full viewport raster. Do one full render ([`Renderer::reset`]) when the gesture
-//! ends if you want bit-exact pixels. Anything else (pan, zoom, resize of the pixmap, background change,
-//! reordering) falls back to a full render.
+//! ends if you want bit-exact pixels. Anything else (pan, zoom, resize of the pixmap, background,
+//! theme or grid change, reordering) falls back to a full render.
+//!
+//! This is the editor's canvas: [`CanvasOptions`] add what excalidraw.com's canvas has and an
+//! export doesn't, the theme (frame names as the editor shows them) and the grid.
 
 use std::collections::HashMap;
 
 use tiny_skia::{Color, PixmapMut, Transform};
 
-use crate::{Scene, raster};
+use crate::{Scene, grid::Grid, raster, theme::Theme};
+
+/// How the canvas is drawn beyond the scene itself.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CanvasOptions {
+    pub theme: Theme,
+    /// The grid, drawn over the background and under the elements, when grid mode is on.
+    pub grid: Option<Grid>,
+}
+
+impl CanvasOptions {
+    fn look(&self) -> raster::Look {
+        raster::Look { theme: self.theme, editor: true }
+    }
+
+    /// Everything but the scene that decides the pixels.
+    fn bits(&self, background: Color) -> [u32; 9] {
+        let b = [background.red(), background.green(), background.blue(), background.alpha()].map(f32::to_bits);
+        let g = self.grid.map_or([u32::MAX; 3], |g| g.bits());
+        [b[0], b[1], b[2], b[3], u32::from(self.theme.is_dark()), g[0], g[1], g[2], u32::from(self.grid.is_some())]
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ItemMemo {
@@ -29,7 +53,7 @@ struct ItemMemo {
 struct Frame {
     size: (u32, u32),
     view: [u32; 6],
-    background: [u32; 4],
+    background: [u32; 9],
     items: Vec<(std::sync::Arc<str>, ItemMemo)>,
 }
 
@@ -60,7 +84,8 @@ impl Renderer {
         self.last = None;
     }
 
-    /// Draw `scene` into `pixmap` with `view` (scene units to pixels) on top of `background`.
+    /// Draw `scene` into `pixmap` with `view` (scene units to pixels) on top of its background
+    /// ([`Scene::canvas_background`] in the theme of `opts`) and the grid.
     ///
     /// Unlike [`crate::render`] this clears what it draws over: pass the pixmap you passed last
     /// time, unmodified, to get an incremental redraw.
@@ -69,12 +94,13 @@ impl Renderer {
         scene: &Scene,
         pixmap: &mut PixmapMut<'_>,
         view: Transform,
-        background: Color,
+        opts: &CanvasOptions,
     ) -> RenderKind {
         let list = scene.display();
+        let background = scene.canvas_background(opts.theme);
         let size = (pixmap.width(), pixmap.height());
         let view_bits = [view.sx, view.kx, view.tx, view.ky, view.sy, view.ty].map(f32::to_bits);
-        let bg_bits = [background.red(), background.green(), background.blue(), background.alpha()].map(f32::to_bits);
+        let bg_bits = opts.bits(background);
         let items: Vec<(std::sync::Arc<str>, ItemMemo)> = list
             .items
             .iter()
@@ -85,12 +111,15 @@ impl Renderer {
         let kind = match dirty {
             Some(None) => RenderKind::Partial([0, 0, 0, 0]),
             Some(Some(rect)) => {
-                self.draw_region(scene, pixmap, view, background, rect);
+                self.draw_region(scene, pixmap, view, opts, background, rect);
                 RenderKind::Partial([rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]])
             }
             None => {
                 pixmap.fill(background);
-                raster::draw(list, pixmap, view);
+                if let Some(grid) = &opts.grid {
+                    crate::grid::draw(pixmap, view, grid, opts.theme);
+                }
+                raster::draw(list, pixmap, view, opts.look());
                 RenderKind::Full
             }
         };
@@ -104,7 +133,7 @@ impl Renderer {
         &self,
         size: (u32, u32),
         view: &[u32; 6],
-        background: &[u32; 4],
+        background: &[u32; 9],
         items: &[(std::sync::Arc<str>, ItemMemo)],
     ) -> Option<Option<[u32; 4]>> {
         let last = self.last.as_ref()?;
@@ -164,6 +193,7 @@ impl Renderer {
         scene: &Scene,
         pixmap: &mut PixmapMut<'_>,
         view: Transform,
+        opts: &CanvasOptions,
         background: Color,
         rect: [u32; 4],
     ) {
@@ -172,13 +202,16 @@ impl Renderer {
         let Some(mut tmp) = tiny_skia::Pixmap::new(rw, rh) else { return };
         tmp.fill(background);
         let local = view.post_translate(-(x1 as f32), -(y1 as f32));
+        if let Some(grid) = &opts.grid {
+            crate::grid::draw(&mut tmp.as_mut(), local, grid, opts.theme);
+        }
         let list = scene.display();
         let (fx1, fy1, fx2, fy2) = (x1 as f32, y1 as f32, x2 as f32, y2 as f32);
         let region = list.items.iter().filter(|i| {
             let b = raster::pixel_bounds(i, view);
             b[2] >= fx1 && b[0] <= fx2 && b[3] >= fy1 && b[1] <= fy2
         });
-        raster::draw_items(region, &mut tmp.as_mut(), local);
+        raster::draw_items(region, &mut tmp.as_mut(), local, opts.look());
         let stride = pixmap.width() as usize * 4;
         let row = rw as usize * 4;
         let data = pixmap.data_mut();
@@ -192,6 +225,8 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LIGHT: CanvasOptions = CanvasOptions { theme: Theme::Light, grid: None };
 
     fn scene(json: &str) -> Scene {
         crate::load_str(json).unwrap()
@@ -234,8 +269,8 @@ mod tests {
         let view = Transform::from_scale(1.5, 1.5);
         let mut r = Renderer::new();
         let mut pm = tiny_skia::Pixmap::new(600, 450).unwrap();
-        assert_eq!(r.render(&before, &mut pm.as_mut(), view, Color::WHITE), RenderKind::Full);
-        let kind = r.render(&after, &mut pm.as_mut(), view, Color::WHITE);
+        assert_eq!(r.render(&before, &mut pm.as_mut(), view, &LIGHT), RenderKind::Full);
+        let kind = r.render(&after, &mut pm.as_mut(), view, &LIGHT);
         let RenderKind::Partial([x, y, w, h]) = kind else { panic!("expected a partial redraw, got {kind:?}") };
         assert!(w * h < 600 * 450 / 2, "region {x},{y} {w}x{h}");
 
@@ -245,9 +280,9 @@ mod tests {
         assert_close(&pm, &expected);
 
         // Nothing changed: nothing drawn.
-        assert_eq!(r.render(&after, &mut pm.as_mut(), view, Color::WHITE), RenderKind::Partial([0, 0, 0, 0]));
+        assert_eq!(r.render(&after, &mut pm.as_mut(), view, &LIGHT), RenderKind::Partial([0, 0, 0, 0]));
         // A different view is a full render.
-        let kind = r.render(&after, &mut pm.as_mut(), Transform::from_scale(1.0, 1.0), Color::WHITE);
+        let kind = r.render(&after, &mut pm.as_mut(), Transform::from_scale(1.0, 1.0), &LIGHT);
         assert_eq!(kind, RenderKind::Full);
     }
 
@@ -262,11 +297,101 @@ mod tests {
         let view = Transform::identity();
         let mut r = Renderer::new();
         let mut pm = tiny_skia::Pixmap::new(400, 300).unwrap();
-        r.render(&before, &mut pm.as_mut(), view, Color::WHITE);
-        assert!(matches!(r.render(&after, &mut pm.as_mut(), view, Color::WHITE), RenderKind::Partial(_)));
+        r.render(&before, &mut pm.as_mut(), view, &LIGHT);
+        assert!(matches!(r.render(&after, &mut pm.as_mut(), view, &LIGHT), RenderKind::Partial(_)));
         let mut expected = tiny_skia::Pixmap::new(400, 300).unwrap();
         expected.fill(Color::WHITE);
         crate::render(&after, &mut expected.as_mut(), view);
         assert_close(&pm, &expected);
+    }
+
+    /// A dark canvas with the grid: a partial redraw matches the full frame (the grid's dashes
+    /// are anchored in scene space), and a change of theme or grid is a full render.
+    #[test]
+    fn theme_and_grid_partial_redraws_match_and_changes_redraw_everything() {
+        let before = scene(BASE);
+        let mut after = scene(BASE);
+        after.elements[0].x += 30.0;
+        after.elements[0].version += 1.0;
+        after.cache = before.cache.clone();
+        let opts = CanvasOptions { theme: Theme::Dark, grid: Some(Grid { size: 20.0, step: 5, zoom: 1.5 }) };
+        let view = Transform::from_row(1.5, 0.0, 0.0, 1.5, 7.0, 3.0);
+        let mut r = Renderer::new();
+        let mut pm = tiny_skia::Pixmap::new(600, 450).unwrap();
+        assert_eq!(r.render(&before, &mut pm.as_mut(), view, &opts), RenderKind::Full);
+        // The background is #ffffff through the theme filter.
+        assert_eq!(pm.pixel(599, 449).unwrap().demultiply().red(), 0x12);
+        assert!(matches!(r.render(&after, &mut pm.as_mut(), view, &opts), RenderKind::Partial(_)));
+        let mut expected = tiny_skia::Pixmap::new(600, 450).unwrap();
+        let mut fresh = Renderer::new();
+        fresh.render(&after, &mut expected.as_mut(), view, &opts);
+        assert_close(&pm, &expected);
+
+        let light = CanvasOptions { theme: Theme::Light, ..opts };
+        assert_eq!(r.render(&after, &mut pm.as_mut(), view, &light), RenderKind::Full);
+        assert_eq!(r.render(&after, &mut pm.as_mut(), view, &LIGHT), RenderKind::Full, "the grid went away");
+    }
+
+    /// The editor's frame names are an HTML label on excalidraw.com: `#7a7a7a` in the dark theme,
+    /// not filtered. The frame's outline is canvas, filtered.
+    #[test]
+    fn dark_frame_names_are_the_editors_grey() {
+        let s = scene(
+            r##"{"type":"excalidraw","elements":[{"id":"f","type":"frame","x":20,"y":40,"width":200,"height":100,
+            "seed":1,"name":"MMMMMMMM","strokeColor":"#bbb","strokeWidth":2,"roughness":0}],"appState":{}}"##,
+        );
+        let mut pm = tiny_skia::Pixmap::new(260, 160).unwrap();
+        let dark = CanvasOptions { theme: Theme::Dark, grid: None };
+        Renderer::new().render(&s, &mut pm.as_mut(), Transform::identity(), &dark);
+        let label: Vec<[u8; 3]> = (20..120)
+            .flat_map(|x| (22..38).map(move |y| (x, y)))
+            .map(|(x, y)| pm.pixel(x, y).unwrap().demultiply())
+            .map(|p| [p.red(), p.green(), p.blue()])
+            .collect();
+        assert!(label.contains(&[0x7a, 0x7a, 0x7a]), "the name is #7a7a7a");
+        let outline = pm.pixel(120, 40).unwrap().demultiply();
+        // #bbbbbb through the filter: 0.93 - 0.86 * 187 / 255 = 0.3; * 255 = 76.4 -> 76.
+        assert_eq!([outline.red(), outline.green(), outline.blue()], [76, 76, 76]);
+    }
+
+    /// Embedded photos are not inverted: on the dark canvas a white image stays light (white
+    /// through `IMAGE_INVERT_FILTER` and the canvas filter is #ededed) while a white rectangle
+    /// goes dark (#121212). The light theme draws the image as it is.
+    #[test]
+    fn dark_images_keep_their_colours() {
+        use base64::Engine;
+        let mut png = tiny_skia::Pixmap::new(8, 8).unwrap();
+        png.fill(Color::from_rgba8(255, 0, 0, 255));
+        let url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png.encode_png().unwrap())
+        );
+        let s = scene(&format!(
+            r##"{{"type":"excalidraw","elements":[
+            {{"id":"i","type":"image","x":10,"y":10,"width":40,"height":40,"seed":1,"fileId":"f","status":"saved","scale":[1,1]}},
+            {{"id":"r","type":"rectangle","x":60,"y":10,"width":40,"height":40,"seed":2,"backgroundColor":"#ffffff","fillStyle":"solid","strokeColor":"transparent","roughness":0}}],
+            "appState":{{"viewBackgroundColor":"#ffffff"}},
+            "files":{{"f":{{"mimeType":"image/png","id":"f","dataURL":"{url}"}}}}}}"##
+        ));
+        let px = |pm: &tiny_skia::Pixmap, x, y| {
+            let p = pm.pixel(x, y).unwrap().demultiply();
+            [p.red(), p.green(), p.blue()]
+        };
+        for (theme, image, rect) in
+            [(Theme::Light, [255, 0, 0], [255, 255, 255]), (Theme::Dark, [173, 74, 74], [18, 18, 18])]
+        {
+            let mut pm = tiny_skia::Pixmap::new(120, 60).unwrap();
+            Renderer::new().render(&s, &mut pm.as_mut(), Transform::identity(), &CanvasOptions { theme, grid: None });
+            assert_eq!(px(&pm, 30, 30), image, "{theme:?} image");
+            assert_eq!(px(&pm, 80, 30), rect, "{theme:?} rectangle");
+        }
+        // The export's dark mode draws images the same way.
+        let opts = crate::ExportOptions { theme: Theme::Dark, padding: 0.0, ..Default::default() };
+        let pm = crate::render_to_pixmap(&s, &opts).unwrap();
+        assert_eq!(px(&pm, 20, 20), [173, 74, 74]);
+        let svg = crate::render_to_svg(&s, &opts);
+        assert!(svg.contains(r#"filter="invert(93%) hue-rotate(180deg)""#), "the root is filtered");
+        assert!(svg.contains(r#"filter="invert(100%) hue-rotate(180deg) saturate(1.25)""#), "images are reverted");
+        assert!(!crate::render_to_svg(&s, &Default::default()).contains("filter="));
     }
 }

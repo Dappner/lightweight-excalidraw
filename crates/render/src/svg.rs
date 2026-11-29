@@ -8,7 +8,13 @@ use crate::{
     color::Rgba,
     display::{DisplayList, ImagePaint, StyledPath},
     raster::{image_transform, rounded_rect_path},
+    theme::{FRAME_NAME_DARK, Theme},
 };
+
+/// `THEME_FILTER`, on the root of a dark export.
+const THEME_FILTER: &str = "invert(93%) hue-rotate(180deg)";
+/// `IMAGE_INVERT_FILTER`, on each raster image of a dark export.
+const IMAGE_INVERT_FILTER: &str = "invert(100%) hue-rotate(180deg) saturate(1.25)";
 
 fn num(v: f32) -> String {
     let s = format!("{:.3}", v);
@@ -58,10 +64,13 @@ fn paint_attrs(color: Rgba, opacity: f32) -> (String, Option<String>) {
     (color.svg_hex(), (a < 0.999).then(|| format!("{:.3}", a)))
 }
 
-fn write_path(out: &mut String, sp: &StyledPath, opacity: f32) {
+/// `recolor` replaces the path's colours (keeping their alpha).
+fn write_path(out: &mut String, sp: &StyledPath, opacity: f32, recolor: Option<Rgba>) {
+    let color_of = |c: Rgba| recolor.map_or(c, |r| Rgba { a: c.a, ..r });
     let _ = write!(out, "<path d=\"{}\"", path_data(&sp.path));
     match sp.fill {
         Some((color, rule)) => {
+            let color = color_of(color);
             let (hex, alpha) = paint_attrs(color, opacity);
             let _ = write!(out, " fill=\"{hex}\"");
             if let Some(a) = alpha {
@@ -74,7 +83,7 @@ fn write_path(out: &mut String, sp: &StyledPath, opacity: f32) {
         None => out.push_str(" fill=\"none\""),
     }
     if let Some(stroke) = &sp.stroke {
-        let (hex, alpha) = paint_attrs(stroke.color, opacity);
+        let (hex, alpha) = paint_attrs(color_of(stroke.color), opacity);
         let _ = write!(out, " stroke=\"{hex}\" stroke-width=\"{}\"", num(stroke.width));
         if let Some(a) = alpha {
             let _ = write!(out, " stroke-opacity=\"{a}\"");
@@ -89,6 +98,7 @@ fn write_path(out: &mut String, sp: &StyledPath, opacity: f32) {
 
 /// Render `list` into an SVG document of `width` x `height` scene units, with the scene origin
 /// at `(offset_x, offset_y)`.
+#[allow(clippy::too_many_arguments)]
 pub fn write_svg(
     list: &DisplayList,
     width: f32,
@@ -97,11 +107,14 @@ pub fn write_svg(
     offset: (f32, f32),
     background: Option<Rgba>,
     links: &std::collections::HashMap<&str, String>,
+    theme: Theme,
 ) -> String {
     let mut out = String::new();
+    let dark = theme.is_dark();
+    let filter = if dark { format!(" filter=\"{THEME_FILTER}\"") } else { String::new() };
     let _ = writeln!(
         out,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\">",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\"{filter}>",
         num(width),
         num(height),
         num(width * scale),
@@ -156,10 +169,12 @@ pub fn write_svg(
         }
         out.push_str(">\n");
         if let Some(image) = &item.image {
-            write_image(&mut out, image, item.opacity, &mut clip_id);
+            write_image(&mut out, image, item.opacity, &mut clip_id, dark);
         }
+        // `addFrameLabelsAsTextElements`: a dark export's frame names are `nameColorDarkTheme`.
+        let recolor = (dark && item.frame_label).then_some(FRAME_NAME_DARK);
         for path in item.paths.iter() {
-            write_path(&mut out, path, item.opacity);
+            write_path(&mut out, path, item.opacity, recolor);
         }
         out.push_str("</g>\n");
         if let Some(hole) = item.knockout {
@@ -186,7 +201,7 @@ pub fn write_svg(
     out
 }
 
-fn write_image(out: &mut String, image: &ImagePaint, opacity: f32, clip_id: &mut u32) {
+fn write_image(out: &mut String, image: &ImagePaint, opacity: f32, clip_id: &mut u32, dark: bool) {
     let (w, h) = (image.width, image.height);
     let clip = if image.radius > 0.0 || image.crop.is_some() {
         *clip_id += 1;
@@ -197,9 +212,12 @@ fn write_image(out: &mut String, image: &ImagePaint, opacity: f32, clip_id: &mut
     } else {
         None
     };
-    let op = if opacity < 0.999 { format!(" opacity=\"{opacity:.3}\"") } else { String::new() };
+    let mut op = if opacity < 0.999 { format!(" opacity=\"{opacity:.3}\"") } else { String::new() };
     match (&image.pixmap, &image.encoded, image.natural) {
         (Some(pm), Some(encoded), Some(_)) => {
+            if dark && encoded.mime != "image/svg+xml" {
+                let _ = write!(op, " filter=\"{IMAGE_INVERT_FILTER}\"");
+            }
             let t = image_transform(image, (pm.width(), pm.height()));
             let _ = write!(out, "<g");
             if let Some(id) = clip {

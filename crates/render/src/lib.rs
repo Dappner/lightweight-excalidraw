@@ -11,6 +11,7 @@ pub mod color;
 pub mod display;
 pub mod fence;
 mod freedraw;
+pub mod grid;
 mod image;
 mod linear;
 pub mod link;
@@ -22,12 +23,15 @@ pub mod rough;
 mod shape;
 mod svg;
 pub mod text;
+pub mod theme;
 
+pub use grid::Grid;
 pub use image::{decode_data_url, decode_image};
 pub use linear::{LinearGeometry, linear_geometry};
 pub use model::{Element, Scene};
-pub use renderer::{RenderKind, Renderer};
+pub use renderer::{CanvasOptions, RenderKind, Renderer};
 pub use shape::{corner_radius, linear_label_position};
+pub use theme::Theme;
 pub use tiny_skia;
 
 use std::path::Path;
@@ -154,11 +158,14 @@ pub struct ExportOptions {
     pub padding: f32,
     /// Paint `appState.viewBackgroundColor` behind the drawing.
     pub background: bool,
+    /// `exportWithDarkMode`: the image as the dark theme shows it (light by default, like
+    /// Excalidraw's export).
+    pub theme: Theme,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        Self { scale: 1.0, padding: 10.0, background: true }
+        Self { scale: 1.0, padding: 10.0, background: true, theme: Theme::Light }
     }
 }
 
@@ -180,6 +187,12 @@ impl Scene {
         self.background_rgba().to_skia()
     }
 
+    /// What the canvas behind the drawing looks like in `theme`: the background through the
+    /// theme's filter (`#ffffff` is `#121212` in the dark theme).
+    pub fn canvas_background(&self, theme: Theme) -> tiny_skia::Color {
+        theme.canvas(self.background_rgba()).to_skia()
+    }
+
     fn background_rgba(&self) -> color::Rgba {
         self.app_state.view_background_color.as_deref().and_then(color::Rgba::parse).unwrap_or(color::Rgba::WHITE)
     }
@@ -188,7 +201,17 @@ impl Scene {
 /// Draw the scene into `pixmap`. `transform` maps scene units to pixmap pixels, so the viewer
 /// can render just its viewport at the current pan/zoom. Does not clear the pixmap.
 pub fn render(scene: &Scene, pixmap: &mut tiny_skia::PixmapMut<'_>, transform: tiny_skia::Transform) {
-    raster::draw(scene.display(), pixmap, transform);
+    render_themed(scene, pixmap, transform, Theme::Light);
+}
+
+/// [`render`] in `theme`, as an export draws it (frame names filtered with the rest).
+pub fn render_themed(
+    scene: &Scene,
+    pixmap: &mut tiny_skia::PixmapMut<'_>,
+    transform: tiny_skia::Transform,
+    theme: Theme,
+) {
+    raster::draw(scene.display(), pixmap, transform, raster::Look { theme, editor: false });
 }
 
 /// Most pixels [`render_to_pixmap`] allocates: 16384 x 16384 (1 GiB of RGBA), the canvas area
@@ -210,15 +233,17 @@ pub fn render_to_pixmap(scene: &Scene, opts: &ExportOptions) -> Result<tiny_skia
     }
     let mut pixmap = tiny_skia::Pixmap::new(w as u32, h as u32).ok_or(too_large)?;
     if opts.background {
-        pixmap.fill(scene.background());
+        pixmap.fill(scene.canvas_background(opts.theme));
     }
     let transform = tiny_skia::Transform::from_translate(opts.padding - b.min_x, opts.padding - b.min_y)
         .post_scale(opts.scale, opts.scale);
-    render(scene, &mut pixmap.as_mut(), transform);
+    render_themed(scene, &mut pixmap.as_mut(), transform, opts.theme);
     Ok(pixmap)
 }
 
-/// Render the whole scene as a standalone SVG document, cropped to its bounds plus padding.
+/// Render the whole scene as a standalone SVG document, cropped to its bounds plus padding. A dark
+/// export is Excalidraw's: the light SVG with `filter="invert(93%) hue-rotate(180deg)"` on the
+/// root and `IMAGE_INVERT_FILTER` on raster images (`exportToSvg` with `exportWithDarkMode`).
 pub fn render_to_svg(scene: &Scene, opts: &ExportOptions) -> String {
     let Some(b) = scene.bounds() else {
         return String::from(r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#);
@@ -240,5 +265,6 @@ pub fn render_to_svg(scene: &Scene, opts: &ExportOptions) -> String {
         (opts.padding - b.min_x, opts.padding - b.min_y),
         opts.background.then(|| scene.background_rgba()),
         &links,
+        opts.theme,
     )
 }
