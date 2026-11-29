@@ -15,14 +15,15 @@ Build from source with Rust 1.90+; no prebuilt binaries yet. macOS first, Linux 
 - Renders like excalidraw.com: Rough.js strokes from each element's `seed`, fills, dashes,
   arrowheads, freedraw, frames, images, bundled fonts. Checked against Excalidraw's own export.
 - Edits like excalidraw.com: select, move, resize, rotate, duplicate, copy/paste, undo, bound
-  arrows, text, images (paste, drop, or `9`), layers, style panel. Ported from Excalidraw's
-  interaction code.
+  arrows, text, images (paste, drop, or `9`), groups, frames, layers, style panel. Ported from
+  Excalidraw's interaction code.
 - Obsidian `.excalidraw.md` notes open and save in place; the Markdown around the drawing is kept.
 - Lossless autosave to the same file: nothing Excalidraw or Obsidian wrote is dropped.
 - Tabs, PNG/SVG export, and an `exrender` CLI (`exrender in.excalidraw out.png|out.svg [--scale N]`).
 
-Not supported yet: grouping, alignment, flowchart shortcuts, libraries, collaboration, re-routing
-elbow arrows.
+Not supported yet: alignment, flowchart shortcuts, libraries, collaboration, re-routing elbow
+arrows, Excalidraw's frame actions (wrap selection in frame, select or remove all in frame) and
+the magic (AI) frame.
 
 ## Numbers
 
@@ -51,10 +52,12 @@ Cmd on macOS, Ctrl elsewhere.
 
 | Keys | Action |
 | --- | --- |
-| `V` `R` `D` `O` `A` `L` `P` `T` `E` (or `1`-`8`, `0`), `9`, `H` | Select, rectangle, diamond, ellipse, arrow, line, draw, text, eraser; image; hand |
+| `V` `R` `D` `O` `A` `L` `P` `T` `E` (or `1`-`8`, `0`), `9`, `F`, `H` | Select, rectangle, diamond, ellipse, arrow, line, draw, text, eraser; image; frame; hand |
 | Cmd+Z, Cmd+Shift+Z | Undo, redo |
 | Cmd+C, Cmd+X, Cmd+V | Copy, cut, paste (Excalidraw's clipboard format, or text; Shift: text as one element) |
 | Cmd+D, Delete | Duplicate, delete |
+| Cmd+G, Cmd+Shift+G | Group, ungroup |
+| Double-click, Cmd+click | Select inside a group (double-click again for nested groups); rename a frame by double-clicking its name |
 | Cmd+[, Cmd+] | Send backward, bring forward (with Shift: to back, to front) |
 | Arrows, Space+drag | Nudge the selection; pan |
 | Cmd+=, Cmd+-, Cmd+0 | Zoom in, out, to fit |
