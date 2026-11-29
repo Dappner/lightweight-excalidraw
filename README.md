@@ -20,11 +20,16 @@ Build from source with Rust 1.90+; no prebuilt binaries yet. macOS first, Linux 
 - Links on elements show Excalidraw's link icon; clicking it opens web and mail links in your
   browser (nothing else is ever handed to the system) or zooms to the element an `?element=`
   link names. SVG export makes linked elements clickable.
+- Grid mode like excalidraw.com's (Cmd+' or the right-click menu): the same grid, kept in the
+  file, with drawing, moving, resizing and line points snapping to it (hold Cmd to place freely).
+- A dark canvas that follows the Appearance setting: Excalidraw's dark theme (its colour filter,
+  with images kept in their own colours) and its dark islands. Files are not changed by it.
 - Obsidian `.excalidraw.md` notes open and save in place; the Markdown around the drawing is kept.
 - Lossless autosave to the same file: nothing Excalidraw or Obsidian wrote is dropped.
-- Tabs, PNG/SVG export, and an `exrender` CLI (`exrender in.excalidraw out.png|out.svg [--scale N]`).
+- Tabs, PNG/SVG export, and an `exrender` CLI (`exrender in.excalidraw out.png|out.svg [--scale N] [--dark]`).
+  Exports from the app are light, like Excalidraw's default; `--dark` is its "export with dark mode".
 
-Not supported yet: alignment, flip, copy/paste styles, flowchart shortcuts, libraries,
+Not supported yet: alignment, flip, copy/paste styles, snapping to other elements, flowchart shortcuts, libraries,
 collaboration, re-routing elbow arrows, Excalidraw's frame actions (wrap selection in frame, select
 or remove all in frame), copying a link to an element (links to elements are followed, not made),
 and the magic (AI) frame.
@@ -63,10 +68,11 @@ Cmd on macOS, Ctrl elsewhere.
 | Cmd+G, Cmd+Shift+G | Group, ungroup |
 | Cmd+Shift+L | Lock or unlock the selection (right-click a locked element to unlock it) |
 | Cmd+K | Add or edit the link of the selected element (Enter keeps it, Escape leaves it); with no single element selected, recent files |
-| Right-click | Context menu: cut, copy, paste, group, layers, link, duplicate, lock, delete; on empty canvas paste, select all, unlock all |
+| Cmd+' | Grid on or off (while on, Cmd while dragging places freely, and arrow keys move by a grid cell) |
+| Right-click | Context menu: cut, copy, paste, group, layers, link, duplicate, lock, delete; on empty canvas paste, select all, unlock all, toggle grid |
 | Double-click, Cmd+click | Select inside a group (double-click again for nested groups); rename a frame by double-clicking its name |
 | Cmd+[, Cmd+] | Send backward, bring forward (with Shift: to back, to front) |
-| Arrows, Space+drag | Nudge the selection; pan |
+| Arrows, Space+drag | Nudge the selection (Shift: 5, or 1 in grid mode); pan |
 | Cmd+=, Cmd+-, Cmd+0 | Zoom in, out, to fit |
 | Cmd+N, Cmd+O | New drawing, open |
 | Cmd+S, Cmd+Shift+S, Cmd+Shift+E | Save, Save As, export PNG/SVG |
@@ -77,7 +83,8 @@ Cmd on macOS, Ctrl elsewhere.
 - Edits autosave. Changes made on disk by other programs reload.
 - New Drawing starts a draft in the drafts folder; Save names it and moves it out. Save As
   continues in the new file.
-- Settings: window size, reopen tabs, drafts folder, appearance, Excalidraw's ellipse end hooks.
+- Settings: window size, reopen tabs, drafts folder, appearance (System, Light or Dark: the app,
+  the canvas and the thumbnails), Excalidraw's ellipse end hooks.
 - `.excalidraw.md` files save in place, keeping the Markdown around the drawing.
 
 ![The start screen: a grid of recent drawings with thumbnails](docs/images/start.png)

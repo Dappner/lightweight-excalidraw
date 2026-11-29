@@ -7,10 +7,11 @@ and runs on Linux, where development happens).
 
 - `crates/render` (`excalidraw-render`): file parsing and rendering. Portable, no GUI. Public API in
   `src/lib.rs` is the contract the app and CLI code against: `load`, `load_str`, `Scene::bounds`,
-  `render(scene, pixmap, transform)`, `render_to_pixmap`, `render_to_svg`, and `link`
+  `render(scene, pixmap, transform)`, `render_to_pixmap`, `render_to_svg` (`ExportOptions::theme`
+  for a dark export), `Renderer` with `CanvasOptions` (theme, grid) for the editor's canvas, and `link`
   (`normalize_link`; `openable_url`, the only gate a link passes before it reaches the OS). Extend
   it; don't break it without updating callers.
-- `crates/exrender`: CLI, `exrender in.excalidraw out.png|out.svg [--scale N]`.
+- `crates/exrender`: CLI, `exrender in.excalidraw out.png|out.svg [--scale N] [--dark]`.
 - `crates/edit` (`excalidraw-edit`): editable document (lossless round-trip), hit testing,
   transforms, bindings, undo, save. Portable, no GUI.
 - `app` (`lightweight-excalidraw`): the viewer/editor window.
@@ -45,8 +46,8 @@ collaboration, frame actions (wrap selection in frame, select/remove all in fram
 - Rust: `cargo build/test/clippy --workspace` always (never `-p`; stale feature mixes bloat
   target/). No ad-hoc RUSTFLAGS. `cargo fmt` (rustfmt.toml: width 120).
 - UI consistency: build screens from the components in `app/src/ui/` (`chrome` for the app's own
-  surfaces, following the system theme; `island` for the canvas islands, always Excalidraw-light)
-  and its tokens (radii, control height, text sizes, `semibold`). Don't hand-draw buttons, fields,
+  surfaces, following the Appearance setting; `island` for the canvas islands, in Excalidraw's
+  light or dark theme like the canvas, which follows the same setting) and its tokens (radii, control height, text sizes, `semibold`). Don't hand-draw buttons, fields,
   checkboxes or dialog frames in a screen, or hard-code radii; add or extend a component instead.
 - JS: pnpm only, never npm/npx.
 - Pin exact dependency versions you've verified exist.
