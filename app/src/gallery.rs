@@ -79,6 +79,11 @@ impl Gallery {
         gallery
     }
 
+    /// Thumbnails follow the canvas theme; switching it redraws them.
+    pub fn set_dark(&mut self, dark: bool) {
+        self.thumbs.set_dark(dark);
+    }
+
     /// Re-reads the recents, which files still exist, and which have changed since their
     /// thumbnails were made.
     pub fn refresh(&mut self, recents: &Recents) {
@@ -346,7 +351,8 @@ impl Gallery {
                     Image::new(texture).corner_radius(radius).paint_at(ui, image_rect);
                 }
                 Thumb::Loading => placeholder("", palette.hover),
-                Thumb::Empty => placeholder("Empty drawing", Color32::WHITE),
+                // An empty drawing's canvas: white, #121212 on the dark canvas.
+                Thumb::Empty => placeholder("Empty drawing", crate::overlay::ink(Color32::WHITE, palette.dark)),
                 Thumb::Failed => placeholder("Can't read this file", palette.hover),
             }
         }

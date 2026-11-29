@@ -140,6 +140,8 @@ pub enum Command {
     ToggleElementLock,
     /// Cmd+K (or the context menu): add or edit the selected element's link.
     EditLink,
+    /// Cmd+' (or the context menu): grid mode on or off.
+    ToggleGrid,
 }
 
 /// What the mouse cursor should look like.
@@ -802,6 +804,9 @@ impl Editor {
             }
             Command::EditLink => {
                 self.open_link_editor(doc);
+            }
+            Command::ToggleGrid => {
+                doc.toggle_grid_mode();
             }
             Command::Enter => {
                 if let [id] = doc.selection() {

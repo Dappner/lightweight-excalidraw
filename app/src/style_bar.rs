@@ -15,12 +15,14 @@ use excalidraw_render::text::{
 
 use crate::icons::{Glyph, Icons};
 use crate::tool::Tool;
-use crate::ui::island::{self, Colors, IconButton, LABEL, LABEL_COLOR};
+use crate::ui::island::{self, Colors, IconButton, LABEL};
 
 const GAP: f32 = 6.0;
 const BTN: f32 = 36.0;
 const MARGIN: f32 = 12.0;
+/// The selected swatch's ring (`--color-primary-darkest`, light theme; `#beb9ff` in the dark one).
 const RING: Color32 = Color32::from_rgb(0x4a, 0x47, 0xb5);
+const RING_DARK: Color32 = Color32::from_rgb(0xbe, 0xb9, 0xff);
 
 const STROKE_PICKS: [&str; 5] = ["#1e1e1e", "#e03131", "#2f9e44", "#1971c2", "#f08c00"];
 const BACKGROUND_PICKS: [&str; 5] = ["transparent", "#ffc9c9", "#b2f2bb", "#a5d8ff", "#ffec99"];
@@ -395,6 +397,7 @@ impl StyleBar {
                             ui.spacing_mut().item_spacing = vec2(GAP, 6.0);
                             color_section(
                                 ui,
+                                colors,
                                 "Stroke",
                                 &model.stroke_color,
                                 &STROKE_PICKS,
@@ -403,6 +406,7 @@ impl StyleBar {
                             );
                             color_section(
                                 ui,
+                                colors,
                                 "Background",
                                 &model.background_color,
                                 &BACKGROUND_PICKS,
@@ -410,7 +414,7 @@ impl StyleBar {
                                 &mut open_bg,
                             );
                             if !matches!(model.fill_style, Prop::Hidden) {
-                                island::section_label(ui, "Fill");
+                                island::section_label(ui, colors, "Fill");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for (value, tip) in
@@ -424,7 +428,7 @@ impl StyleBar {
                                 });
                             }
                             if !matches!(model.stroke_width, Prop::Hidden) {
-                                island::section_label(ui, "Stroke width");
+                                island::section_label(ui, colors, "Stroke width");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for slot in 0..5 {
@@ -436,7 +440,7 @@ impl StyleBar {
                                 });
                             }
                             if !matches!(model.stroke_style, Prop::Hidden) {
-                                island::section_label(ui, "Stroke style");
+                                island::section_label(ui, colors, "Stroke style");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for style_name in ["solid", "dashed", "dotted"] {
@@ -448,7 +452,7 @@ impl StyleBar {
                                 });
                             }
                             if !matches!(model.roughness, Prop::Hidden) {
-                                island::section_label(ui, "Sloppiness");
+                                island::section_label(ui, colors, "Sloppiness");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for (value, waves) in [(0.0, 0.0), (1.0, 1.0), (2.0, 2.2)] {
@@ -460,7 +464,7 @@ impl StyleBar {
                                 });
                             }
                             if !matches!(model.edges_round, Prop::Hidden) {
-                                island::section_label(ui, "Edges");
+                                island::section_label(ui, colors, "Edges");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for (round, glyph, tip) in
@@ -479,7 +483,7 @@ impl StyleBar {
                                 });
                             }
                             if !matches!(model.arrow_type, Prop::Hidden) {
-                                island::section_label(ui, "Arrow type");
+                                island::section_label(ui, colors, "Arrow type");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for (kind, label) in [
@@ -495,7 +499,7 @@ impl StyleBar {
                                 });
                             }
                             if !matches!(model.start_arrowhead, Prop::Hidden) {
-                                island::section_label(ui, "Arrowheads");
+                                island::section_label(ui, colors, "Arrowheads");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     let start = model.start_arrowhead.value().and_then(|v| v.as_deref()).unwrap_or("");
@@ -514,7 +518,7 @@ impl StyleBar {
                                 });
                             }
                             if !matches!(model.font_family, Prop::Hidden) {
-                                island::section_label(ui, "Font family");
+                                island::section_label(ui, colors, "Font family");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     let current = model.font_family.value().copied();
@@ -538,7 +542,7 @@ impl StyleBar {
                                 });
                             }
                             if !matches!(model.font_size, Prop::Hidden) {
-                                island::section_label(ui, "Font size");
+                                island::section_label(ui, colors, "Font size");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     for (label, size) in FONT_SIZES {
@@ -575,7 +579,7 @@ impl StyleBar {
                                 opacity_done |= done;
                             }
                             if model.layers {
-                                island::section_label(ui, "Layers");
+                                island::section_label(ui, colors, "Layers");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     let buttons = [
@@ -597,7 +601,7 @@ impl StyleBar {
                                 });
                             }
                             if !doc.selection().is_empty() {
-                                island::section_label(ui, "Actions");
+                                island::section_label(ui, colors, "Actions");
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                                     let duplicate = format!("Duplicate — {CMD}D");
@@ -717,16 +721,16 @@ impl StyleBar {
                         PickerKind::Background => "Background",
                         PickerKind::Canvas => "Canvas background",
                     };
-                    island::section_label(ui, title);
+                    island::section_label(ui, colors, title);
                     if kind == PickerKind::Canvas {
-                        swatch_row(ui, &CANVAS_PICKS, "", &mut chosen);
+                        swatch_row(ui, colors, &CANVAS_PICKS, "", &mut chosen);
                     }
                     ui.add_space(4.0);
                     for row in PALETTE {
-                        swatch_row(ui, row, "", &mut chosen);
+                        swatch_row(ui, colors, row, "", &mut chosen);
                     }
                     ui.add_space(6.0);
-                    island::light_controls(ui, colors);
+                    island::island_controls(ui, colors);
                     let response =
                         ui.add(TextEdit::singleline(&mut self.hex).hint_text("#rrggbb").desired_width(160.0));
                     if response.changed()
@@ -826,7 +830,7 @@ impl StyleBar {
             .pivot(Align2::LEFT_BOTTOM)
             .show(ctx, |ui| {
                 island::frame(colors, PAD_I8).show(ui, |ui| {
-                    island::section_label(ui, "Font");
+                    island::section_label(ui, colors, "Font");
                     for (family, label) in MAIN_FONTS.into_iter().chain(MORE_FONTS) {
                         if island::menu_row(ui, colors, label, "") {
                             chosen = Some(family);
@@ -884,12 +888,12 @@ impl StyleBar {
             .show(ctx, |ui| {
                 island::frame(colors, PAD_I8).show(ui, |ui| {
                     ui.set_min_width(360.0);
-                    island::section_label(ui, "Keyboard shortcuts");
+                    island::section_label(ui, colors, "Keyboard shortcuts");
                     ui.add_space(4.0);
                     for (keys, action) in &lines {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(keys).size(12.5).strong().color(colors.on_surface));
-                            ui.label(RichText::new(*action).size(12.5).color(LABEL_COLOR));
+                            ui.label(RichText::new(*action).size(12.5).color(colors.label));
                         });
                     }
                 });
@@ -1066,7 +1070,7 @@ fn opacity_slider(ui: &mut Ui, colors: &Colors, value: &mut f64) -> (bool, bool)
     let width = ui.available_width();
     let (header, _) = ui.allocate_exact_size(vec2(width, LABEL + 4.0), Sense::hover());
     let painter = ui.painter();
-    painter.text(header.left_center(), Align2::LEFT_CENTER, "Opacity", FontId::proportional(LABEL), LABEL_COLOR);
+    painter.text(header.left_center(), Align2::LEFT_CENTER, "Opacity", FontId::proportional(LABEL), colors.label);
     let shown = format!("{:.0}", value.round());
     painter.text(header.right_center(), Align2::RIGHT_CENTER, shown, FontId::proportional(LABEL), colors.on_surface);
 
@@ -1090,19 +1094,17 @@ fn opacity_slider(ui: &mut Ui, colors: &Colors, value: &mut f64) -> (bool, bool)
     let painter = ui.painter();
     painter.rect_filled(track, CornerRadius::same(2), colors.surface_high);
     let filled = Rect::from_min_max(track.min, egui::pos2(x, track.max.y));
-    painter.rect_filled(filled, CornerRadius::same(2), SLIDER_FILL);
+    painter.rect_filled(filled, CornerRadius::same(2), colors.primary);
     let thumb = egui::pos2(x, rect.center().y);
     let grow = if response.hovered() || response.dragged() { 1.0 } else { 0.0 };
-    painter.circle(thumb, THUMB + grow, Color32::WHITE, Stroke::new(1.5_f32, SLIDER_FILL));
+    painter.circle(thumb, THUMB + grow, colors.island, Stroke::new(1.5_f32, colors.primary));
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     (changed, response.drag_stopped() || response.clicked())
 }
 
-/// Excalidraw's primary purple.
-const SLIDER_FILL: Color32 = Color32::from_rgb(0x69, 0x65, 0xdb);
-
 fn color_section(
     ui: &mut Ui,
+    colors: &Colors,
     title: &str,
     prop: &Prop<String>,
     picks: &[&str],
@@ -1112,42 +1114,44 @@ fn color_section(
     if matches!(prop, Prop::Hidden) {
         return;
     }
-    island::section_label(ui, title);
+    island::section_label(ui, colors, title);
     let current = prop.value().map(String::as_str).unwrap_or("");
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
         for color in picks {
             let on = !current.is_empty() && colors_equal(current, color);
-            if swatch(ui, color, on) {
+            if swatch(ui, colors, color, on) {
                 *picked = Some((*color).to_string());
             }
         }
         let custom = !current.is_empty() && !picks.iter().any(|c| colors_equal(current, c));
         let shown = if current.is_empty() { "#ffffff" } else { current };
-        if swatch(ui, shown, custom) {
+        if swatch(ui, colors, shown, custom) {
             *open = true;
         }
     });
 }
 
-fn swatch_row(ui: &mut Ui, colors: &[&str], current: &str, chosen: &mut Option<String>) {
+fn swatch_row(ui: &mut Ui, theme: &Colors, colors: &[&str], current: &str, chosen: &mut Option<String>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         for color in colors {
-            if swatch(ui, color, colors_equal(current, color)) {
+            if swatch(ui, theme, color, colors_equal(current, color)) {
                 *chosen = Some((*color).to_string());
             }
         }
     });
 }
 
-fn swatch(ui: &mut Ui, color: &str, selected: bool) -> bool {
+/// A colour swatch. In the dark theme it shows the colour as the dark canvas will (Excalidraw's
+/// `.color-picker__button` has `filter: var(--theme-filter)`).
+fn swatch(ui: &mut Ui, colors: &Colors, color: &str, selected: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(square(26.0), Sense::click());
     let painter = ui.painter();
     if is_clear(color) {
-        checker(painter, rect);
+        checker(painter, colors, rect);
     } else if let Some(paint) = parse_color32(color) {
-        painter.rect_filled(rect, CornerRadius::same(6), paint);
+        painter.rect_filled(rect, CornerRadius::same(6), colors.canvas(paint));
     }
     painter.rect_stroke(
         rect,
@@ -1159,21 +1163,21 @@ fn swatch(ui: &mut Ui, color: &str, selected: bool) -> bool {
         painter.rect_stroke(
             rect.expand(2.0),
             CornerRadius::same(8),
-            Stroke::new(2.0_f32, RING),
+            Stroke::new(2.0_f32, if colors.dark { RING_DARK } else { RING }),
             egui::StrokeKind::Outside,
         );
     }
     response.clicked()
 }
 
-fn checker(painter: &egui::Painter, rect: Rect) {
-    painter.rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(0xf1, 0xf0, 0xff));
+fn checker(painter: &egui::Painter, colors: &Colors, rect: Rect) {
+    painter.rect_filled(rect, CornerRadius::same(6), colors.canvas(Color32::from_rgb(0xf1, 0xf0, 0xff)));
     let cell = rect.width() / 4.0;
     for y in 0..4 {
         for x in 0..4 {
             if (x + y) % 2 == 0 {
                 let r = Rect::from_min_size(rect.min + vec2(x as f32 * cell, y as f32 * cell), vec2(cell, cell));
-                painter.rect_filled(r, 0.0, Color32::WHITE);
+                painter.rect_filled(r, 0.0, colors.canvas(Color32::WHITE));
             }
         }
     }
@@ -1190,7 +1194,7 @@ fn align_row(
     if matches!(prop, Prop::Hidden) {
         return;
     }
-    island::section_label(ui, title);
+    island::section_label(ui, colors, title);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
         for (value, label) in options {

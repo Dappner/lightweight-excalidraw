@@ -30,13 +30,16 @@ impl FrameNameSession {
 }
 
 /// Shows the field for `session`. Returns whether to rename and close (Enter, Escape or a click
-/// elsewhere); `None` once the frame is gone.
+/// elsewhere); `None` once the frame is gone. `background` is the drawing's own background; in
+/// the dark theme (`dark`) the whole field goes through `THEME_FILTER`, as Excalidraw's `<input>`
+/// does, ring (the dark theme's `--color-primary`) included.
 pub fn show(
     ctx: &Context,
     m: &Mapper,
     doc: &Document,
     session: &mut FrameNameSession,
     background: Color32,
+    dark: bool,
 ) -> Option<bool> {
     let label = doc.frame_name_rect(&session.frame)?;
     let id = Id::new("frame-name");
@@ -48,7 +51,7 @@ pub fn show(
         .order(Order::Foreground)
         .fixed_pos(at)
         .constrain(false)
-        .show(ctx, |ui| island::inline_text_field(ui, id, &mut session.text, font, INK, background));
+        .show(ctx, |ui| island::inline_text_field(ui, id, &mut session.text, font, INK, background, dark));
     let response = shown.inner;
     if session.fresh && !ctx.input(|i| i.pointer.any_down()) {
         session.fresh = false;

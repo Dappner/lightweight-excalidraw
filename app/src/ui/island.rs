@@ -1,6 +1,6 @@
 //! Components for the islands floating on the canvas (toolbar, properties panel, bottom bar and
-//! their popups), drawn like excalidraw.com's. The drawing renders in Excalidraw's light theme
-//! whatever the system appearance, so the islands use the light colours too.
+//! their popups), drawn like excalidraw.com's, in its light or dark theme: the canvas follows the
+//! app's Appearance setting, and the islands follow the canvas ([`Colors::new`]).
 //!
 //! Sizes and colours come from Excalidraw's `css/theme.scss`, `ToolIcon.scss` and `Island.scss`
 //! (MIT).
@@ -13,9 +13,11 @@ use eframe::egui::{
 use super::{INLINE_PADDING, RADIUS, RADIUS_INLINE, body};
 use crate::icons::{Glyph, Icons, icon_rect};
 
-/// Excalidraw's island colours in the light and dark themes.
+/// Excalidraw's island colours in the light and dark themes (`css/theme.scss`).
 #[derive(Clone, Copy)]
 pub struct Colors {
+    /// The dark theme: colours of the drawing shown here (swatches) go through its filter.
+    pub dark: bool,
     pub island: Color32,
     pub on_surface: Color32,
     /// `--color-surface-high`: hover background and dividers.
@@ -26,12 +28,19 @@ pub struct Colors {
     pub selected_fg: Color32,
     pub keybinding: Color32,
     pub hint: Color32,
+    /// Section labels in panels and menus, and shortcuts in menus.
+    pub label: Color32,
+    /// `--input-bg-color`: text fields and sliders inside an island.
+    pub input: Color32,
+    /// `--color-primary`.
+    pub primary: Color32,
 }
 
 impl Colors {
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
+                dark,
                 island: Color32::from_rgb(0x23, 0x23, 0x29),
                 on_surface: Color32::from_rgb(0xe3, 0xe3, 0xe8),
                 surface_high: Color32::from_rgb(0x2e, 0x2d, 0x39),
@@ -39,9 +48,14 @@ impl Colors {
                 selected_fg: Color32::from_rgb(0xe0, 0xdf, 0xff),
                 keybinding: Color32::from_rgb(0x7a, 0x7a, 0x7a),
                 hint: Color32::from_rgb(0x7a, 0x7a, 0x7a),
+                // `--color-gray-40`, the muted text of the dark theme.
+                label: Color32::from_rgb(0xb8, 0xb8, 0xb8),
+                input: Color32::from_rgb(0x12, 0x12, 0x12),
+                primary: Color32::from_rgb(0xa8, 0xa5, 0xff),
             }
         } else {
             Self {
+                dark,
                 island: Color32::WHITE,
                 on_surface: Color32::from_rgb(0x1b, 0x1b, 0x1f),
                 surface_high: Color32::from_rgb(0xf1, 0xf0, 0xff),
@@ -49,8 +63,17 @@ impl Colors {
                 selected_fg: Color32::from_rgb(0x03, 0x00, 0x64),
                 keybinding: Color32::from_rgb(0xb8, 0xb8, 0xb8),
                 hint: Color32::from_rgb(0xb8, 0xb8, 0xb8),
+                label: LABEL_COLOR,
+                input: Color32::WHITE,
+                primary: PRIMARY,
             }
         }
+    }
+
+    /// A colour of the drawing as it shows on the canvas (swatches: Excalidraw's
+    /// `.color-picker__button` has `filter: var(--theme-filter)`).
+    pub fn canvas(&self, c: Color32) -> Color32 {
+        crate::overlay::ink(c, self.dark)
     }
 }
 
@@ -59,7 +82,8 @@ pub const SHADOW: Shadow = Shadow { offset: [0, 6], blur: 16, spread: 0, color: 
 pub const RING: Stroke = Stroke { width: 1.0, color: Color32::from_black_alpha(22) };
 /// Section labels in panels and menus.
 pub const LABEL: f32 = 12.5;
-pub const LABEL_COLOR: Color32 = Color32::from_rgb(0x5b, 0x5b, 0x66);
+/// [`Colors::label`] in the light theme.
+const LABEL_COLOR: Color32 = Color32::from_rgb(0x5b, 0x5b, 0x66);
 
 /// An island's frame, with `padding` inside.
 pub fn frame(colors: &Colors, padding: i8) -> Frame {
@@ -72,9 +96,9 @@ pub fn frame(colors: &Colors, padding: i8) -> Frame {
 }
 
 /// A panel section's label.
-pub fn section_label(ui: &mut Ui, text: &str) {
+pub fn section_label(ui: &mut Ui, colors: &Colors, text: &str) {
     if !text.is_empty() {
-        ui.label(RichText::new(text).size(LABEL).color(LABEL_COLOR));
+        ui.label(RichText::new(text).size(LABEL).color(colors.label));
     }
 }
 
@@ -166,6 +190,8 @@ impl<'a> IconButton<'a> {
 
 /// Width of the rows of island menus.
 pub const MENU_WIDTH: f32 = 220.0;
+/// Where the label of a checked row starts, past its check mark.
+const CHECK_INSET: f32 = 26.0;
 /// `$oc-red-7` and `$oc-red-6`: a dangerous menu item's label, and its background while hovered
 /// (`.context-menu-item.dangerous`).
 const DANGER: Color32 = Color32::from_rgb(0xf0, 0x3e, 0x3e);
@@ -178,6 +204,19 @@ pub fn menu_row(ui: &mut Ui, colors: &Colors, label: &str, shortcut: &str) -> bo
 
 /// A row in an island menu; `danger` draws it red, like Excalidraw's Delete. Returns its response.
 pub fn menu_item(ui: &mut Ui, colors: &Colors, label: &str, shortcut: &str, danger: bool) -> Response {
+    menu_item_checked(ui, colors, label, shortcut, danger, false)
+}
+
+/// [`menu_item`] with a check mark before the label when `checked` (`.context-menu-item.checkmark`:
+/// a ✓ in the row's left padding).
+pub fn menu_item_checked(
+    ui: &mut Ui,
+    colors: &Colors,
+    label: &str,
+    shortcut: &str,
+    danger: bool,
+    checked: bool,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(MENU_WIDTH, 32.0), Sense::click());
     let hovered = response.hovered();
     if hovered {
@@ -190,9 +229,16 @@ pub fn menu_item(ui: &mut Ui, colors: &Colors, label: &str, shortcut: &str, dang
         _ => colors.on_surface,
     };
     let painter = ui.painter();
-    painter.text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, label, body(13.5), ink);
+    let label_x = if checked { CHECK_INSET } else { 8.0 };
+    painter.text(rect.left_center() + vec2(label_x, 0.0), Align2::LEFT_CENTER, label, body(13.5), ink);
+    if checked {
+        // Drawn rather than typed: the UI font may not have U+2713.
+        let c = rect.left_center() + vec2(8.0, 0.0);
+        let tick = [c + vec2(0.0, 0.5), c + vec2(3.5, 4.0), c + vec2(10.0, -4.5)];
+        painter.add(eframe::egui::Shape::line(tick.to_vec(), Stroke::new(1.6_f32, ink)));
+    }
     if !shortcut.is_empty() {
-        let key_ink = if danger && hovered { Color32::WHITE } else { LABEL_COLOR };
+        let key_ink = if danger && hovered { Color32::WHITE } else { colors.label };
         painter.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, shortcut, body(12.0), key_ink);
     }
     response
@@ -225,13 +271,14 @@ pub fn tooltip(ctx: &Context, id: eframe::egui::Id, anchor: Rect, text: &str) {
         });
 }
 
-/// `--color-primary`: the ring of a field being typed into on the canvas.
+/// `--color-primary`, light theme: the ring of a field being typed into on the canvas.
 pub const PRIMARY: Color32 = Color32::from_rgb(0x69, 0x65, 0xdb);
 
 /// A one-line field typed into on the canvas, over the text it edits (Excalidraw's frame name
 /// `<input>`: the canvas colour behind it, an inset 1px primary ring, rounded corners). `at` is
-/// where the text starts; the field reaches [`INLINE_PADDING`] around it. Returns the text box's
-/// response.
+/// where the text starts; the field reaches [`INLINE_PADDING`] around it. In the dark theme
+/// (`dark`) the field is filtered like the canvas (`filter: THEME_FILTER`), with the dark theme's
+/// primary colour for the ring. Returns the text box's response.
 pub fn inline_text_field(
     ui: &mut Ui,
     id: eframe::egui::Id,
@@ -239,17 +286,20 @@ pub fn inline_text_field(
     font: eframe::egui::FontId,
     ink: Color32,
     background: Color32,
+    dark: bool,
 ) -> Response {
     let pad = INLINE_PADDING;
+    let filtered = |c: Color32| crate::overlay::ink(c, dark);
+    let (ink, ring) = (filtered(ink), filtered(Colors::new(dark).primary));
     let frame = Frame::new()
-        .fill(background)
+        .fill(filtered(background))
         .corner_radius(CornerRadius::same(RADIUS_INLINE))
         .inner_margin(Margin::same(pad as i8))
-        .stroke(Stroke::new(1.0_f32, PRIMARY));
+        .stroke(Stroke::new(1.0_f32, ring));
     frame
         .show(ui, |ui| {
             ui.visuals_mut().text_cursor.stroke.color = ink;
-            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0xc5, 0xc1, 0xff);
+            ui.visuals_mut().selection.bg_fill = filtered(Color32::from_rgb(0xc5, 0xc1, 0xff));
             let width = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), ink).size().x) + font.size;
             ui.add(
                 eframe::egui::TextEdit::singleline(text)
@@ -264,13 +314,16 @@ pub fn inline_text_field(
         .inner
 }
 
-/// Light controls for egui widgets inside an island (text fields, sliders), whatever the system
-/// appearance.
-pub fn light_controls(ui: &mut Ui, colors: &Colors) {
+/// Controls for egui widgets inside an island (text fields, sliders) in the island's theme.
+pub fn island_controls(ui: &mut Ui, colors: &Colors) {
     let visuals = ui.visuals_mut();
-    visuals.extreme_bg_color = Color32::WHITE;
-    visuals.selection.bg_fill = Color32::from_rgb(0xc5, 0xc1, 0xff);
+    visuals.extreme_bg_color = colors.input;
+    // Light: a stronger violet than `selected_bg` so the selected text shows; dark:
+    // `--color-primary-light`.
+    visuals.selection.bg_fill =
+        if colors.dark { Color32::from_rgb(0x4f, 0x4d, 0x6f) } else { Color32::from_rgb(0xc5, 0xc1, 0xff) };
     visuals.selection.stroke.color = colors.selected_fg;
+    visuals.text_cursor.stroke.color = colors.on_surface;
     for widget in [
         &mut visuals.widgets.inactive,
         &mut visuals.widgets.hovered,
@@ -278,6 +331,6 @@ pub fn light_controls(ui: &mut Ui, colors: &Colors) {
         &mut visuals.widgets.open,
     ] {
         widget.fg_stroke.color = colors.on_surface;
-        widget.bg_fill = Color32::WHITE;
+        widget.bg_fill = colors.input;
     }
 }

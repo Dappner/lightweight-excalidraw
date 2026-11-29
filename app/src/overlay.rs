@@ -4,7 +4,9 @@
 //! on-screen size, so the pointer never lags behind the (worker thread) render.
 //!
 //! Colours and sizes follow Excalidraw's `renderInteractiveScene.ts` and `renderElement.ts`
-//! (`renderSelectionElement`), MIT licensed.
+//! (`renderSelectionElement`), MIT licensed. In the dark theme excalidraw.com shows its canvases
+//! through `THEME_FILTER` (the interactive canvas with the overlay too), so every colour here goes
+//! through [`ink`]; the selection colour is the dark theme's `--color-selection`.
 
 use eframe::egui::{Color32, CornerRadius, Painter, Pos2, Shape, Stroke, StrokeKind, Vec2, epaint::PathShape, pos2};
 use excalidraw_edit::{Document, Element, HandleKind, OrientedRect, Point, SelectionOverlay};
@@ -16,8 +18,10 @@ use crate::view::View;
 
 /// `--color-selection`, light theme.
 const SELECTION: Color32 = Color32::from_rgb(0x69, 0x65, 0xdb);
-/// The selection colour on a dark drawing background: Excalidraw's dark theme (`#3530c4`) goes
-/// through its canvas inversion filter and comes out as a light violet.
+/// `--color-selection` in the dark theme ("will be inverted to a lighter color" by the filter).
+const SELECTION_DARK_THEME: Color32 = Color32::from_rgb(0x35, 0x30, 0xc4);
+/// The selection colour on a dark drawing background in the light theme: the dark theme's
+/// selection colour as it comes out of the canvas filter, so it shows on the dark background.
 const SELECTION_ON_DARK: Color32 = Color32::from_rgb(0xa8, 0xa5, 0xff);
 /// Linear point handles: stroke `#5e5ad8`, fill white at 90%.
 const POINT_STROKE: Color32 = Color32::from_rgb(0x5e, 0x5a, 0xd8);
@@ -63,48 +67,86 @@ impl Mapper {
     }
 }
 
+/// A colour drawn on Excalidraw's canvases as the theme shows it: unchanged in the light theme,
+/// through `THEME_FILTER` in the dark one (`#ffffff` becomes `#121212`). Alpha is kept.
+pub fn ink(c: Color32, dark: bool) -> Color32 {
+    if !dark {
+        return c;
+    }
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    let f = excalidraw_render::theme::theme_filter(excalidraw_render::color::Rgba { r, g, b, a });
+    Color32::from_rgba_unmultiplied(f.r, f.g, f.b, f.a)
+}
+
+/// The overlay's colours for one frame.
+struct Inks {
+    selection: Color32,
+    group: Color32,
+    handle_fill: Color32,
+    point_fill: Color32,
+    point_stroke: Color32,
+    frame: Color32,
+    binding: Color32,
+    box_fill: Color32,
+}
+
+impl Inks {
+    fn new(background: Color32, dark: bool) -> Self {
+        let on_dark_background = !dark && luminance(background) < 0.4;
+        let (selection, group) = if dark {
+            (ink(SELECTION_DARK_THEME, true), ink(GROUP_OUTLINE, true))
+        } else if on_dark_background {
+            (SELECTION_ON_DARK, GROUP_OUTLINE_ON_DARK)
+        } else {
+            (SELECTION, GROUP_OUTLINE)
+        };
+        Self {
+            selection,
+            group,
+            handle_fill: ink(Color32::WHITE, dark),
+            point_fill: ink(POINT_FILL, dark),
+            point_stroke: ink(POINT_STROKE, dark),
+            frame: ink(FRAME_HIGHLIGHT, dark),
+            binding: ink(Color32::from_black_alpha(13), dark),
+            box_fill: ink(Color32::from_rgba_unmultiplied(0, 0, 200, 10), dark),
+        }
+    }
+}
+
 /// Draws the overlay for `doc` and `editor` into `painter`. `background` is the scene's background
-/// (used to pick the selection colour).
-pub fn paint(painter: &Painter, m: &Mapper, doc: &Document, editor: &Editor, background: Color32) {
-    let selection = if luminance(background) < 0.4 { SELECTION_ON_DARK } else { SELECTION };
+/// as shown (used to pick the selection colour); `dark` is the canvas theme.
+pub fn paint(painter: &Painter, m: &Mapper, doc: &Document, editor: &Editor, background: Color32, dark: bool) {
+    let inks = Inks::new(background, dark);
     let zoom = f64::from(m.zoom());
 
     if let Some(id) = editor.binding_highlight()
         && let Some(element) = doc.element(id)
     {
-        binding_highlight(painter, m, element);
+        binding_highlight(painter, m, element, inks.binding);
     }
 
     if let Some(frame) = editor.frame_highlight().and_then(|id| doc.element(id)) {
-        frame_highlight(painter, m, frame);
+        frame_highlight(painter, m, frame, inks.frame);
     }
     if let Some(frame) = editor.frame_being_drawn() {
-        elements_box_highlight(painter, m, doc, &doc.elements_in_resizing_frame(frame));
+        elements_box_highlight(painter, m, doc, &doc.elements_in_resizing_frame(frame), inks.frame);
     }
 
     if !editor.is_editing_text() && editor.tool == Tool::Selection {
-        let dark = luminance(background) < 0.4;
-        let group = if dark { GROUP_OUTLINE_ON_DARK } else { GROUP_OUTLINE };
-        selection_overlay(painter, m, &doc.selection_overlay(zoom), doc.selection().len(), selection, group);
+        selection_overlay(painter, m, &doc.selection_overlay(zoom), doc.selection().len(), &inks);
     }
 
     if let Some(rect) = editor.box_select() {
         let a = m.pt(Point::new(rect.x, rect.y));
         let b = m.pt(Point::new(rect.x + rect.width, rect.y + rect.height));
         let screen = eframe::egui::Rect::from_two_pos(a, b);
-        painter.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(0, 0, 200, 10));
-        painter.rect_stroke(screen, 0.0, Stroke::new(1.0_f32, selection), StrokeKind::Middle);
+        painter.rect_filled(screen, 0.0, inks.box_fill);
+        painter.rect_stroke(screen, 0.0, Stroke::new(1.0_f32, inks.selection), StrokeKind::Middle);
     }
 }
 
-fn selection_overlay(
-    painter: &Painter,
-    m: &Mapper,
-    overlay: &SelectionOverlay,
-    selected: usize,
-    color: Color32,
-    group_color: Color32,
-) {
+fn selection_overlay(painter: &Painter, m: &Mapper, overlay: &SelectionOverlay, selected: usize, inks: &Inks) {
+    let (color, group_color) = (inks.selection, inks.group);
     let stroke = Stroke::new(1.0_f32, color);
     // A lone straight line or arrow shows only its point handles, no box (`shouldShowBoundingBox`).
     let boxed = !(overlay.handles.handles.is_empty() && !overlay.linear_handles.is_empty());
@@ -128,14 +170,14 @@ fn selection_overlay(
         let center = m.pt(Point::new(handle.x + handle.width / 2.0, handle.y + handle.height / 2.0));
         let size = handle.width as f32 * m.zoom();
         if handle.kind == HandleKind::Rotation {
-            painter.circle(center, size / 2.0, Color32::WHITE, stroke);
+            painter.circle(center, size / 2.0, inks.handle_fill, stroke);
         } else {
             let rect = eframe::egui::Rect::from_center_size(center, Vec2::splat(size));
-            painter.rect(rect, CornerRadius::same(2), Color32::WHITE, stroke, StrokeKind::Middle);
+            painter.rect(rect, CornerRadius::same(2), inks.handle_fill, stroke, StrokeKind::Middle);
         }
     }
     for handle in overlay.linear_handles.iter().filter(|h| !h.is_midpoint) {
-        painter.circle(m.pt(handle.point), POINT_RADIUS, POINT_FILL, Stroke::new(1.0_f32, POINT_STROKE));
+        painter.circle(m.pt(handle.point), POINT_RADIUS, inks.point_fill, Stroke::new(1.0_f32, inks.point_stroke));
     }
 }
 
@@ -143,8 +185,16 @@ fn selection_overlay(
 /// square [`excalidraw_edit::link::DEFAULT_LINK_SIZE`] points wide with the external-link icon (or
 /// the element-link arrow), turned with the element. Excalidraw draws them on its static canvas
 /// right after each element; here they are drawn over the scene with the rest of the overlay, so
-/// an element on top doesn't cover another's icon. Never part of an export.
-pub fn link_icons(painter: &Painter, ctx: &eframe::egui::Context, icons: &mut Icons, m: &Mapper, doc: &Document) {
+/// an element on top doesn't cover another's icon. Never part of an export. On the static canvas
+/// they go through the dark theme's filter like the scene.
+pub fn link_icons(
+    painter: &Painter,
+    ctx: &eframe::egui::Context,
+    icons: &mut Icons,
+    m: &Mapper,
+    doc: &Document,
+    dark: bool,
+) {
     use eframe::egui::{Mesh, Rect, emath::Rot2};
     for (_, icon) in doc.link_icons(f64::from(m.zoom())) {
         let center = m.pt(icon.rect.center());
@@ -152,11 +202,11 @@ pub fn link_icons(painter: &Painter, ctx: &eframe::egui::Context, icons: &mut Ic
         let rect = Rect::from_center_size(center, Vec2::splat(size));
         let turn = Rot2::from_angle(icon.angle as f32);
         let mut back = Mesh::default();
-        back.add_colored_rect(rect, Color32::WHITE);
+        back.add_colored_rect(rect, ink(Color32::WHITE, dark));
         back.rotate(turn, center);
         painter.add(back);
         let glyph = if icon.element_link { Glyph::ElementLink } else { Glyph::ExternalLink };
-        let mut front = Mesh::with_texture(icons.get(ctx, glyph, false, LINK_ICON).id());
+        let mut front = Mesh::with_texture(icons.get(ctx, glyph, false, ink(LINK_ICON, dark)).id());
         front.add_rect_with_uv(rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         front.rotate(turn, center);
         painter.add(front);
@@ -165,7 +215,7 @@ pub fn link_icons(painter: &Painter, ctx: &eframe::egui::Context, icons: &mut Ic
 
 /// The frame the dragged selection would join (`renderFrameHighlight`): its box with rounded
 /// corners, drawn at constant on-screen width.
-fn frame_highlight(painter: &Painter, m: &Mapper, frame: &Element) {
+fn frame_highlight(painter: &Painter, m: &Mapper, frame: &Element, color: Color32) {
     let zoom = f64::from(m.zoom());
     let rect = OrientedRect { x: frame.x, y: frame.y, width: frame.width, height: frame.height, angle: frame.angle };
     let c = rect.center();
@@ -174,15 +224,15 @@ fn frame_highlight(painter: &Painter, m: &Mapper, frame: &Element) {
     let points: Vec<Pos2> = rounded_rect_points(rect.width.abs() / 2.0, rect.height.abs() / 2.0, radius)
         .map(|(dx, dy)| m.pt(Point::new(c.x + dx * co - dy * s, c.y + dx * s + dy * co)))
         .collect();
-    painter.add(closed(points, Stroke::new(FRAME_HIGHLIGHT_WIDTH, FRAME_HIGHLIGHT)));
+    painter.add(closed(points, Stroke::new(FRAME_HIGHLIGHT_WIDTH, color)));
 }
 
 /// The elements a frame being drawn would take in (`renderElementsBoxHighlight`): one box per
 /// selected-whole group and per loose element.
-fn elements_box_highlight(painter: &Painter, m: &Mapper, doc: &Document, ids: &[String]) {
+fn elements_box_highlight(painter: &Painter, m: &Mapper, doc: &Document, ids: &[String], color: Color32) {
     let zoom = f64::from(m.zoom());
     let pad = BOX_HIGHLIGHT_PADDING / zoom;
-    let stroke = Stroke::new(1.0_f32, FRAME_HIGHLIGHT);
+    let stroke = Stroke::new(1.0_f32, color);
     for [x1, y1, x2, y2] in doc.highlight_boxes(ids) {
         let rect = OrientedRect {
             x: x1 - pad,
@@ -197,7 +247,7 @@ fn elements_box_highlight(painter: &Painter, m: &Mapper, doc: &Document, ids: &[
 
 /// The outline Excalidraw paints around the shape an arrow end would bind to
 /// (`renderBindingHighlightForBindableElement`).
-fn binding_highlight(painter: &Painter, m: &Mapper, element: &Element) {
+fn binding_highlight(painter: &Painter, m: &Mapper, element: &Element, color: Color32) {
     let zoom = m.zoom();
     let scale = zoom.min(1.0);
     // The line is `BINDING_HIGHLIGHT_THICKNESS / min(zoom, 1)` scene units wide.
@@ -244,7 +294,7 @@ fn binding_highlight(painter: &Painter, m: &Mapper, element: &Element) {
         }
         _ => corners(m, &rect).to_vec(),
     };
-    painter.add(closed(points, Stroke::new(thickness, Color32::from_black_alpha(13))));
+    painter.add(closed(points, Stroke::new(thickness, color)));
 }
 
 /// The outline of a rectangle with half-size `hw` x `hh` and corners rounded by `radius`, centred on
@@ -288,7 +338,8 @@ fn rounded_diamond_points(hw: f64, hh: f64, vr: f64, hr: f64) -> impl Iterator<I
     })
 }
 
-/// The eraser's cursor: a small circle, white inside with a black rim.
+/// The eraser's cursor (`setEraserCursor`): a small circle, white inside with a black rim; the
+/// other way round in the dark theme. A CSS cursor on excalidraw.com, so not filtered.
 pub fn eraser_cursor(painter: &Painter, at: Pos2, dark: bool) {
     let (fill, rim) = if dark { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) };
     painter.circle(at, ERASER_RADIUS, fill, Stroke::new(1.0_f32, rim));
@@ -309,6 +360,20 @@ fn luminance(c: Color32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dark_theme_filters_overlay_colours_like_excalidraws_canvas() {
+        assert_eq!(ink(Color32::WHITE, true), Color32::from_rgb(0x12, 0x12, 0x12));
+        assert_eq!(ink(SELECTION, false), SELECTION);
+        // `--color-selection: #3530c4` comes out a light violet. By hand: inverted at 93% to
+        // (0.7513, 0.7681, 0.2690); rotated 180 degrees: R = -0.574 * 0.7513 + 1.43 * 0.7681 +
+        // 0.144 * 0.2690 = 0.7059 -> 180, G = 0.426 * 0.7513 + 0.43 * 0.7681 + 0.144 * 0.2690 =
+        // 0.6891 -> 176, B = 0.426 * 0.7513 + 1.43 * 0.7681 - 0.856 * 0.2690 = 1.1882 -> 255.
+        let selection = Inks::new(Color32::from_rgb(0x12, 0x12, 0x12), true).selection;
+        assert_eq!(selection, Color32::from_rgb(180, 176, 255));
+        // Translucent colours keep their alpha.
+        assert_eq!(ink(Color32::from_black_alpha(13), true).a(), 13);
+    }
 
     #[test]
     fn a_rounded_highlight_follows_the_corners() {

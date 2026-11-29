@@ -36,12 +36,20 @@ pub enum Action {
     Duplicate,
     ToggleLock,
     Delete,
+    /// `actionToggleGridMode`.
+    ToggleGrid,
 }
 
 /// A line of the menu.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Entry {
-    Item { action: Action, label: String, shortcut: String },
+    /// `checked`: the action's `checked(appState)`, shown as a check mark.
+    Item {
+        action: Action,
+        label: String,
+        shortcut: String,
+        checked: bool,
+    },
     Separator,
 }
 
@@ -90,6 +98,15 @@ impl Action {
             Action::Duplicate => "Duplicate".into(),
             Action::ToggleLock => doc.lock_label().text().into(),
             Action::Delete => "Delete".into(),
+            Action::ToggleGrid => "Toggle grid".into(),
+        }
+    }
+
+    /// Whether the item shows a check mark (its action's `checked`).
+    fn checked(self, doc: &Document) -> bool {
+        match self {
+            Action::ToggleGrid => doc.grid().enabled,
+            _ => false,
         }
     }
 
@@ -113,6 +130,7 @@ impl Action {
             Action::Duplicate => "CtrlOrCmd+D",
             Action::ToggleLock => "CtrlOrCmd+Shift+L",
             Action::Delete => "Delete",
+            Action::ToggleGrid => "CtrlOrCmd+'",
         })
     }
 
@@ -135,16 +153,9 @@ pub fn entries(kind: MenuKind, doc: &Document) -> Vec<Entry> {
     use Action::*;
     const SEP: Option<Action> = None;
     let items: &[Option<Action>] = match kind {
-        // Excalidraw's canvas menu also has copy as PNG / SVG / text, and the grid, snapping,
-        // zen mode, view mode and stats toggles, which this app doesn't have.
-        MenuKind::Canvas => &[
-            Some(Paste),
-            SEP,
-            Some(SelectAll),
-            Some(UnlockAll),
-            SEP,
-            // The grid toggle (`actionToggleGridMode`, Cmd+') goes here.
-        ],
+        // Excalidraw's canvas menu also has copy as PNG / SVG / text, and the snapping, zen
+        // mode, view mode and stats toggles, which this app doesn't have.
+        MenuKind::Canvas => &[Some(Paste), SEP, Some(SelectAll), Some(UnlockAll), SEP, Some(ToggleGrid)],
         // Left out for lack of the action: the frame actions, crop, copy as PNG / SVG / text,
         // copy / paste styles, the text binding actions, add to library, flip, the line editor
         // and copy link to element.
@@ -173,9 +184,12 @@ pub fn entries(kind: MenuKind, doc: &Document) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     for item in items {
         match item {
-            Some(action) if action.applies(doc) => {
-                out.push(Entry::Item { action: *action, label: action.label(doc), shortcut: action.shortcut() })
-            }
+            Some(action) if action.applies(doc) => out.push(Entry::Item {
+                action: *action,
+                label: action.label(doc),
+                shortcut: action.shortcut(),
+                checked: action.checked(doc),
+            }),
             Some(_) => {}
             None if out.last().is_some_and(|e| *e != Entry::Separator) => out.push(Entry::Separator),
             None => {}
@@ -195,9 +209,9 @@ pub struct Shown {
 }
 
 /// Shows `menu` for `doc` as an island at its position, kept inside the window
-/// (`fitInViewport`).
-pub fn show(ctx: &Context, menu: &ContextMenu, doc: &Document) -> Shown {
-    let colors = island::Colors::new(false);
+/// (`fitInViewport`), in the canvas' theme (`dark`).
+pub fn show(ctx: &Context, menu: &ContextMenu, doc: &Document, dark: bool) -> Shown {
+    let colors = island::Colors::new(dark);
     let entries = entries(menu.kind, doc);
     let mut chosen = None;
     let shown = Area::new(Id::new("canvas-context-menu"))
@@ -209,9 +223,9 @@ pub fn show(ctx: &Context, menu: &ContextMenu, doc: &Document) -> Shown {
                 ui.spacing_mut().item_spacing = eframe::egui::vec2(0.0, 0.0);
                 for entry in &entries {
                     match entry {
-                        Entry::Item { action, label, shortcut } => {
+                        Entry::Item { action, label, shortcut, checked } => {
                             let danger = *action == Action::Delete;
-                            if island::menu_item(ui, &colors, label, shortcut, danger).clicked() {
+                            if island::menu_item_checked(ui, &colors, label, shortcut, danger, *checked).clicked() {
                                 chosen = Some(*action);
                             }
                         }
@@ -300,11 +314,29 @@ mod tests {
     #[test]
     fn the_canvas_menu_offers_unlock_all_only_with_nothing_selected_and_something_locked() {
         let d = doc(false);
-        assert_eq!(labels(&entries(MenuKind::Canvas, &d)), ["Paste", "---", "Select all"]);
+        assert_eq!(labels(&entries(MenuKind::Canvas, &d)), ["Paste", "---", "Select all", "---", "Toggle grid"]);
         let mut d = doc(true);
-        assert_eq!(labels(&entries(MenuKind::Canvas, &d)), ["Paste", "---", "Select all", "Unlock all"]);
+        assert_eq!(
+            labels(&entries(MenuKind::Canvas, &d)),
+            ["Paste", "---", "Select all", "Unlock all", "---", "Toggle grid"]
+        );
         d.set_selection(&["a".into()]);
-        assert_eq!(labels(&entries(MenuKind::Canvas, &d)), ["Paste", "---", "Select all"]);
+        assert_eq!(labels(&entries(MenuKind::Canvas, &d)), ["Paste", "---", "Select all", "---", "Toggle grid"]);
+    }
+
+    #[test]
+    fn toggle_grid_is_checked_while_the_grid_is_on() {
+        let mut d = doc(false);
+        let grid_item = |d: &Document| {
+            entries(MenuKind::Canvas, d).into_iter().find_map(|e| match e {
+                Entry::Item { action: Action::ToggleGrid, checked, shortcut, .. } => Some((checked, shortcut)),
+                _ => None,
+            })
+        };
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(grid_item(&d), Some((false, if mac { "Cmd+'" } else { "Ctrl+'" }.to_string())));
+        d.toggle_grid_mode();
+        assert!(grid_item(&d).unwrap().0);
     }
 
     #[test]

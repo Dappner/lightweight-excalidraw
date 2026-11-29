@@ -14,7 +14,7 @@ use eframe::egui::{
     TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use excalidraw_edit::{Document, LinkTarget, Modifiers, Point, ZOrder};
-use excalidraw_render::Scene;
+use excalidraw_render::{CanvasOptions, Grid, Scene, Theme};
 
 use crate::context_menu::{self, Action, ContextMenu};
 use crate::editor::{Command, Cursor, Editor};
@@ -83,6 +83,8 @@ pub struct Canvas {
     link_tooltip: Option<(String, f64)>,
     /// The link icons and the popover's buttons.
     icons: Icons,
+    /// The canvas is in Excalidraw's dark theme (it follows the app's appearance).
+    dark: bool,
 }
 
 impl Canvas {
@@ -111,6 +113,16 @@ impl Canvas {
             menu_fresh: false,
             link_tooltip: None,
             icons: Icons::default(),
+            dark: false,
+        }
+    }
+
+    /// The theme and grid the canvas draws `doc` with.
+    fn options(&self, doc: &Document) -> CanvasOptions {
+        let grid = doc.grid();
+        CanvasOptions {
+            theme: if self.dark { Theme::Dark } else { Theme::Light },
+            grid: grid.enabled.then_some(Grid { size: grid.size as f32, step: grid.step, zoom: self.view.zoom }),
         }
     }
 
@@ -196,6 +208,8 @@ impl Canvas {
         self.size = canvas;
         self.origin = rect.min;
         let ppp = ui.ctx().pixels_per_point();
+        // The canvas follows the app's appearance (System, Light or Dark), like the chrome.
+        self.dark = ui.visuals().dark_mode;
         let scene = doc.snapshot();
 
         if self.pending_fit || (self.fit_follows_size && resized) {
@@ -249,14 +263,23 @@ impl Canvas {
         let margin = margin_for(canvas, ppp);
         let settled = !editor.is_dragging();
         let fresh = self.texture.is_none();
-        let want = Request { scene: scene.clone(), scene_id, view: self.view, canvas, margin, ppp, settled, fresh };
-        if self.needs_frame(&want) && !self.submitted.as_ref().is_some_and(|s| s.same_as(&want)) {
+        let options = self.options(doc);
+        let want =
+            Request { scene: scene.clone(), scene_id, view: self.view, canvas, margin, ppp, settled, options, fresh };
+        // A frame on its way with another theme or grid would replace what is shown with the
+        // wrong look (switching back before it arrives): ask again.
+        let in_flight_differs = self.submitted.as_ref().is_some_and(|s| s.options != want.options);
+        if (self.needs_frame(&want) || in_flight_differs) && !self.submitted.as_ref().is_some_and(|s| s.same_as(&want))
+        {
             self.renderer.submit(want.clone());
             self.submitted = Some(want);
         }
 
         let painter = ui.painter_at(rect);
-        let background = to_color32(scene.background());
+        let dark = self.dark;
+        // The drawing's own background, and as the theme shows it.
+        let drawing_background = to_color32(scene.background());
+        let background = to_color32(scene.canvas_background(options.theme));
         painter.rect_filled(rect, 0.0, background);
         if let (Some(texture), Some(shown)) = (&self.texture, &self.shown) {
             let [w, h] = shown.size_px();
@@ -275,10 +298,10 @@ impl Canvas {
         }
 
         let mapper = Mapper { view: self.view, origin: rect.min.to_vec2() };
-        overlay::paint(&painter, &mapper, doc, editor, background);
-        overlay::link_icons(&painter, ui.ctx(), &mut self.icons, &mapper, doc);
+        overlay::paint(&painter, &mapper, doc, editor, background, dark);
+        overlay::link_icons(&painter, ui.ctx(), &mut self.icons, &mapper, doc, dark);
         if let Some(session) = &mut editor.text {
-            if let Some(out) = text_editor::show(ui.ctx(), &mapper, doc, session) {
+            if let Some(out) = text_editor::show(ui.ctx(), &mapper, doc, session, dark) {
                 self.text_rect = Some(out.rect);
                 if out.finish {
                     editor.finish_text(doc);
@@ -292,7 +315,7 @@ impl Canvas {
             self.text_rect = None;
         }
         if let Some(session) = &mut editor.frame_name {
-            let finish = frame_name::show(ui.ctx(), &mapper, doc, session, background).unwrap_or(true);
+            let finish = frame_name::show(ui.ctx(), &mapper, doc, session, drawing_background, dark).unwrap_or(true);
             if finish {
                 editor.finish_frame_name(doc);
             }
@@ -314,7 +337,7 @@ impl Canvas {
     /// Shows the right-click menu and runs what is chosen. A press anywhere else closes it.
     fn context_menu(&mut self, ui: &Ui, doc: &mut Document, editor: &mut Editor) {
         let Some((menu, _)) = self.menu else { return };
-        let shown = context_menu::show(ui.ctx(), &menu, doc);
+        let shown = context_menu::show(ui.ctx(), &menu, doc, self.dark);
         let pressed_elsewhere = !self.menu_fresh
             && ui.input(|i| {
                 i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !shown.rect.contains(p))
@@ -371,6 +394,7 @@ impl Canvas {
             Action::Duplicate => editor.command(doc, Command::Duplicate),
             Action::ToggleLock => editor.command(doc, Command::ToggleElementLock),
             Action::Delete => editor.command(doc, Command::Delete),
+            Action::ToggleGrid => editor.command(doc, Command::ToggleGrid),
         }
     }
 
@@ -434,7 +458,7 @@ impl Canvas {
             return;
         }
         let Some(session) = &mut editor.link else { return };
-        let Some((outcome, _)) = link_popover::show(ctx, m, doc, session, &mut self.icons) else {
+        let Some((outcome, _)) = link_popover::show(ctx, m, doc, session, &mut self.icons, self.dark) else {
             editor.link = None;
             return;
         };
@@ -494,7 +518,7 @@ impl Canvas {
                 Cursor::Icon(icon) => icon,
                 Cursor::Eraser => {
                     if let Some(at) = ui.input(|i| i.pointer.hover_pos()) {
-                        overlay::eraser_cursor(painter, at, false); // drawn on the light canvas
+                        overlay::eraser_cursor(painter, at, self.dark);
                     }
                     CursorIcon::None
                 }
@@ -607,22 +631,29 @@ impl Canvas {
 
     /// Keyboard shortcuts for the tools and editing commands (Excalidraw's `onKeyDown`).
     fn keys(&mut self, ui: &Ui, doc: &mut Document, editor: &mut Editor) {
-        let presses: Vec<(Key, eframe::egui::Modifiers)> = ui.input(|i| {
+        let presses: Vec<(Key, Option<Key>, eframe::egui::Modifiers)> = ui.input(|i| {
             i.events
                 .iter()
                 .filter_map(|e| match e {
-                    Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                    Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
+                        Some((*key, *physical_key, *modifiers))
+                    }
                     _ => None,
                 })
                 .collect()
         });
-        for (key, m) in presses {
+        for (key, physical, m) in presses {
             let plain = !m.command && !m.alt && !m.ctrl;
             if self.menu.is_some() {
                 // The menu has the keyboard: Escape closes it, nothing reaches the drawing.
                 if key == Key::Escape {
                     self.menu = None;
                 }
+                continue;
+            }
+            // `actionToggleGridMode`: `event.code === CODES.QUOTE`, the key where ' is on US layouts.
+            if m.command && !m.alt && !m.shift && (physical == Some(Key::Quote) || key == Key::Quote) {
+                editor.command(doc, Command::ToggleGrid);
                 continue;
             }
             if m.command {
@@ -673,7 +704,7 @@ impl Canvas {
                         self.view.pan_by(vec2(-dx as f32, -dy as f32) * step);
                         self.fit_follows_size = false;
                     } else {
-                        let step = if m.shift { 5.0 } else { 1.0 };
+                        let step = doc.nudge_step(m.shift);
                         editor.command(doc, Command::Nudge { dx: dx * step, dy: dy * step });
                     }
                 }
@@ -797,6 +828,7 @@ impl Canvas {
     fn needs_frame(&self, want: &Request) -> bool {
         let Some(shown) = &self.shown else { return true };
         if shown.scene_id != want.scene_id
+            || shown.options != want.options
             || (want.settled && !shown.settled)
             || shown.ppp != want.ppp
             || shown.canvas != want.canvas
@@ -881,6 +913,8 @@ mod tests {
             )
             .unwrap();
             let ctx = Context::default();
+            // egui starts dark; the tests that want the dark canvas switch.
+            ctx.set_theme(eframe::egui::Theme::Light);
             let mut canvas = Canvas::new(&ctx);
             // Never the real clipboard: what is on it must not change the tests.
             canvas.read_image = Box::new(|| Ok(None));
@@ -1478,6 +1512,73 @@ mod tests {
         assert_eq!(h.doc.element("f").unwrap().name.as_deref(), Some("Login"));
         h.key_with(Key::Z, EguiModifiers::COMMAND);
         assert_eq!(h.doc.element("f").unwrap().name, None);
+    }
+
+    #[test]
+    fn cmd_quote_and_the_canvas_menu_toggle_the_grid_and_drawing_snaps_to_it() {
+        let mut h = Harness::new();
+        assert!(h.canvas.options(&h.doc).grid.is_none());
+        h.key_with(Key::Quote, EguiModifiers::COMMAND);
+        assert!(h.doc.grid().enabled, "Cmd+' turns the grid on");
+        let grid = h.canvas.options(&h.doc).grid.expect("drawn while on");
+        assert_eq!((grid.size, grid.step, grid.zoom), (20.0, 5, h.canvas.view.zoom));
+        assert_eq!(
+            h.canvas.submitted.as_ref().unwrap().options.grid,
+            Some(grid),
+            "a frame with the grid was asked for"
+        );
+
+        // A drawn rectangle starts and ends on the grid.
+        h.key(Key::R);
+        let (from, to) = (pos2(50.0, 480.0), pos2(200.0, 560.0));
+        h.drag(PointerButton::Primary, from, to);
+        let made = h.doc.elements().iter().find(|e| e.id != "a").unwrap().clone();
+        for v in [made.x, made.y, made.width, made.height] {
+            assert!((v / 20.0 - (v / 20.0).round()).abs() < 1e-9, "{v} is on the grid");
+        }
+        h.key(Key::Escape);
+
+        // The canvas menu shows it checked and turns it off.
+        h.right_click(pos2(700.0, 580.0));
+        let checked = context_menu::entries(context_menu::MenuKind::Canvas, &h.doc).into_iter().any(|e| {
+            matches!(e, context_menu::Entry::Item { action: context_menu::Action::ToggleGrid, checked: true, .. })
+        });
+        assert!(checked);
+        h.click(h.menu_item("Toggle grid"));
+        assert!(!h.doc.grid().enabled);
+        assert!(h.canvas.options(&h.doc).grid.is_none());
+    }
+
+    #[test]
+    fn arrow_keys_move_by_the_grid_size_in_grid_mode() {
+        let mut h = Harness::new();
+        h.click(h.on_canvas(pos2(400.0, 200.0)));
+        assert_eq!(h.doc.selection(), ["a"]);
+        h.key_with(Key::Quote, EguiModifiers::COMMAND);
+        h.key(Key::ArrowRight);
+        assert_eq!(h.doc.element("a").unwrap().x, 20.0);
+        h.modifiers = EguiModifiers::SHIFT;
+        h.key(Key::ArrowRight);
+        h.modifiers = EguiModifiers::NONE;
+        assert_eq!(h.doc.element("a").unwrap().x, 21.0);
+    }
+
+    #[test]
+    fn the_canvas_follows_the_dark_appearance_and_redraws_when_it_changes() {
+        let mut h = Harness::new();
+        assert_eq!(h.canvas.submitted.as_ref().unwrap().options.theme, Theme::Light);
+        h.ctx.set_theme(eframe::egui::Theme::Dark);
+        h.frames(2);
+        assert!(h.canvas.dark);
+        let request = h.canvas.submitted.as_ref().unwrap();
+        assert_eq!(request.options.theme, Theme::Dark, "a dark frame was asked for at once");
+        // What the worker draws for it: the white background as #121212.
+        let frame = crate::render::render_frame(request.clone());
+        let crate::render::Update::Full(pixels) = frame.update else { panic!("a full frame") };
+        assert_eq!(pixels[0], Color32::from_rgb(0x12, 0x12, 0x12));
+        h.ctx.set_theme(eframe::egui::Theme::Light);
+        h.frames(2);
+        assert_eq!(h.canvas.submitted.as_ref().unwrap().options.theme, Theme::Light);
     }
 
     #[test]

@@ -79,7 +79,9 @@ pub struct Output {
 }
 
 /// Shows the text editor for `session`. Returns `None` if the document no longer has a layout for it.
-pub fn show(ctx: &Context, m: &Mapper, doc: &Document, session: &mut TextSession) -> Option<Output> {
+/// `dark`: the canvas theme. Excalidraw's `<textarea>` has `filter: var(--theme-filter)`, so the
+/// text, caret and selection look as they will on the dark canvas.
+pub fn show(ctx: &Context, m: &Mapper, doc: &Document, session: &mut TextSession, dark: bool) -> Option<Output> {
     let layout = doc.text_editor_layout(&session.edit)?;
     let id = Id::new("text-editor");
 
@@ -93,7 +95,7 @@ pub fn show(ctx: &Context, m: &Mapper, doc: &Document, session: &mut TextSession
     let rect = editor_rect(m, &layout);
     let font = FontId::new((layout.font_size as f32 * zoom).max(1.0), family);
     let line_height = (layout.font_size * layout.line_height) as f32 * zoom;
-    let text_color = color(&layout.color, layout.opacity);
+    let text_color = crate::overlay::ink(color(&layout.color, layout.opacity), dark);
     let halign = align(&layout.text_align);
 
     let mut text_rect = rect;

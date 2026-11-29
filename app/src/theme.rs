@@ -1,8 +1,10 @@
 use eframe::egui::Color32;
 
-/// Colours for the app's own surfaces (start screen, palette, notices). The drawing itself
-/// always uses the file's background.
+/// Colours for the app's own surfaces (start screen, palette, notices). The drawing itself uses
+/// the file's background, through Excalidraw's dark theme filter when `dark`.
 pub struct Palette {
+    /// The dark appearance (the canvas is in Excalidraw's dark theme too).
+    pub dark: bool,
     /// The tab strip behind the tabs.
     pub chrome: Color32,
     pub content: Color32,
@@ -19,6 +21,7 @@ pub struct Palette {
 pub fn palette(dark: bool) -> Palette {
     if dark {
         Palette {
+            dark,
             chrome: Color32::from_gray(22),
             content: Color32::from_gray(30),
             card: Color32::from_gray(38),
@@ -31,6 +34,7 @@ pub fn palette(dark: bool) -> Palette {
         }
     } else {
         Palette {
+            dark,
             chrome: Color32::from_gray(218),
             content: Color32::from_gray(246),
             card: Color32::WHITE,

@@ -1,9 +1,10 @@
 //! Thumbnails of drawings for the start screen's gallery.
 //!
 //! A worker thread renders each drawing with the real renderer, fitted to [`SIZE`] pixels, on the
-//! drawing's own background (Excalidraw's canvas is light whatever the app theme). Results are
-//! cached as PNGs in the support folder, named by the file's path and modification time, so the
-//! gallery opens without parsing every drawing again and a changed file gets a fresh thumbnail.
+//! drawing's own background, in the canvas' theme (light, or dark like the canvas when the app's
+//! appearance is dark). Results are cached as PNGs in the support folder, named by the file's
+//! path, modification time and theme, so the gallery opens without parsing every drawing again and
+//! a changed file gets a fresh thumbnail.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -12,7 +13,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::UNIX_EPOCH;
 
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions, vec2};
-use excalidraw_render::ExportOptions;
+use excalidraw_render::{ExportOptions, Theme};
 
 /// The largest thumbnail, in pixels: a 16:10 card at 2x.
 pub const SIZE: [u32; 2] = [640, 400];
@@ -37,12 +38,14 @@ struct Key {
     modified: u128,
     /// [`excalidraw_render::ellipse_hooks`], which changes how ellipses look.
     hooks: bool,
+    /// Drawn in the dark theme.
+    dark: bool,
 }
 
 impl Key {
-    fn of(path: &Path) -> Option<Key> {
+    fn of(path: &Path, dark: bool) -> Option<Key> {
         let modified = std::fs::metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
-        Some(Key { path: path.to_path_buf(), modified, hooks: excalidraw_render::ellipse_hooks() })
+        Some(Key { path: path.to_path_buf(), modified, hooks: excalidraw_render::ellipse_hooks(), dark })
     }
 
     fn path_hash(&self) -> u64 {
@@ -53,7 +56,8 @@ impl Key {
 
     fn cache_name(&self) -> String {
         let style = if self.hooks { "" } else { "-smooth" };
-        format!("{:016x}-{}-v{CACHE_VERSION}{style}.png", self.path_hash(), self.modified)
+        let theme = if self.dark { "-dark" } else { "" };
+        format!("{:016x}-{}-v{CACHE_VERSION}{style}{theme}.png", self.path_hash(), self.modified)
     }
 }
 
@@ -70,6 +74,10 @@ pub struct Thumbs {
     thumbs: HashMap<Key, Thumb>,
     jobs: Sender<Key>,
     results: Receiver<(Key, Rendered)>,
+    /// Thumbnails are drawn in the dark theme.
+    dark: bool,
+    /// The paths of the last [`Thumbs::refresh`], to look at again when the theme changes.
+    paths: Vec<PathBuf>,
 }
 
 impl Thumbs {
@@ -90,13 +98,33 @@ impl Thumbs {
                 }
             })
             .expect("spawn the thumbnail thread");
-        Self { ctx: ctx.clone(), current: HashMap::new(), thumbs: HashMap::new(), jobs, results }
+        Self {
+            ctx: ctx.clone(),
+            current: HashMap::new(),
+            thumbs: HashMap::new(),
+            jobs,
+            results,
+            dark: false,
+            paths: Vec::new(),
+        }
+    }
+
+    /// Draws thumbnails in the dark theme or the light one from now on (all of them again if
+    /// that changes).
+    pub fn set_dark(&mut self, dark: bool) {
+        if self.dark != dark {
+            self.dark = dark;
+            let paths = std::mem::take(&mut self.paths);
+            self.refresh(&paths);
+        }
     }
 
     /// Looks at the files again (call when the list is shown anew or files may have changed),
     /// so edited drawings get new thumbnails.
     pub fn refresh(&mut self, paths: &[PathBuf]) {
-        self.current = paths.iter().filter_map(|p| Some((p.clone(), Key::of(p)?))).collect();
+        self.paths = paths.to_vec();
+        let dark = self.dark;
+        self.current = paths.iter().filter_map(|p| Some((p.clone(), Key::of(p, dark)?))).collect();
         let current: std::collections::HashSet<&Key> = self.current.values().collect();
         self.thumbs.retain(|key, _| current.contains(key));
     }
@@ -144,7 +172,8 @@ fn render(key: &Key, cache: Option<&Path>) -> Rendered {
     // A margin of 6% of the larger side, like a fitted view.
     let padding = 0.06 * w.max(h);
     let scale = (SIZE[0] as f32 / (w + 2.0 * padding)).min(SIZE[1] as f32 / (h + 2.0 * padding)).min(MAX_SCALE);
-    let opts = ExportOptions { scale, padding, background: true };
+    let theme = if key.dark { Theme::Dark } else { Theme::Light };
+    let opts = ExportOptions { scale, padding, background: true, theme };
     let pixmap = match excalidraw_render::render_to_pixmap(&scene, &opts) {
         Ok(pixmap) => pixmap,
         Err(excalidraw_render::Error::Empty) => return Rendered::Empty,
@@ -191,7 +220,7 @@ mod tests {
         let cache = dir.0.join("cache");
         let path = dir.0.join("a.excalidraw");
         std::fs::write(&path, DRAWING).unwrap();
-        let key = Key::of(&path).unwrap();
+        let key = Key::of(&path, false).unwrap();
 
         let Rendered::Image(image) = render(&key, Some(&cache)) else { panic!("rendered") };
         // A wide drawing fills the width.
@@ -212,5 +241,17 @@ mod tests {
         std::fs::write(&path, "nope").unwrap();
         let bad = Key { modified: key.modified + 3, ..key };
         assert!(matches!(render(&bad, None), Rendered::Failed));
+    }
+
+    #[test]
+    fn dark_thumbnails_are_cached_apart_and_drawn_through_the_theme_filter() {
+        let dir = TempDir::new("thumbs-dark");
+        let path = dir.0.join("a.excalidraw");
+        std::fs::write(&path, DRAWING).unwrap();
+        let (light, dark) = (Key::of(&path, false).unwrap(), Key::of(&path, true).unwrap());
+        assert_ne!(light.cache_name(), dark.cache_name());
+        let Rendered::Image(image) = render(&dark, None) else { panic!("rendered") };
+        // The padding is the white background, which the dark theme shows as #121212.
+        assert_eq!(image.pixels[0], Color32::from_rgb(0x12, 0x12, 0x12));
     }
 }

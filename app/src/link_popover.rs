@@ -33,6 +33,8 @@ const LINK_MAX_WIDTH: f32 = 240.0;
 const BUTTON: f32 = 32.0;
 /// `--link-color` (light theme).
 const LINK_COLOR: Color32 = Color32::from_rgb(0x1c, 0x7e, 0xd6);
+/// `--link-color` in the dark theme (`$oc-blue-4`).
+const LINK_COLOR_DARK: Color32 = Color32::from_rgb(0x74, 0xc0, 0xfc);
 
 /// What the user did in the popover.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,17 +79,19 @@ pub fn visible(tool: Tool, dragging: bool, menu_open: bool) -> bool {
     tool == Tool::Selection && !dragging && !menu_open
 }
 
-/// Shows the popover for `session`. `None` once its element is gone.
+/// Shows the popover for `session`, in the canvas' theme (`dark`). `None` once its element is gone.
 pub fn show(
     ctx: &Context,
     m: &Mapper,
     doc: &Document,
     session: &mut LinkSession,
     icons: &mut Icons,
+    dark: bool,
 ) -> Option<(Option<Outcome>, Rect)> {
     let at = position(m, doc, &session.element)?;
     let link = doc.element(&session.element)?.link.clone().unwrap_or_default();
-    let colors = Colors::new(false);
+    let colors = Colors::new(dark);
+    let link_color = if dark { LINK_COLOR_DARK } else { LINK_COLOR };
     let field_id = Id::new("link-editor");
     let mut outcome = None;
     // egui drops the focus on Escape before anything sees the key, so the keys are taken
@@ -110,7 +114,7 @@ pub fn show(
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     if session.editing {
-                        island::light_controls(ui, &colors);
+                        island::island_controls(ui, &colors);
                         let response = ui.add(
                             TextEdit::singleline(&mut session.text)
                                 .id(field_id)
@@ -131,13 +135,13 @@ pub fn show(
                         ui.label(RichText::new("No link is set").size(14.0).color(colors.on_surface));
                     } else {
                         ui.add_space(8.0);
-                        let galley = crate::ui::line(ui, link.clone(), 14.0, LINK_COLOR, LINK_MAX_WIDTH);
+                        let galley = crate::ui::line(ui, link.clone(), 14.0, link_color, LINK_MAX_WIDTH);
                         let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::click());
                         let response = response.on_hover_cursor(CursorIcon::PointingHand);
-                        ui.painter().galley(rect.min, galley, LINK_COLOR);
+                        ui.painter().galley(rect.min, galley, link_color);
                         if response.hovered() {
                             let y = rect.bottom() - 1.0;
-                            ui.painter().hline(rect.x_range(), y, eframe::egui::Stroke::new(1.0_f32, LINK_COLOR));
+                            ui.painter().hline(rect.x_range(), y, eframe::egui::Stroke::new(1.0_f32, link_color));
                         }
                         if response.clicked() {
                             outcome = Some(Outcome::Open);

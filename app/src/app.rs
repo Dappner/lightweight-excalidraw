@@ -1585,6 +1585,9 @@ impl eframe::App for App {
         self.handle_drops(ctx);
 
         let palette = theme::palette(ctx.style().visuals.dark_mode);
+        // The canvas, its islands and the thumbnails follow the appearance too; a change (in
+        // Settings, or of the system's under "System") redraws them on this frame.
+        self.gallery.set_dark(palette.dark);
         self.show_tab_bar(ctx, &palette);
         let now = now_secs();
         let mut action = None;
@@ -1641,9 +1644,8 @@ impl eframe::App for App {
         let mut bar = crate::style_bar::Output::default();
         let mut image_tool = false;
         if let Some(doc) = self.tabs.get_mut(self.active) {
-            // The toolbar floats on the drawing, which renders in Excalidraw's light theme whatever the
-            // system appearance, so it uses the light theme too.
-            let colors = crate::ui::island::Colors::new(false);
+            // The toolbar floats on the drawing, in Excalidraw's theme matching the canvas.
+            let colors = crate::ui::island::Colors::new(palette.dark);
             let editor = &mut doc.editor;
             let hint = tool::hint(&editor.hint_context(&doc.document));
             self.toolbar.clear_left = self.style_bar.panel_rect.map_or(0.0, |r| r.right());

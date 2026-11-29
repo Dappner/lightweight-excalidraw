@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
 use eframe::egui::{Color32, Context, Vec2};
-use excalidraw_render::{RenderKind, Scene};
+use excalidraw_render::{CanvasOptions, RenderKind, Scene};
 
 use crate::view::View;
 
@@ -34,6 +34,8 @@ pub struct Request {
     pub ppp: f32,
     /// No gesture is in progress: the frame should be exact, not an approximate partial redraw.
     pub settled: bool,
+    /// The theme and the grid.
+    pub options: CanvasOptions,
     /// The canvas has no texture (it was dropped, or never made): the frame must be a full one,
     /// since a partial update has nothing to patch. Not part of [`Request::same_as`]: it says where
     /// the pixels go, not what they look like.
@@ -49,6 +51,7 @@ impl Request {
             && self.margin == other.margin
             && self.ppp == other.ppp
             && self.settled == other.settled
+            && self.options == other.options
     }
 
     /// Pixmap size in device pixels.
@@ -108,7 +111,7 @@ impl Drawer {
         if let Some(mut pixmap) =
             tiny_skia::PixmapMut::from_bytes(bytemuck::cast_slice_mut(&mut self.pixels), size[0] as u32, size[1] as u32)
         {
-            kind = self.renderer.render(&request.scene, &mut pixmap, transform, request.scene.background());
+            kind = self.renderer.render(&request.scene, &mut pixmap, transform, &request.options);
         }
         let update = match kind {
             RenderKind::Full => {
@@ -236,6 +239,7 @@ pub(crate) mod tests {
             margin: 10.0,
             ppp,
             settled: true,
+            options: CanvasOptions::default(),
             fresh: false,
         }
     }
@@ -262,6 +266,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_dark_frame_is_the_background_through_the_theme_filter() {
+        let mut req = request(1.0);
+        req.options.theme = excalidraw_render::Theme::Dark;
+        let frame = render_frame(req);
+        // #101010 inverted at 93%: 0.93 - 0.86 * 16 / 255 = 0.876 -> 223.
+        assert_eq!(full(&frame)[0], Color32::from_rgb(223, 223, 223));
+    }
+
+    #[test]
     fn frame_size_is_clamped_to_the_texture_limit() {
         let mut req = request(2.0);
         req.canvas = vec2(10_000.0, 10_000.0);
@@ -275,6 +288,9 @@ pub(crate) mod tests {
         assert!(a.same_as(&b));
         b.view.zoom = 2.0;
         assert!(!a.same_as(&b));
+        let mut c = a.clone();
+        c.options.theme = excalidraw_render::Theme::Dark;
+        assert!(!a.same_as(&c), "the theme changes the pixels");
     }
 
     #[test]
@@ -362,6 +378,7 @@ pub(crate) mod tests {
             margin: 0.0,
             ppp: 1.0,
             settled,
+            options: CanvasOptions::default(),
             fresh: false,
         };
         let mut drawer = Drawer::default();
@@ -417,6 +434,7 @@ pub(crate) mod tests {
                 margin,
                 ppp,
                 settled,
+                options: CanvasOptions::default(),
                 fresh: false,
             };
             let mut drawer = Drawer::default();
