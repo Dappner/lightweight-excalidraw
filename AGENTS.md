@@ -60,6 +60,17 @@ The app is meant to stay small with large drawings open. What keeps it so (`app/
 
 Measure with a heap profiler before and after a change that holds on to something new.
 
+## Verifying user-visible changes
+
+Before merging an editor or CLI behavior change, drive the affected user path using the
+[verification skill](.claude/skills/verify-lightweight-excalidraw/SKILL.md) alongside the workspace tests.
+For bug fixes, reproduce the issue before the fix when possible and repeat the same actions afterward.
+Report the observed result, including the saved file or export when relevant. For autosave timing,
+inspect the file while the editor is still open.
+
+When an interaction or entry point changes, update its
+[feature recipe](.claude/skills/verify-lightweight-excalidraw/features/README.md) in the same commit.
+
 ## Conventions
 
 - Rust: `cargo build/test/clippy --workspace` always (never `-p`; stale feature mixes bloat

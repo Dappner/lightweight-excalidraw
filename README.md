@@ -102,6 +102,8 @@ Cmd on macOS, Ctrl elsewhere.
 cargo test --workspace && cargo clippy --workspace --all-targets && cargo fmt
 ```
 
+For user-visible changes, use the [verification skill](.claude/skills/verify-lightweight-excalidraw/SKILL.md) to exercise the native editor or CLI.
+
 Excalidraw's TypeScript source is the spec. Reference renders in `tests/reference/` are committed;
 [`tools/reference`](tools/reference/README.md) regenerates and compares them (pnpm). Crate layout and
 conventions: [`AGENTS.md`](AGENTS.md).
