@@ -175,8 +175,9 @@ type LoadResult = Result<(Box<Document>, u64), String>;
 
 fn read_drawing(path: &Path) -> LoadResult {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let document = Document::load_str(&text).map_err(|e| e.to_string())?;
-    Ok((Box::new(document), hash(text.as_bytes())))
+    let on_disk = hash(text.as_bytes());
+    let document = Document::load_text(text).map_err(|e| e.to_string())?;
+    Ok((Box::new(document), on_disk))
 }
 
 /// Where files were dropped, in the window: the pointer, if egui knows where it is. A drag from
@@ -1611,6 +1612,9 @@ impl App {
             self.gallery.refresh(&self.recents);
         }
         self.gallery_shown = self.tabs.is_empty();
+        if !self.gallery_shown {
+            self.gallery.release();
+        }
         let frame = Frame::new().fill(palette.content);
         let canvas_top = CentralPanel::default()
             .frame(frame)

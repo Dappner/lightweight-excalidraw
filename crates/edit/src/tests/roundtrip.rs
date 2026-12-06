@@ -113,6 +113,41 @@ fn a_malformed_file_entry_hides_only_itself_and_is_saved_as_it_was() {
 }
 
 #[test]
+fn a_files_data_is_held_once_and_the_files_text_only_if_saving_would_not_reproduce_it() {
+    let text = r#"{
+  "type": "excalidraw",
+  "elements": [],
+  "files": {
+    "f1": {
+      "mimeType": "image/png",
+      "id": "f1",
+      "dataURL": "data:image/png;base64,AAAA"
+    }
+  }
+}
+"#;
+    let url = "data:image/png;base64,AAAA";
+    let doc = Document::load_str(text).unwrap();
+    // The scene's copy is the only one; the raw JSON gets it back when it is asked for or saved.
+    assert_eq!(doc.scene().files["f1"].data_url.as_deref(), Some(url));
+    assert!(doc.root["files"]["f1"]["dataURL"].is_null());
+    assert_eq!(doc.file_json("f1").unwrap()["dataURL"], url);
+    assert!(doc.file_has_data_of("f1", &serde_json::json!({ "dataURL": url })));
+    assert!(!doc.file_has_data_of("f1", &serde_json::json!({ "dataURL": "data:image/png;base64,BBBB" })));
+    // Serialising writes the file as it was read, so its text is not kept for that.
+    assert!(!doc.keeps_original());
+    assert_eq!(doc.to_bytes().unwrap(), text.as_bytes());
+
+    // Spacing no serialiser writes: the text is kept and an untouched save is still byte for byte.
+    for odd in [text.replace("\"elements\": []", "\"elements\":   []"), text.replace("}\n}\n", "}\n}\n\n")] {
+        let doc = Document::load_str(&odd).unwrap();
+        assert!(doc.keeps_original());
+        assert_eq!(doc.to_bytes().unwrap(), odd.as_bytes());
+        assert_eq!(parse(&doc.serialize().unwrap()), parse(text));
+    }
+}
+
+#[test]
 fn concurrent_saves_to_one_path_do_not_share_a_temporary_file() {
     let dir = std::env::temp_dir().join(format!("exedit-concurrent-save-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

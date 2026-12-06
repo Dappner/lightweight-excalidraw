@@ -53,21 +53,123 @@ impl Layout {
         Layout { bom, indent, trailing_newline: t.ends_with('\n') }
     }
 
-    fn write(&self, value: &Value) -> Result<String, Error> {
-        let mut out = Vec::new();
+    /// Writes `value` as JSON in this layout (without the byte-order mark).
+    fn write(&self, value: &impl serde::Serialize, mut out: impl std::io::Write) -> Result<(), Error> {
         match &self.indent {
             Some(indent) => {
                 let fmt = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
                 let mut ser = serde_json::Serializer::with_formatter(&mut out, fmt);
-                serde::Serialize::serialize(value, &mut ser)?;
+                value.serialize(&mut ser)?;
             }
             None => serde_json::to_writer(&mut out, value)?,
         }
-        let mut text = String::from_utf8(out).map_err(|_| Error::Format("invalid UTF-8 in JSON output".into()))?;
         if self.trailing_newline {
-            text.push('\n');
+            out.write_all(b"\n")?;
         }
-        Ok(text)
+        Ok(())
+    }
+}
+
+/// The JSON of a document, written straight from its parts: nothing is copied to put the
+/// elements and the files' data back where the file has them.
+struct Root<'a>(&'a Document);
+
+impl serde::Serialize for Root<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let doc = self.0;
+        let mut map = serializer.serialize_map(Some(doc.root.len()))?;
+        for (key, value) in &doc.root {
+            match (key.as_str(), value) {
+                ("elements", _) => map.serialize_entry(key, &doc.raw)?,
+                ("files", Value::Object(files)) => map.serialize_entry(key, &Files(doc, files))?,
+                _ => map.serialize_entry(key, value)?,
+            }
+        }
+        map.end()
+    }
+}
+
+/// `files`, each with the data URL the scene holds for it.
+struct Files<'a>(&'a Document, &'a Map<String, Value>);
+
+impl serde::Serialize for Files<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.1.len()))?;
+        for (id, value) in self.1 {
+            match (value, self.0.held_data_url(id)) {
+                (Value::Object(file), Some(url)) => map.serialize_entry(id, &File(file, url))?,
+                _ => map.serialize_entry(id, value)?,
+            }
+        }
+        map.end()
+    }
+}
+
+struct File<'a>(&'a Map<String, Value>, &'a str);
+
+impl serde::Serialize for File<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, value) in self.0 {
+            if key == "dataURL" {
+                map.serialize_entry(key, self.1)?;
+            } else {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()
+    }
+}
+
+/// Compares what is written with `rest`, stopping at the first difference.
+struct Same<'a> {
+    rest: &'a [u8],
+}
+
+impl std::io::Write for Same<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        match self.rest.strip_prefix(bytes) {
+            Some(rest) => {
+                self.rest = rest;
+                Ok(bytes.len())
+            }
+            None => Err(std::io::Error::other("differs")),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Moves the data URL of a file's raw JSON into the typed file the scene holds, leaving `null`
+/// behind: a file's data, by far the largest part of a drawing with images, is kept once.
+/// [`Document::held_data_url`] finds it again. `None`, and `value` as it was, if this is not a
+/// valid file.
+fn adopt_file(value: &mut Value) -> Option<excalidraw_render::model::BinaryFile> {
+    use excalidraw_render::model::BinaryFile;
+    let url = match value.get_mut("dataURL") {
+        Some(slot @ Value::String(_)) => match slot.take() {
+            Value::String(url) => Some(url),
+            _ => None,
+        },
+        _ => None,
+    };
+    match (BinaryFile::deserialize(&*value), url) {
+        (Ok(mut file), Some(url)) => {
+            file.data_url = Some(url.into());
+            Some(file)
+        }
+        (Ok(file), None) => Some(file),
+        (Err(_), url) => {
+            if let (Some(url), Some(slot)) = (url, value.get_mut("dataURL")) {
+                *slot = Value::String(url);
+            }
+            None
+        }
     }
 }
 
@@ -78,11 +180,13 @@ pub struct Document {
     layout: Layout,
     /// Top-level keys of the file as parsed (`type`, `version`, `source`, `appState`, `files`,
     /// unknown keys). `elements` is a placeholder holding its position; it is replaced on save.
+    /// A file the scene has (`scene.files`) has `null` for its `dataURL` here: the scene's copy
+    /// is the only one, and is written in its place ([`Document::held_data_url`]).
     pub(crate) root: Map<String, Value>,
     /// The Obsidian markdown around the drawing block (`None` for plain JSON).
     markdown: Option<Markdown>,
     /// The file as read, until the first change: saving an untouched document writes it back
-    /// byte for byte.
+    /// byte for byte. Only kept if serialising the document would write anything else.
     original: Option<String>,
     /// Typed elements in z-order, including deleted ones. This is what the renderer draws.
     /// Copy-on-write: a snapshot held by the render worker is not disturbed by edits.
@@ -125,20 +229,25 @@ impl Document {
 
     /// Load a `.excalidraw` or `.excalidraw.md` file.
     pub fn load(path: &Path) -> Result<Document, Error> {
-        let text = std::fs::read_to_string(path)?;
-        Self::load_str(&text)
+        Self::load_text(std::fs::read_to_string(path)?)
     }
 
     /// Parse the text of a `.excalidraw` or `.excalidraw.md` file.
     pub fn load_str(text: &str) -> Result<Document, Error> {
+        Self::load_text(text.to_string())
+    }
+
+    /// [`Document::load_str`] of text the caller is done with: it is not copied.
+    pub fn load_text(text: String) -> Result<Document, Error> {
+        use std::borrow::Cow;
         let trimmed = text.trim_start_matches('\u{feff}');
         let (format, markdown, json_text, layout) = if trimmed.trim_start().starts_with('{') {
-            (Format::Excalidraw, None, trimmed.to_string(), Layout::detect(text))
+            (Format::Excalidraw, None, Cow::Borrowed(trimmed), Layout::detect(&text))
         } else {
             let (md, json) = markdown::parse(trimmed)?;
             let format = if md.compressed { Format::ObsidianCompressed } else { Format::ObsidianPlain };
             let layout = Layout { bom: text.starts_with('\u{feff}'), ..Layout::detect(&json) };
-            (format, Some(md), json, layout)
+            (format, Some(md), Cow::Owned(json), layout)
         };
         let Value::Object(mut root) = serde_json::from_str::<Value>(&json_text)? else {
             return Err(Error::Format("the drawing is not a JSON object".into()));
@@ -174,18 +283,25 @@ impl Document {
         }
         let app_state = root.get("appState").and_then(|v| Deserialize::deserialize(v).ok()).unwrap_or_default();
         // Entry by entry: a broken one is skipped here and kept as it is in `root` for saving.
-        let files =
-            root.get("files").and_then(|v| excalidraw_render::model::deserialize_files(v).ok()).unwrap_or_default();
+        let mut files = HashMap::new();
+        if let Some(Value::Object(raw_files)) = root.get_mut("files") {
+            for (id, value) in raw_files.iter_mut() {
+                if let Some(file) = adopt_file(value) {
+                    files.insert(id.clone(), file);
+                }
+            }
+        }
+        drop(json_text);
         let mut scene = Scene::default();
         scene.elements = elements;
         scene.app_state = app_state;
-        scene.files = files;
-        Ok(Document {
+        scene.files = Arc::new(files);
+        let mut document = Document {
             format,
             layout,
             root,
             markdown,
-            original: Some(text.to_string()),
+            original: None,
             scene: Arc::new(scene),
             raw,
             index,
@@ -197,7 +313,33 @@ impl Document {
             saved_revision: 0,
             geometry: Default::default(),
             creation: crate::style::ItemStyle::default(),
-        })
+        };
+        // Most files are written back as they were read by serialising them. The text is only
+        // worth its memory (as much again as the whole document) when that isn't so.
+        if !document.reproduces(&text) {
+            document.original = Some(text);
+        }
+        Ok(document)
+    }
+
+    /// Whether serialising the document as it is writes exactly `text`. Compared as it is
+    /// written: nothing is allocated, and it stops at the first difference.
+    fn reproduces(&self, text: &str) -> bool {
+        if self.format != Format::Excalidraw {
+            // Finding out would mean compressing the drawing again; Obsidian's notes keep their text.
+            return false;
+        }
+        let Some(json) = (if self.layout.bom { text.strip_prefix('\u{feff}') } else { Some(text) }) else {
+            return false;
+        };
+        let mut same = Same { rest: json.as_bytes() };
+        self.layout.write(&Root(self), &mut same).is_ok() && same.rest.is_empty()
+    }
+
+    /// Whether the text of the file is still held (see [`Document::to_bytes`]).
+    #[cfg(test)]
+    pub(crate) fn keeps_original(&self) -> bool {
+        self.original.is_some()
     }
 
     pub fn format(&self) -> Format {
@@ -216,17 +358,16 @@ impl Document {
 
     /// Always re-serialise, even if nothing changed (used by tests of the lossless round trip).
     pub fn serialize(&self) -> Result<String, Error> {
-        let mut root = self.root.clone();
-        root.insert("elements".into(), Value::Array(self.raw.iter().cloned().map(Value::Object).collect()));
-        let json = self.layout.write(&Value::Object(root))?;
-        let mut text = match &self.markdown {
-            None => json,
-            Some(md) => {
-                let mut md = md.clone();
-                md.sync_text_elements(&self.text_entries());
-                md.assemble(&json)
-            }
-        };
+        let mut json = Vec::new();
+        if self.layout.bom && self.markdown.is_none() {
+            json.extend("\u{feff}".as_bytes());
+        }
+        self.layout.write(&Root(self), &mut json)?;
+        let json = String::from_utf8(json).map_err(|_| Error::Format("invalid UTF-8 in JSON output".into()))?;
+        let Some(md) = &self.markdown else { return Ok(json) };
+        let mut md = md.clone();
+        md.sync_text_elements(&self.text_entries());
+        let mut text = md.assemble(&json);
         if self.layout.bom {
             text.insert(0, '\u{feff}');
         }
@@ -291,15 +432,46 @@ impl Document {
         self.index.get(id).map(|&i| &self.raw[i])
     }
 
-    /// The raw JSON of an embedded file (an image), by `fileId`.
-    pub(crate) fn raw_file(&self, id: &str) -> Option<&Value> {
+    /// The raw JSON of an embedded file (an image), by `fileId`, as the document keeps it: without
+    /// its data if the scene holds that ([`Document::held_data_url`]). [`Document::file_json`] is
+    /// the whole file.
+    fn raw_file(&self, id: &str) -> Option<&Value> {
         self.root.get("files")?.as_object()?.get(id)
+    }
+
+    /// The data URL of file `id` if it was moved out of the raw JSON into the scene's typed file,
+    /// which is where the data of every valid file is.
+    fn held_data_url(&self, id: &str) -> Option<&str> {
+        let held = self.raw_file(id)?.get("dataURL").is_some_and(Value::is_null);
+        self.scene.files.get(id).filter(|_| held)?.data_url.as_deref()
+    }
+
+    pub(crate) fn has_file(&self, id: &str) -> bool {
+        self.raw_file(id).is_some()
+    }
+
+    /// The JSON of an embedded file as it is saved (a copy, data included).
+    pub(crate) fn file_json(&self, id: &str) -> Option<Value> {
+        let mut file = self.raw_file(id)?.clone();
+        if let (Some(url), Some(slot)) = (self.held_data_url(id), file.get_mut("dataURL")) {
+            *slot = Value::String(url.to_string());
+        }
+        Some(file)
+    }
+
+    /// Whether the document has a file `id` holding the same data as `other`, a file's JSON.
+    pub(crate) fn file_has_data_of(&self, id: &str, other: &Value) -> bool {
+        match (self.raw_file(id), self.held_data_url(id)) {
+            (Some(_), Some(url)) => other.get("dataURL").and_then(Value::as_str) == Some(url),
+            (Some(file), None) => file.get("dataURL") == other.get("dataURL"),
+            (None, _) => false,
+        }
     }
 
     /// Add embedded files the document does not have yet (`addMissingFiles`). Files are not part
     /// of the undo history: an unused one is harmless.
     pub(crate) fn add_files(&mut self, files: &Map<String, Value>) {
-        let missing: Vec<(&String, &Value)> = files.iter().filter(|(id, _)| self.raw_file(id).is_none()).collect();
+        let missing: Vec<(&String, &Value)> = files.iter().filter(|(id, _)| !self.has_file(id)).collect();
         self.put_files(missing);
     }
 
@@ -316,11 +488,12 @@ impl Document {
         }
         let Some(Value::Object(root_files)) = self.root.get_mut("files") else { return };
         for (id, value) in files {
-            root_files.insert(id.clone(), value.clone());
-            match excalidraw_render::model::BinaryFile::deserialize(value) {
-                Ok(file) => typed.insert(id.clone(), file),
-                Err(_) => typed.remove(id),
+            let mut value = value.clone();
+            match adopt_file(&mut value) {
+                Some(file) => typed.insert(id.clone(), file),
+                None => typed.remove(id),
             };
+            root_files.insert(id.clone(), value);
         }
         self.scene_mut().files = Arc::new(typed);
         self.touch();

@@ -84,6 +84,11 @@ impl Gallery {
         self.thumbs.set_dark(dark);
     }
 
+    /// The gallery is not on screen: frees its thumbnails until it is shown again.
+    pub fn release(&mut self) {
+        self.thumbs.release();
+    }
+
     /// Whether the thumbnails are drawn in the dark theme.
     #[cfg(test)]
     pub fn is_dark(&self) -> bool {

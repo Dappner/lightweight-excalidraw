@@ -8,7 +8,9 @@ and runs on Linux, where development happens).
 - `crates/render` (`excalidraw-render`): file parsing and rendering. Portable, no GUI. Public API in
   `src/lib.rs` is the contract the app and CLI code against: `load`, `load_str`, `Scene::bounds`,
   `render(scene, pixmap, transform)`, `render_to_pixmap`, `render_to_svg` (`ExportOptions::theme`
-  for a dark export), `Renderer` with `CanvasOptions` (theme, grid) for the editor's canvas, and `link`
+  for a dark export), `Renderer` with `CanvasOptions` (theme, grid) for the editor's canvas
+  (`Renderer::patch`: the changed pixels alone), `ImageSource` and `image_cache` (embedded images,
+  decoded at the size they are drawn at), and `link`
   (`normalize_link`; `openable_url`, the only gate a link passes before it reaches the OS). Extend
   it; don't break it without updating callers.
 - `crates/exrender`: CLI, `exrender in.excalidraw out.png|out.svg [--scale N] [--dark]`.
@@ -41,6 +43,22 @@ exports keep them, in Helvetica as Excalidraw's export does) and the link popove
 
 Not supported yet: alignment, flip, copy/paste styles, flowchart shortcuts, libraries,
 collaboration, frame actions (wrap selection in frame, select/remove all in frame), magic frames.
+
+## Memory
+
+The app is meant to stay small with large drawings open. What keeps it so (`app/src/memory.rs`,
+`crates/render/src/image.rs`, `crates/edit/src/document.rs`):
+
+- No frame is kept on the CPU. The render worker hands a full frame's buffer to the texture and
+  redraws only changed rectangles after that; don't add a persistent pixmap.
+- Decoded image pixels are a cache at the resolution on screen, trimmed when the view rests. Don't
+  hold a decoded `Pixmap` in a scene, an element or a display item.
+- A file's data URL exists once, in `scene.files` (`Arc<str>`). The raw JSON has `null` in its
+  place and saving streams it back; don't clone the root or the files to serialise.
+- The file's text is kept only when serialising would not reproduce it byte for byte.
+- Gallery thumbnails are freed while a drawing is open.
+
+Measure with a heap profiler before and after a change that holds on to something new.
 
 ## Conventions
 

@@ -75,8 +75,8 @@ impl Document {
             if el.frame_id.as_ref().is_some_and(|f| !want.contains(f)) {
                 raw.insert("frameId".into(), Value::Null);
             }
-            if let Some(file) = el.file_id.as_deref().and_then(|id| Some((id, self.raw_file(id)?))) {
-                files.insert(file.0.to_string(), file.1.clone());
+            if let Some((id, file)) = el.file_id.as_deref().and_then(|id| Some((id, self.file_json(id)?))) {
+                files.insert(id.to_string(), file);
             }
             elements.push(Value::Object(raw));
         }
@@ -220,15 +220,15 @@ impl Document {
     fn reconcile_files(&self, files: &Map<String, Value>) -> (Map<String, Value>, HashMap<String, String>) {
         let mut out = Map::new();
         let mut renamed = HashMap::new();
-        let data_url = |file: &Value| file.get("dataURL").cloned();
+        // An id is free for `file` if the document has nothing under it, or the same data.
+        let fits = |id: &str, file: &Value| !self.has_file(id) || self.file_has_data_of(id, file);
         for (id, file) in files {
-            if self.raw_file(id).is_none_or(|existing| data_url(existing) == data_url(file)) {
+            if fits(id, file) {
                 out.insert(id.clone(), file.clone());
                 continue;
             }
             let hash = file_id(&data_url_bytes(file));
-            let free =
-                |id: &str| self.raw_file(id).is_none_or(|f| data_url(f) == data_url(file)) && !out.contains_key(id);
+            let free = |id: &str| fits(id, file) && !out.contains_key(id);
             let new_id = if free(&hash) {
                 hash
             } else {

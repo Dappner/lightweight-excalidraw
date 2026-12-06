@@ -12,7 +12,6 @@ mod gallery;
 mod icons;
 mod image_input;
 mod link_popover;
-#[cfg(target_os = "macos")]
 mod memory;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -40,8 +39,7 @@ use config::Config;
 use recents::Recents;
 
 fn main() -> eframe::Result {
-    #[cfg(target_os = "macos")]
-    memory::relaunch();
+    memory::setup();
     let config = Config::load();
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     #[cfg(target_os = "macos")]

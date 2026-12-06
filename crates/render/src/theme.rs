@@ -101,10 +101,9 @@ pub fn image_filter(c: Rgba) -> Rgba {
     apply(c, |rgb| hue_rotate(invert(saturate(hue_rotate(invert(rgb, 1.0), 180.0), 1.25), 0.93), 180.0))
 }
 
-/// `pixmap` with `f` applied to each pixel's straight (not premultiplied) colour.
-pub(crate) fn filter_pixmap(pixmap: &tiny_skia::Pixmap, f: impl Fn(Rgba) -> Rgba) -> tiny_skia::Pixmap {
-    let mut out = pixmap.clone();
-    for p in out.pixels_mut() {
+/// Applies `f` to each pixel's straight (not premultiplied) colour.
+pub(crate) fn filter_pixmap(pixmap: &mut tiny_skia::Pixmap, f: impl Fn(Rgba) -> Rgba) {
+    for p in pixmap.pixels_mut() {
         let c = p.demultiply();
         if c.alpha() == 0 {
             continue;
@@ -112,7 +111,6 @@ pub(crate) fn filter_pixmap(pixmap: &tiny_skia::Pixmap, f: impl Fn(Rgba) -> Rgba
         let Rgba { r, g, b, a } = f(Rgba { r: c.red(), g: c.green(), b: c.blue(), a: c.alpha() });
         *p = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
     }
-    out
 }
 
 #[cfg(test)]

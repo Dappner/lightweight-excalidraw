@@ -69,6 +69,15 @@ pub enum RenderKind {
     Partial([u32; 4]),
 }
 
+/// The part of a frame that differs from the one before it. See [`Renderer::patch`].
+#[derive(Debug)]
+pub struct Patch {
+    /// The pixel rectangle `[x, y, width, height]` that changed; empty if nothing did.
+    pub rect: [u32; 4],
+    /// Its pixels; `None` when the rectangle is empty.
+    pub pixels: Option<tiny_skia::Pixmap>,
+}
+
 /// Remembers the last frame drawn into a pixmap so the next one can be incremental.
 #[derive(Debug, Default)]
 pub struct Renderer {
@@ -98,33 +107,60 @@ impl Renderer {
         view: Transform,
         opts: &CanvasOptions,
     ) -> RenderKind {
+        let size = (pixmap.width(), pixmap.height());
+        if let Some(patch) = self.patch(scene, size, view, opts) {
+            let [x, y, w, h] = patch.rect;
+            if let Some(pixels) = &patch.pixels {
+                let stride = size.0 as usize * 4;
+                let row = w as usize * 4;
+                let data = pixmap.data_mut();
+                for line in 0..h as usize {
+                    let dst = (y as usize + line) * stride + x as usize * 4;
+                    data[dst..dst + row].copy_from_slice(&pixels.data()[line * row..(line + 1) * row]);
+                }
+            }
+            return RenderKind::Partial(patch.rect);
+        }
         let list = scene.display();
         let background = scene.canvas_background(opts.theme);
-        let size = (pixmap.width(), pixmap.height());
-        let view_bits = [view.sx, view.kx, view.tx, view.ky, view.sy, view.ty].map(f32::to_bits);
-        let bg_bits = opts.bits(background);
-        let items: Vec<(std::sync::Arc<str>, ItemMemo)> = canvas_items(list)
+        pixmap.fill(background);
+        if let Some(grid) = &opts.grid {
+            crate::grid::draw(pixmap, view, grid, opts.theme);
+        }
+        raster::draw_items(canvas_items(list), pixmap, view, opts.look());
+        self.last = Some(self.memo(scene, size, view, opts));
+        RenderKind::Full
+    }
+
+    /// The incremental redraw alone, for a caller that keeps no pixmap between frames: the pixels
+    /// that changed since the last frame of the same `size` and `view`, to be copied over what
+    /// that frame left. `None` when the frame can't be incremental (see the module docs): then
+    /// [`Renderer::render`] into a pixmap of `size` draws the whole frame, and the next call here
+    /// builds on it.
+    pub fn patch(&mut self, scene: &Scene, size: (u32, u32), view: Transform, opts: &CanvasOptions) -> Option<Patch> {
+        let frame = self.memo(scene, size, view, opts);
+        let dirty = self.dirty_rect(size, &frame.view, &frame.background, &frame.items)?;
+        self.last = Some(frame);
+        Some(match dirty {
+            None => Patch { rect: [0, 0, 0, 0], pixels: None },
+            Some(rect) => Patch {
+                rect: [rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]],
+                pixels: draw_region(scene, view, opts, rect),
+            },
+        })
+    }
+
+    /// What a frame of `scene` looks like, to compare the next one with.
+    fn memo(&self, scene: &Scene, size: (u32, u32), view: Transform, opts: &CanvasOptions) -> Frame {
+        let items = canvas_items(scene.display())
             .map(|i| (i.id.clone(), ItemMemo { key: i.key, bounds: raster::pixel_bounds(i, view) }))
             .collect();
-
-        let dirty = self.dirty_rect(size, &view_bits, &bg_bits, &items);
-        let kind = match dirty {
-            Some(None) => RenderKind::Partial([0, 0, 0, 0]),
-            Some(Some(rect)) => {
-                self.draw_region(scene, pixmap, view, opts, background, rect);
-                RenderKind::Partial([rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]])
-            }
-            None => {
-                pixmap.fill(background);
-                if let Some(grid) = &opts.grid {
-                    crate::grid::draw(pixmap, view, grid, opts.theme);
-                }
-                raster::draw_items(canvas_items(list), pixmap, view, opts.look());
-                RenderKind::Full
-            }
-        };
-        self.last = Some(Frame { size, view: view_bits, background: bg_bits, items });
-        kind
+        Frame {
+            size,
+            view: [view.sx, view.kx, view.tx, view.ky, view.sy, view.ty].map(f32::to_bits),
+            background: opts.bits(scene.canvas_background(opts.theme)),
+            items,
+        }
     }
 
     /// `None`: a full render is needed. `Some(None)`: nothing changed. `Some(Some([x1, y1, x2, y2]))`:
@@ -184,42 +220,26 @@ impl Renderer {
         let y2 = u[3].ceil().clamp(0.0, h) as u32;
         if x2 <= x1 || y2 <= y1 { Some(None) } else { Some(Some([x1, y1, x2, y2])) }
     }
+}
 
-    /// Redraw the integer pixel rectangle `rect` (`[x1, y1, x2, y2]`): render everything that
-    /// touches it into a small pixmap of its own (no clip masks, so the pixels are exactly the
-    /// ones a full render produces) and copy that over the region.
-    fn draw_region(
-        &mut self,
-        scene: &Scene,
-        pixmap: &mut PixmapMut<'_>,
-        view: Transform,
-        opts: &CanvasOptions,
-        background: Color,
-        rect: [u32; 4],
-    ) {
-        let [x1, y1, x2, y2] = rect;
-        let (rw, rh) = (x2 - x1, y2 - y1);
-        let Some(mut tmp) = tiny_skia::Pixmap::new(rw, rh) else { return };
-        tmp.fill(background);
-        let local = view.post_translate(-(x1 as f32), -(y1 as f32));
-        if let Some(grid) = &opts.grid {
-            crate::grid::draw(&mut tmp.as_mut(), local, grid, opts.theme);
-        }
-        let list = scene.display();
-        let (fx1, fy1, fx2, fy2) = (x1 as f32, y1 as f32, x2 as f32, y2 as f32);
-        let region = canvas_items(list).filter(|i| {
-            let b = raster::pixel_bounds(i, view);
-            b[2] >= fx1 && b[0] <= fx2 && b[3] >= fy1 && b[1] <= fy2
-        });
-        raster::draw_items(region, &mut tmp.as_mut(), local, opts.look());
-        let stride = pixmap.width() as usize * 4;
-        let row = rw as usize * 4;
-        let data = pixmap.data_mut();
-        for y in 0..rh as usize {
-            let dst = (y1 as usize + y) * stride + x1 as usize * 4;
-            data[dst..dst + row].copy_from_slice(&tmp.data()[y * row..(y + 1) * row]);
-        }
+/// The pixels of the integer rectangle `rect` (`[x1, y1, x2, y2]`): everything that touches it,
+/// rendered into a small pixmap of its own (no clip masks, so the pixels are exactly the ones a
+/// full render produces).
+fn draw_region(scene: &Scene, view: Transform, opts: &CanvasOptions, rect: [u32; 4]) -> Option<tiny_skia::Pixmap> {
+    let [x1, y1, x2, y2] = rect;
+    let mut tmp = tiny_skia::Pixmap::new(x2 - x1, y2 - y1)?;
+    tmp.fill(scene.canvas_background(opts.theme));
+    let local = view.post_translate(-(x1 as f32), -(y1 as f32));
+    if let Some(grid) = &opts.grid {
+        crate::grid::draw(&mut tmp.as_mut(), local, grid, opts.theme);
     }
+    let (fx1, fy1, fx2, fy2) = (x1 as f32, y1 as f32, x2 as f32, y2 as f32);
+    let region = canvas_items(scene.display()).filter(|i| {
+        let b = raster::pixel_bounds(i, view);
+        b[2] >= fx1 && b[0] <= fx2 && b[3] >= fy1 && b[1] <= fy2
+    });
+    raster::draw_items(region, &mut tmp.as_mut(), local, opts.look());
+    Some(tmp)
 }
 
 /// The items the canvas draws: all but the frame names.

@@ -185,9 +185,8 @@ impl Document {
 
     /// The natural size of a file the document holds, if its data decodes.
     fn existing_file_size(&self, id: &str) -> Option<(u32, u32)> {
-        let url = self.raw_file(id)?.get("dataURL")?.as_str()?;
-        let (pixmap, _) = excalidraw_render::decode_data_url(url)?;
-        Some((pixmap.width(), pixmap.height()))
+        let image = self.scene.files.get(id)?.image().filter(|image| image.decodes())?;
+        Some(image.natural)
     }
 }
 

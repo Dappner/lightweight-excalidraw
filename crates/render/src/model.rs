@@ -87,8 +87,20 @@ pub struct AppState {
 #[serde(rename_all = "camelCase")]
 pub struct BinaryFile {
     pub mime_type: Option<String>,
+    /// The file as a `data:` URL: the one copy of its data, shared with whatever draws it.
     #[serde(rename = "dataURL")]
-    pub data_url: Option<String>,
+    pub data_url: Option<Arc<str>>,
+    #[serde(skip)]
+    image: std::sync::OnceLock<Option<Arc<crate::image::ImageSource>>>,
+}
+
+impl BinaryFile {
+    /// The file as an image the renderer can draw, `None` if it is not one (no data, not a PNG or
+    /// JPEG, too large). Its header is read the first time; every element showing the file, in
+    /// every snapshot of the scene, shares the result.
+    pub fn image(&self) -> Option<Arc<crate::image::ImageSource>> {
+        self.image.get_or_init(|| crate::image::ImageSource::open(self.data_url.as_ref()?)).clone()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
