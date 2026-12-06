@@ -26,12 +26,18 @@ pub mod text;
 pub mod theme;
 
 pub use grid::Grid;
-pub use image::{decode_data_url, decode_image};
+pub use image::{ImageSource, decode_data_url, decode_image};
 pub use linear::{LinearGeometry, linear_geometry};
 pub use model::{Element, Scene};
-pub use renderer::{CanvasOptions, RenderKind, Renderer};
+pub use renderer::{CanvasOptions, Patch, RenderKind, Renderer};
 pub use shape::{corner_radius, linear_label_position};
 pub use theme::Theme;
+
+/// The decoded pixels of embedded images: a process-wide cache the app keeps to what is on screen.
+/// See [`ImageSource`].
+pub mod image_cache {
+    pub use crate::image::{begin_frame, cache_bytes as bytes, trim_cache as trim};
+}
 pub use tiny_skia;
 
 use std::path::Path;

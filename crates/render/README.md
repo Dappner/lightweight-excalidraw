@@ -19,7 +19,15 @@ frame.
   all clones of a `Scene`, so editing one element rebuilds only that element.
 - `Renderer` (`src/renderer.rs`) remembers the last frame drawn into a pixmap and redraws only the
   rectangle covering the changed items (sub-millisecond for a dragged shape instead of a full
-  viewport raster).
+  viewport raster). `Renderer::patch` hands out just those pixels, for a caller that keeps no
+  pixmap between frames (the app: its only copy of a frame is the GPU texture).
+- Embedded images are decoded when they are drawn, at the size they are drawn at (`ImageSource`,
+  `src/image.rs`): a mip of the file, so a 1440 px screenshot shown 300 px wide costs a sixteenth of
+  its pixels, and it is drawn from an average of the pixels it covers, like a browser does. The
+  pixels are a process-wide cache (`image_cache`): the caller says when a frame starts and when the
+  view is at rest, and images off the canvas are dropped beyond a budget. A file's data is the
+  scene's `dataURL` text (`Arc<str>`), shared by everything that draws it and never copied; images
+  a frame needs and doesn't have are decoded side by side.
 - `Scene::hidden` (a text element while its editor is open) and `Scene::faded` (eraser preview) are
   render-only overlays, not part of the file. `linear_geometry` exposes a line's hand-drawn curve for
   hit testing; `text::font_bytes` gives GUIs the TTF of each font family.

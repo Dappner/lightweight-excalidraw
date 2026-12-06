@@ -44,6 +44,11 @@ window. Memory from `/proc/<pid>/smaps_rollup` while idle.
 | --- | --- | --- |
 | 79 MB RSS, 39 MB private | about 50 ms | 16 MB |
 
+Memory follows what is on screen, not what is in the file. The frame exists once, as the GPU
+texture. An embedded image is held at the size it is drawn at and dropped when it is off the canvas;
+a file's data is held once. An 11 MB drawing of twelve 1440x900 screenshots, fitted in the window,
+takes 17 MB of heap (11 MB of it the file's own data) and its first frame 80 ms.
+
 ## Install
 
 ```sh

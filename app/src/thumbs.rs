@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::UNIX_EPOCH;
 
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions, vec2};
@@ -72,7 +74,9 @@ pub struct Thumbs {
     /// The newest version seen of each file.
     current: HashMap<PathBuf, Key>,
     thumbs: HashMap<Key, Thumb>,
-    jobs: Sender<Key>,
+    /// Bumped by [`Thumbs::release`]: thumbnails asked for before it are no longer wanted.
+    epoch: Arc<AtomicU64>,
+    jobs: Sender<(u64, Key)>,
     results: Receiver<(Key, Rendered)>,
     /// Thumbnails are drawn in the dark theme.
     dark: bool,
@@ -83,13 +87,28 @@ pub struct Thumbs {
 impl Thumbs {
     /// `cache`: the folder thumbnails are kept in; `None` keeps them in memory only.
     pub fn new(ctx: &Context, cache: Option<PathBuf>) -> Self {
-        let (jobs, job_rx) = channel::<Key>();
+        let (jobs, job_rx) = channel::<(u64, Key)>();
         let (result_tx, results) = channel();
         let worker_ctx = ctx.clone();
+        let epoch = Arc::new(AtomicU64::new(0));
+        let current_epoch = epoch.clone();
         std::thread::Builder::new()
             .name("thumbnails".into())
             .spawn(move || {
-                for key in job_rx {
+                loop {
+                    let (asked, key) = match job_rx.try_recv() {
+                        Ok(job) => job,
+                        // Nothing left to draw: what the drawings took goes back to the system.
+                        Err(TryRecvError::Empty) => {
+                            crate::memory::release_free_memory();
+                            let Ok(job) = job_rx.recv() else { return };
+                            job
+                        }
+                        Err(TryRecvError::Disconnected) => return,
+                    };
+                    if asked != current_epoch.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     let rendered = render(&key, cache.as_deref());
                     if result_tx.send((key, rendered)).is_err() {
                         return;
@@ -102,6 +121,7 @@ impl Thumbs {
             ctx: ctx.clone(),
             current: HashMap::new(),
             thumbs: HashMap::new(),
+            epoch,
             jobs,
             results,
             dark: false,
@@ -138,10 +158,21 @@ impl Thumbs {
     pub fn get(&mut self, path: &Path) -> &Thumb {
         self.receive();
         let Some(key) = self.current.get(path).cloned() else { return &Thumb::Failed };
+        let epoch = self.epoch.load(Ordering::Relaxed);
         self.thumbs.entry(key).or_insert_with_key(|key| {
-            let _ = self.jobs.send(key.clone());
+            let _ = self.jobs.send((epoch, key.clone()));
             Thumb::Loading
         })
+    }
+
+    /// The gallery is off screen (a drawing is open): its textures are freed and thumbnails still
+    /// being made are dropped. They come back from the PNGs on disk when it is shown again.
+    pub fn release(&mut self) {
+        if !self.thumbs.is_empty() {
+            self.thumbs.clear();
+            self.epoch.fetch_add(1, Ordering::Relaxed);
+        }
+        while self.results.try_recv().is_ok() {}
     }
 
     fn receive(&mut self) {
@@ -258,5 +289,29 @@ mod tests {
         let Rendered::Image(image) = render(&dark, None) else { panic!("rendered") };
         // The padding is the white background, which the dark theme shows as #121212.
         assert_eq!(image.pixels[0], Color32::from_rgb(0x12, 0x12, 0x12));
+    }
+
+    #[test]
+    fn released_thumbnails_are_freed_and_made_again_when_asked_for() {
+        let dir = TempDir::new("thumbs-release");
+        let path = dir.0.join("a.excalidraw");
+        std::fs::write(&path, DRAWING).unwrap();
+        let mut thumbs = Thumbs::new(&Context::default(), None);
+        thumbs.refresh(std::slice::from_ref(&path));
+        let ready = |thumbs: &mut Thumbs| {
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_secs(10) {
+                if matches!(thumbs.get(&path), Thumb::Ready(..)) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
+        };
+        assert!(ready(&mut thumbs));
+        thumbs.release();
+        assert!(thumbs.thumbs.is_empty(), "the texture is freed");
+        assert!(matches!(thumbs.get(&path), Thumb::Loading), "and asked for again");
+        assert!(ready(&mut thumbs));
     }
 }

@@ -33,14 +33,12 @@ pub struct StyledPath {
 /// An embedded raster image in element-local coordinates: it fills `(0, 0, width, height)`.
 #[derive(Debug, Clone)]
 pub struct ImagePaint {
-    /// Decoded pixels, `None` when the data is missing or in an unsupported format (the element is
-    /// then drawn as a grey placeholder, like Excalidraw's canvas does).
-    pub pixmap: Option<Arc<tiny_skia::Pixmap>>,
-    /// The image file the pixels were decoded from, for SVG output; present whenever `pixmap` is.
-    pub encoded: Option<EncodedImage>,
+    /// Where the pixels come from, `None` when the data is missing or in an unsupported format
+    /// (the element is then drawn as a grey placeholder, like Excalidraw's canvas does). Shared by
+    /// every element that shows the same file.
+    pub source: Option<Arc<crate::image::ImageSource>>,
     pub width: f32,
     pub height: f32,
-    pub natural: Option<(u32, u32)>,
     /// Visible part of the image in image pixels (`x, y, width, height`) when cropped.
     pub crop: Option<[f32; 4]>,
     pub crop_natural: Option<(f32, f32)>,
@@ -48,22 +46,26 @@ pub struct ImagePaint {
     pub radius: f32,
     /// Mirrored horizontally / vertically.
     pub flip: (bool, bool),
-    /// `pixmap` through the dark theme's image filter, made the first time it is drawn dark.
-    pub dark: Arc<std::sync::OnceLock<Arc<tiny_skia::Pixmap>>>,
 }
 
 impl ImagePaint {
-    /// The pixels to draw in `theme`. In the dark theme raster images go through
-    /// `IMAGE_INVERT_FILTER` and then the canvas filter, so they keep (roughly) their colours;
-    /// SVG images are filtered like the rest of the scene (`shouldResetImageFilter`).
-    pub fn pixels(&self, theme: crate::theme::Theme) -> Option<Arc<tiny_skia::Pixmap>> {
-        let pm = self.pixmap.as_ref()?;
-        let svg = self.encoded.as_ref().is_some_and(|e| e.mime == "image/svg+xml");
-        if !theme.is_dark() {
-            return Some(pm.clone());
-        }
-        let filter: fn(Rgba) -> Rgba = if svg { crate::theme::theme_filter } else { crate::theme::image_filter };
-        Some(self.dark.get_or_init(|| Arc::new(crate::theme::filter_pixmap(pm, filter))).clone())
+    /// How many device pixels one pixel of the image covers under `transform` (element-local to
+    /// device pixels): what decides how finely the image is decoded.
+    pub fn scale(&self, transform: Transform) -> f32 {
+        let Some(source) = &self.source else { return 1.0 };
+        // Element-local units per image pixel, as `image_transform` maps them.
+        let (w, h) = (source.natural.0 as f32, source.natural.1 as f32);
+        let (nw, nh) = self.crop_natural.unwrap_or((w, h));
+        let (cw, ch) = self.crop.map_or((w, h), |[_, _, cw, ch]| (cw * w / nw, ch * h / nh));
+        let (sx, sy) = (self.width / cw.max(1e-6), self.height / ch.max(1e-6));
+        (transform.sx.hypot(transform.ky) * sx).max(transform.kx.hypot(transform.sy) * sy)
+    }
+
+    /// The pixels to draw in `theme` under `transform` (element-local to device pixels): decoded
+    /// no finer than they are drawn. In the dark theme raster images go through
+    /// `IMAGE_INVERT_FILTER` and then the canvas filter, so they keep (roughly) their colours.
+    pub fn pixels(&self, theme: crate::theme::Theme, transform: Transform) -> Option<Arc<tiny_skia::Pixmap>> {
+        self.source.as_ref()?.pixels(theme.is_dark(), self.scale(transform))
     }
 }
 

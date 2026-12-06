@@ -36,10 +36,17 @@ pub fn draw(list: &DisplayList, pixmap: &mut PixmapMut<'_>, view: Transform, loo
 /// Draw `items` in order, skipping those outside the pixmap.
 pub fn draw_items<'a>(items: impl Iterator<Item = &'a Item>, pixmap: &mut PixmapMut<'_>, view: Transform, look: Look) {
     let (pw, ph) = (pixmap.width() as f32, pixmap.height() as f32);
+    let items: Vec<&Item> = items.filter(|item| visible(item, view, pw, ph)).collect();
+    // The images among them are decoded first, side by side.
+    let images: Vec<_> = items
+        .iter()
+        .filter_map(|item| {
+            let image = item.image.as_ref()?;
+            Some((image.source.as_ref()?, look.theme.is_dark(), image.scale(view.pre_concat(item.transform))))
+        })
+        .collect();
+    crate::image::warm(&images);
     for item in items {
-        if !visible(item, view, pw, ph) {
-            continue;
-        }
         let transform = view.pre_concat(item.transform);
         let mask = item_mask(pixmap.width(), pixmap.height(), item, view, transform);
         if let Some(image) = &item.image {
@@ -205,7 +212,7 @@ fn draw_image(
     look: Look,
 ) {
     let Some(path) = rounded_rect_path(image.width, image.height, image.radius) else { return };
-    match image.pixels(look.theme) {
+    match image.pixels(look.theme, transform) {
         None => {
             // Excalidraw's canvas placeholder colour (filtered in the dark theme like the canvas).
             let paint = paint_for(look.color(Rgba { r: 0xE7, g: 0xE7, b: 0xE7, a: 255 }), opacity);

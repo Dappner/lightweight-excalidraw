@@ -213,12 +213,15 @@ fn write_image(out: &mut String, image: &ImagePaint, opacity: f32, clip_id: &mut
         None
     };
     let mut op = if opacity < 0.999 { format!(" opacity=\"{opacity:.3}\"") } else { String::new() };
-    match (&image.pixmap, &image.encoded, image.natural) {
-        (Some(pm), Some(encoded), Some(_)) => {
-            if dark && encoded.mime != "image/svg+xml" {
+    // Only a file that decodes is embedded, and as its bytes, never as the text the file had.
+    let embedded =
+        image.source.as_ref().filter(|s| s.decodes()).and_then(|s| Some((s.natural, s.canonical_data_url()?)));
+    match embedded {
+        Some(((width, height), data_url)) => {
+            if dark {
                 let _ = write!(op, " filter=\"{IMAGE_INVERT_FILTER}\"");
             }
-            let t = image_transform(image, (pm.width(), pm.height()));
+            let t = image_transform(image, (width, height));
             let _ = write!(out, "<g");
             if let Some(id) = clip {
                 let _ = write!(out, " clip-path=\"url(#image-clip-{id})\"");
@@ -226,9 +229,9 @@ fn write_image(out: &mut String, image: &ImagePaint, opacity: f32, clip_id: &mut
             let _ = writeln!(
                 out,
                 "><image href=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" transform=\"matrix({} {} {} {} {} {})\"{op}/></g>",
-                escape(&encoded.data_url()),
-                pm.width(),
-                pm.height(),
+                escape(&data_url),
+                width,
+                height,
                 num(t.sx),
                 num(t.ky),
                 num(t.kx),

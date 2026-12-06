@@ -4,21 +4,24 @@
 //! other in the queue and the worker picks up the last one. The canvas keeps showing the
 //! previous frame, moved and scaled to match the view, until the new one arrives.
 //!
-//! While editing, most frames change one element: the worker keeps its pixels between requests and
-//! `excalidraw_render::Renderer` redraws only the rectangle the changed elements touch, so the
-//! canvas can upload just that rectangle. Once the pointer is up, one exact full frame replaces the
+//! While editing, most frames change one element: `excalidraw_render::Renderer` remembers what the
+//! last frame showed and redraws only the rectangle the changed elements touch, so the canvas
+//! uploads just that rectangle. The worker holds no frame of its own: the texture is the only copy. Once the pointer is up, one exact full frame replaces the
 //! approximate partial ones.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
 use eframe::egui::{Color32, Context, Vec2};
-use excalidraw_render::{CanvasOptions, RenderKind, Scene};
+use excalidraw_render::{CanvasOptions, Scene};
 
 use crate::view::View;
 
 /// Textures can't be bigger than this on any GPU wgpu runs on by default.
 pub const MAX_TEXTURE_PIXELS: usize = 8192;
+
+/// How long after the last frame the worker tidies up ([`crate::memory::rest`]).
+const REST: std::time::Duration = std::time::Duration::from_millis(700);
 
 /// Everything that decides what a frame looks like.
 #[derive(Clone)]
@@ -78,14 +81,16 @@ pub struct Frame {
     pub render_ms: f32,
 }
 
-/// Keeps the pixels of the last frame and draws requests into them, incrementally where it can.
+/// Draws requests, incrementally where it can. It keeps no pixels between frames: a full frame's
+/// buffer goes to the canvas' texture as it is, and a partial one is only the rectangle that
+/// changed, so the one copy of the frame is the texture on the GPU.
 #[derive(Default)]
 pub struct Drawer {
-    pixels: Vec<Color32>,
+    /// Size of the frame the canvas' texture holds, as far as the drawer knows.
     size: [usize; 2],
     renderer: excalidraw_render::Renderer,
     document: Option<u64>,
-    /// The pixels came from partial redraws, which may differ from a full render by a few edge pixels.
+    /// The texture holds partial redraws, which may differ from a full render by a few edge pixels.
     approximate: bool,
 }
 
@@ -100,36 +105,42 @@ impl Drawer {
             || self.document != Some(document)
             || (request.settled && self.approximate)
         {
-            self.pixels = vec![Color32::TRANSPARENT; size[0] * size[1]];
             self.size = size;
             self.document = Some(document);
             self.renderer.reset();
             self.approximate = false;
         }
         let transform = request.view.pixmap_transform(request.margin, request.ppp);
-        let mut kind = RenderKind::Full;
-        if let Some(mut pixmap) =
-            tiny_skia::PixmapMut::from_bytes(bytemuck::cast_slice_mut(&mut self.pixels), size[0] as u32, size[1] as u32)
-        {
-            kind = self.renderer.render(&request.scene, &mut pixmap, transform, &request.options);
-        }
-        let update = match kind {
-            RenderKind::Full => {
-                self.approximate = false;
-                Update::Full(self.pixels.clone())
-            }
-            RenderKind::Partial([x, y, w, h]) => {
+        let (width, height) = (size[0] as u32, size[1] as u32);
+        let update = match self.renderer.patch(&request.scene, (width, height), transform, &request.options) {
+            Some(patch) => {
                 self.approximate = true;
-                let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
-                let mut pixels = Vec::with_capacity(w * h);
-                for row in y..y + h {
-                    pixels.extend_from_slice(&self.pixels[row * size[0] + x..row * size[0] + x + w]);
+                let [x, y, w, h] = patch.rect.map(|v| v as usize);
+                match patch.pixels {
+                    Some(pixmap) => Update::Partial { pos: [x, y], size: [w, h], pixels: pixels_of(pixmap.take()) },
+                    None => Update::Partial { pos: [x, y], size: [0, 0], pixels: Vec::new() },
                 }
-                Update::Partial { pos: [x, y], size: [w, h], pixels }
+            }
+            None => {
+                // Everything in view is drawn: what the images are drawn at now is what they need.
+                excalidraw_render::image_cache::begin_frame();
+                let mut pixels = vec![Color32::TRANSPARENT; size[0] * size[1]];
+                if let Some(mut pixmap) =
+                    tiny_skia::PixmapMut::from_bytes(bytemuck::cast_slice_mut(&mut pixels), width, height)
+                {
+                    self.renderer.render(&request.scene, &mut pixmap, transform, &request.options);
+                }
+                self.approximate = false;
+                Update::Full(pixels)
             }
         };
         Frame { request, size, update, render_ms: started.elapsed().as_secs_f32() * 1000.0 }
     }
+}
+
+/// tiny-skia's premultiplied RGBA bytes as egui's pixels: the same layout, so the buffer is reused.
+fn pixels_of(bytes: Vec<u8>) -> Vec<Color32> {
+    bytemuck::allocation::try_cast_vec(bytes).unwrap_or_else(|(_, bytes)| bytemuck::cast_slice(&bytes).to_vec())
 }
 
 /// Draws `request` from scratch.
@@ -193,6 +204,8 @@ impl Drop for Renderer {
 fn worker(queue: &(Mutex<Queue>, Condvar), frames: &Sender<Frame>, ctx: &Context) {
     let (lock, wake) = queue;
     let mut drawer = Drawer::default();
+    // Nothing was drawn since the last tidy-up.
+    let mut tidy = true;
     loop {
         let request = {
             let mut q = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -203,9 +216,22 @@ fn worker(queue: &(Mutex<Queue>, Condvar), frames: &Sender<Frame>, ctx: &Context
                 if let Some(job) = q.job.take() {
                     break job;
                 }
-                q = wake.wait(q).unwrap_or_else(|p| p.into_inner());
+                if tidy {
+                    q = wake.wait(q).unwrap_or_else(|p| p.into_inner());
+                } else {
+                    // The view has come to rest: let go of what drawing it no longer needs.
+                    let (guard, timeout) = wake.wait_timeout(q, REST).unwrap_or_else(|p| p.into_inner());
+                    q = guard;
+                    if timeout.timed_out() && q.job.is_none() && !q.closed {
+                        drop(q);
+                        crate::memory::rest();
+                        tidy = true;
+                        q = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    }
+                }
             }
         };
+        tidy = false;
         if frames.send(drawer.draw(request)).is_err() {
             return;
         }
