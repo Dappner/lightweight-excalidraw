@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Run from the checkout root.
+set -euo pipefail
+skill=$(cd "$(dirname "$0")" && pwd)
+mkdir -p out/verify
+proof=$(mktemp -d "$PWD/out/verify/run-XXXXXX")
+echo "Evidence: $proof"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+if [[ $# -ge 2 ]]; then
+    cp "$2" "$scratch/drawing.excalidraw"
+else
+    echo '{"type":"excalidraw","version":2,"elements":[],"appState":{},"files":{}}' > "$scratch/drawing.excalidraw"
+fi
+cp "$scratch/drawing.excalidraw" "$proof/before.excalidraw"
+cp "${1:-$skill/draw.input}" "$proof/actions"
+target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+export LIGHTWEIGHT_EXCALIDRAW_CONFIG_DIR="$scratch/profile" LWX_AUTOPILOT="$proof/actions"
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET XDG_SESSION_TYPE=x11 xvfb-run -a -s '-screen 0 1440x1000x24' bash -se -- "$target/debug/lightweight-excalidraw" "$scratch/drawing.excalidraw" "$proof" <<'SESSION'
+"$1" "$2" >"$3/app.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+mapfile -t marks < <(awk '$1=="shot"{print $2}' "$3/actions")
+for mark in "${marks[@]}"; do
+    until grep -Fxq "SHOT $mark" "$3/app.log"; do
+        kill -0 "$pid" || { cat "$3/app.log"; exit 1; }
+        (( SECONDS < 90 )) || exit 1
+        sleep .1
+    done
+    [[ $(readlink -f "/proc/$pid/exe") == "$(realpath "$1")" ]]
+    import -window root "$3/$mark.png"
+done
+while kill -0 "$pid" 2>/dev/null; do
+    (( SECONDS < 90 )) || exit 1
+    sleep .2
+done
+wait "$pid"
+trap - EXIT
+SESSION
+cp "$scratch/drawing.excalidraw" "$proof/after.excalidraw"
+if [[ $# == 0 ]]; then
+    python3 - "$proof/after.excalidraw" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    shape, = json.load(f)["elements"]
+assert shape["type"] == "rectangle" and not shape.get("isDeleted")
+assert abs(shape["width"] - 80) < 2 and abs(shape["height"] - 60) < 2, shape
+PY
+fi

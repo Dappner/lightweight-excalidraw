@@ -1,0 +1,10 @@
+wait 1
+shot before
+key R
+move 0 0
+down
+drag 80 60 12
+up
+wait 1
+shot after
+quit
