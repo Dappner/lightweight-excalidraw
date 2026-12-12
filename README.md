@@ -6,7 +6,7 @@ about 60 MB of RAM on macOS. No browser, no Electron.
 I love Excalidraw, but didn't want to open Obsidian or a browser just to look at a drawing. This
 opens `.excalidraw` files and Obsidian's `.excalidraw.md` notes directly, and saves them in place.
 
-Build from source with Rust 1.90+; no prebuilt binaries yet. macOS first, Linux supported.
+[Download for macOS](https://github.com/Dappner/lightweight-excalidraw/releases/latest) · [Build on macOS or Linux](#build-from-source) · [Contribute](CONTRIBUTING.md)
 
 ![The app with a flowchart open and one shape selected](docs/images/app.png)
 
@@ -26,7 +26,7 @@ Build from source with Rust 1.90+; no prebuilt binaries yet. macOS first, Linux 
 - A dark canvas that follows the Appearance setting: Excalidraw's dark theme (its colour filter,
   with images kept in their own colours) and its dark islands. Files are not changed by it.
 - Obsidian `.excalidraw.md` notes open and save in place; the Markdown around the drawing is kept.
-- Lossless autosave to the same file: nothing Excalidraw or Obsidian wrote is dropped.
+- In-place autosave preserves unknown fields and detects conflicting edits from other apps.
 - Tabs, PNG/SVG export, and an `exrender` CLI (`exrender in.excalidraw out.png|out.svg [--scale N] [--dark]`).
   Exports from the app are light, like Excalidraw's default; `--dark` is its "export with dark mode".
 
@@ -50,6 +50,18 @@ a file's data is held once. An 11 MB drawing of twelve 1440x900 screenshots, fit
 takes 17 MB of heap (11 MB of it the file's own data) and its first frame 80 ms.
 
 ## Install
+
+On the [releases page](https://github.com/Dappner/lightweight-excalidraw/releases/latest),
+choose the `aarch64` ZIP for Apple silicon or `x86_64` for Intel. Unzip it and drag
+**Lightweight Excalidraw** into Applications. The app is ad-hoc signed and has not been
+notarized by Apple. If macOS blocks the first launch, see [Apple’s guidance](https://support.apple.com/en-us/102445).
+
+**Edits autosave in place.** Try a copy of important drawings first.
+
+### Build from source
+
+Install Rust 1.90+ and Git. On macOS, install Xcode Command Line Tools. On Ubuntu,
+install `build-essential pkg-config libxkbcommon-dev libwayland-dev` and a Vulkan driver.
 
 ```sh
 git clone https://github.com/Dappner/lightweight-excalidraw
@@ -99,7 +111,9 @@ Cmd on macOS, Ctrl elsewhere.
 ## Development
 
 ```sh
-cargo test --workspace && cargo clippy --workspace --all-targets && cargo fmt
+cargo fmt --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
 ```
 
 For user-visible changes, use the [verification skill](.claude/skills/verify-lightweight-excalidraw/SKILL.md) to exercise the native editor or CLI.
@@ -107,6 +121,8 @@ For user-visible changes, use the [verification skill](.claude/skills/verify-lig
 Excalidraw's TypeScript source is the spec. Reference renders in `tests/reference/` are committed;
 [`tools/reference`](tools/reference/README.md) regenerates and compares them (pnpm). Crate layout and
 conventions: [`AGENTS.md`](AGENTS.md).
+
+See [Contributing](CONTRIBUTING.md) for setup and testing. Please [report vulnerabilities privately](SECURITY.md).
 
 ## License
 

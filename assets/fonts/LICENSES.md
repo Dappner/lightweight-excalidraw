@@ -1,6 +1,6 @@
 # Font licenses
 
-The fonts in this directory come from the Excalidraw repository
+Excalifont, Virgil, Nunito, Comic Shanns and Cascadia Code come from the Excalidraw repository
 (`packages/excalidraw/fonts`, https://github.com/excalidraw/excalidraw, MIT). Excalidraw ships them as
 `woff2` files split into unicode-range subsets; the subsets of each family were decoded and merged
 back into a single `TTF` (no outline changes) so the renderer can embed one file per family.
@@ -13,13 +13,18 @@ back into a single `TTF` (no outline changes) so the renderer can embed one file
 | `LilitaOne-Regular.ttf` | 7 (Lilita One) | Copyright (c) 2011 Juan Montoreano (juan@remolacha.biz), with Reserved Font Name "Lilita One" | SIL OFL 1.1 |
 | `ComicShanns-Regular.ttf` | 8 (Comic Shanns) | Copyright (c) 2018 Shannon Miwa, (c) 2023 Jesus Gonzalez, (c) 2023 Rodrigo Batista de Moraes, (c) 2024 Fini Jastrow, (c) 2024 Kyle Beechly | MIT (text below) |
 | `CascadiaCode-Regular.ttf` | 3 (Cascadia) | Copyright (c) 2019 Microsoft Corporation, https://github.com/microsoft/cascadia-code | SIL OFL 1.1 |
-| `LiberationSans-Regular.ttf` | 9 (Liberation Sans); also stands in for 2 (Helvetica, a system font in browsers) | Digitized data (c) 2007 Ascender Corporation (Liberation 1.05) | GNU GPL v2 with the Liberation font exception (https://github.com/liberationfonts) |
+| `LiberationSans-Regular.ttf` | 9 (Liberation Sans); also stands in for 2 (Helvetica, a system font in browsers) | Digitized data copyright (c) 2010 Google Corporation, with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012 Red Hat, Inc., with Reserved Font Name Liberation. | SIL OFL 1.1 |
 | `Assistant-Regular.ttf` | none (excalidraw.com's UI font, `--ui-font`: frame names and their rename field) | Copyright 2020 The Assistant Project Authors (https://github.com/hafontia/Assistant). Copyright 2010 The Source Sans Pro Authors (https://github.com/adobe-fonts/source-sans-pro), with Reserved Font Name 'Source'. Source is a trademark of Adobe Systems Incorporated in the United States and/or other countries. | SIL OFL 1.1 |
 | `Inter-Regular.ttf`, `Inter-SemiBold.ttf` | none (the app's UI font) | Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter), Inter 4.1 `extras/ttf` | SIL OFL 1.1 |
 | `NotoSansSymbols2-Subset.ttf` | none (fallback) | Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols) | SIL OFL 1.1 |
 | `NotoSansMath-Subset.ttf` | none (fallback) | Copyright 2022 Google LLC (Noto Sans Math) | SIL OFL 1.1 |
 
-Inter is not from Excalidraw either: it is the app's own UI font, unmodified from the Inter 4.1 release.
+Lilita One and Liberation Sans are unmodified upstream TTFs. Lilita One comes from
+[Google Fonts](https://github.com/google/fonts/tree/0b03411188731f960e8fa7064e940407ade0e6d4/ofl/lilitaone)
+(the accompanying OFL reserves “Lilita”, the font metadata reserves “Lilita One”).
+Liberation Sans comes from the [2.1.5 TTF release](https://github.com/liberationfonts/liberation-fonts/releases/tag/2.1.5).
+
+Inter is from the Inter project. It is the app's own UI font, unmodified from the Inter 4.1 release.
 
 Assistant is not taken from Excalidraw's `woff2` files either: it is the static
 `fonts/ttf/Assistant-Regular.ttf` of the upstream repository
@@ -32,7 +37,7 @@ technical symbols, geometric shapes, dingbats; no outline changes) of Noto Sans 
 Noto Sans Math v3.000. The renderer uses them, after the element's own font and Liberation Sans, for
 symbol characters such as the media glyphs and arrows that the browser would take from a system font.
 
-## SIL Open Font License 1.1 (Excalifont, Virgil, Nunito, Lilita One, Cascadia, Noto, Inter, Assistant)
+## SIL Open Font License 1.1 (Excalifont, Virgil, Nunito, Lilita One, Liberation Sans, Cascadia, Noto, Inter, Assistant)
 
 The license text below is the one embedded in the Excalifont name table; the other OFL fonts are
 covered by the same license text with their own copyright lines above.

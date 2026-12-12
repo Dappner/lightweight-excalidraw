@@ -19,7 +19,7 @@ LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 
 echo "bundle: building release $VERSION (cargo prints progress below)"
-cargo build --release --workspace
+cargo build --release --workspace --locked
 
 # Cross builds (CARGO_BUILD_TARGET, as the release workflow sets) land in a directory per target.
 RELEASE="$CARGO_TARGET_DIR/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release"
@@ -29,7 +29,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$RELEASE/$EXECUTABLE" "$APP/Contents/MacOS/"
 cp assets/AppIcon.icns "$APP/Contents/Resources/"
 # The licenses travel with the app: a downloaded copy has no checkout to look them up in.
-cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+cp LICENSE THIRD_PARTY_NOTICES.md RUST_NOTICES.txt "$APP/Contents/Resources/"
 cp assets/fonts/LICENSES.md "$APP/Contents/Resources/FONT_LICENSES.md"
 
 # LSEnvironment: LaunchServices starts the app with MallocSpaceEfficient=1 already set, so
@@ -77,13 +77,13 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <array>
         <dict>
             <key>CFBundleTypeName</key><string>Excalidraw Drawing</string>
-            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>LSItemContentTypes</key><array><string>$UTI</string></array>
         </dict>
         <dict>
             <key>CFBundleTypeName</key><string>Obsidian Excalidraw Note</string>
-            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>CFBundleTypeExtensions</key><array><string>md</string></array>
             <key>LSItemContentTypes</key><array><string>net.daringfireball.markdown</string></array>

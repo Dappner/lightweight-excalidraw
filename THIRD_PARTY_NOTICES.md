@@ -15,8 +15,9 @@ copyright notices and the license text follow.
 | [fractional-indexing](https://github.com/rocicorp/fractional-indexing) 3.2.0 | The keys that order elements front to back (`generateKeyBetween`) | `crates/edit/src/findex.rs` |
 | [Tabler Icons](https://github.com/tabler/tabler-icons) | Icon path data that Excalidraw uses in its toolbar | `app/src/icons.rs` |
 
-The bundled fonts have their own licenses (SIL OFL 1.1, MIT, and GPL with the font exception); see
-[`assets/fonts/LICENSES.md`](assets/fonts/LICENSES.md).
+See [font licenses](assets/fonts/LICENSES.md) for the fonts in this repository (SIL OFL 1.1 and MIT)
+and [Rust dependency notices](RUST_NOTICES.txt) for third-party crates and their embedded fonts.
+Installed copies include these as `FONT_LICENSES.md` and `RUST_NOTICES.txt`.
 
 ## Copyright notices
 

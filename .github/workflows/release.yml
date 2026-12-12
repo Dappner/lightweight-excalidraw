@@ -1,5 +1,4 @@
 # Pushing a tag like v0.1.0 builds the macOS app and attaches it to a GitHub release.
-# The app is ad-hoc signed, not notarised: on first launch, right-click it and choose Open.
 name: Release
 
 on:
@@ -29,13 +28,21 @@ jobs:
           for arch in aarch64 x86_64; do
             CARGO_BUILD_TARGET="$arch-apple-darwin" scripts/bundle.sh
           done
-      - name: Zip the apps
+      - name: Verify and zip the apps
         run: |
           for arch in aarch64 x86_64; do
             app="target/$arch-apple-darwin/release/Lightweight Excalidraw.app"
+            cpu="$arch"
+            if [ "$arch" = aarch64 ]; then cpu=arm64; fi
+            lipo -verify_arch "$cpu" "$app/Contents/MacOS/lightweight-excalidraw"
+            codesign --verify --strict "$app"
+            for notice in LICENSE THIRD_PARTY_NOTICES.md FONT_LICENSES.md RUST_NOTICES.txt; do
+              test -s "$app/Contents/Resources/$notice"
+            done
             ditto -c -k --keepParent "$app" "Lightweight-Excalidraw-$GITHUB_REF_NAME-macos-$arch.zip"
           done
+          shasum -a 256 Lightweight-Excalidraw-*.zip > SHA256SUMS
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" Lightweight-Excalidraw-*.zip --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" Lightweight-Excalidraw-*.zip SHA256SUMS --verify-tag --title "$GITHUB_REF_NAME" --notes-file .github/RELEASE.md
