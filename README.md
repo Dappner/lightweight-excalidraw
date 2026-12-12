@@ -60,8 +60,12 @@ background, and when the GPU backend is unavailable.
 
 On the [releases page](https://github.com/Dappner/lightweight-excalidraw/releases/latest),
 choose the `aarch64` ZIP for Apple silicon or `x86_64` for Intel. Unzip it and drag
-**Lightweight Excalidraw** into Applications. The app is ad-hoc signed and has not been
-notarized by Apple. If macOS blocks the first launch, see [Apple’s guidance](https://support.apple.com/en-us/102445).
+**Lightweight Excalidraw** into Applications. Version 0.1.0 is ad-hoc signed.
+If macOS blocks its first launch, see [Apple’s guidance](https://support.apple.com/en-us/102445).
+
+To upgrade from 0.1.0, quit the app and replace it in Applications. In releases with
+[Sparkle](https://sparkle-project.org/), choose **Lightweight Excalidraw → Check for Updates…**
+or opt in to daily checks. Source builds do not include Sparkle.
 
 **Edits autosave in place.** Try a copy of important drawings first.
 

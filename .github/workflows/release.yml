@@ -17,6 +17,7 @@ permissions:
 jobs:
   macos:
     runs-on: macos-latest
+    environment: macos-release
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
@@ -38,6 +39,17 @@ jobs:
           for arch in aarch64 x86_64; do
             CARGO_BUILD_TARGET="$arch-apple-darwin" scripts/bundle.sh
           done
+      - name: Download and verify Sparkle
+        run: scripts/prepare-sparkle.sh "$RUNNER_TEMP/sparkle"
+      - name: Sign, notarize and staple both apps
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: scripts/sign-macos.sh
       - name: Verify and zip the apps
         run: |
           for arch in aarch64 x86_64; do
@@ -45,14 +57,18 @@ jobs:
             cpu="$arch"
             if [ "$arch" = aarch64 ]; then cpu=arm64; fi
             lipo "$app/Contents/MacOS/lightweight-excalidraw" -verify_arch "$cpu"
-            codesign --verify --strict "$app"
-            for notice in LICENSE THIRD_PARTY_NOTICES.md FONT_LICENSES.md RUST_NOTICES.txt; do
+            codesign --verify --deep --strict "$app"
+            for notice in LICENSE THIRD_PARTY_NOTICES.md FONT_LICENSES.md RUST_NOTICES.txt SPARKLE_LICENSE.txt; do
               test -s "$app/Contents/Resources/$notice"
             done
             ditto -c -k --keepParent "$app" "Lightweight-Excalidraw-$RELEASE_TAG-macos-$arch.zip"
           done
           shasum -a 256 Lightweight-Excalidraw-*.zip > SHA256SUMS
+      - name: Sign Sparkle feeds and generate the Homebrew cask
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: scripts/update-assets.sh
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$RELEASE_TAG" Lightweight-Excalidraw-*.zip SHA256SUMS --verify-tag --title "$RELEASE_TAG" --notes-file .github/RELEASE.md
+        run: gh release create "$RELEASE_TAG" Lightweight-Excalidraw-*.zip SHA256SUMS appcast-*.xml lightweight-excalidraw.rb --verify-tag --title "$RELEASE_TAG" --notes-file .github/RELEASE.md
