@@ -2,6 +2,12 @@
 name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to rebuild
+        required: true
+        type: string
   push:
     tags: ["v*"]
 
@@ -11,16 +17,20 @@ permissions:
 jobs:
   macos:
     runs-on: macos-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
       - name: Check the tag matches the version in Cargo.toml
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+          if [ "v$version" != "$RELEASE_TAG" ]; then
+            echo "tag $RELEASE_TAG does not match Cargo.toml version $version" >&2
             exit 1
           fi
       - name: Build and bundle each architecture
@@ -34,15 +44,15 @@ jobs:
             app="target/$arch-apple-darwin/release/Lightweight Excalidraw.app"
             cpu="$arch"
             if [ "$arch" = aarch64 ]; then cpu=arm64; fi
-            lipo -verify_arch "$cpu" "$app/Contents/MacOS/lightweight-excalidraw"
+            lipo "$app/Contents/MacOS/lightweight-excalidraw" -verify_arch "$cpu"
             codesign --verify --strict "$app"
             for notice in LICENSE THIRD_PARTY_NOTICES.md FONT_LICENSES.md RUST_NOTICES.txt; do
               test -s "$app/Contents/Resources/$notice"
             done
-            ditto -c -k --keepParent "$app" "Lightweight-Excalidraw-$GITHUB_REF_NAME-macos-$arch.zip"
+            ditto -c -k --keepParent "$app" "Lightweight-Excalidraw-$RELEASE_TAG-macos-$arch.zip"
           done
           shasum -a 256 Lightweight-Excalidraw-*.zip > SHA256SUMS
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" Lightweight-Excalidraw-*.zip SHA256SUMS --verify-tag --title "$GITHUB_REF_NAME" --notes-file .github/RELEASE.md
+        run: gh release create "$RELEASE_TAG" Lightweight-Excalidraw-*.zip SHA256SUMS --verify-tag --title "$RELEASE_TAG" --notes-file .github/RELEASE.md
