@@ -95,40 +95,25 @@ fn item_mask(width: u32, height: u32, item: &Item, view: Transform, transform: T
     if item.clip.is_none() && item.knockout.is_none() {
         return None;
     }
-    let mut mask: Option<Mask> = None;
+    let mut mask = Mask::new(width, height)?;
     if let Some(clip) = item.clip {
         let path = tiny_skia::PathBuilder::from_rect(clip);
-        match &mut mask {
-            Some(m) => m.intersect_path(&path, tiny_skia::FillRule::Winding, true, view),
-            None => {
-                let mut m = Mask::new(width, height)?;
-                m.fill_path(&path, tiny_skia::FillRule::Winding, true, view);
-                mask = Some(m);
-            }
-        }
+        mask.fill_path(&path, tiny_skia::FillRule::Winding, true, view);
     }
     if let Some(hole) = item.knockout {
-        let mut m = match mask {
-            Some(m) => m,
-            None => {
-                let mut m = Mask::new(width, height)?;
-                let full = tiny_skia::Rect::from_xywh(0.0, 0.0, width as f32, height as f32)?;
-                m.fill_path(
-                    &tiny_skia::PathBuilder::from_rect(full),
-                    tiny_skia::FillRule::Winding,
-                    false,
-                    Transform::identity(),
-                );
-                m
-            }
-        };
         let mut pb = tiny_skia::PathBuilder::new();
         pb.push_rect(tiny_skia::Rect::from_ltrb(-1.0e5, -1.0e5, 1.0e5, 1.0e5)?);
         pb.push_rect(hole);
-        m.intersect_path(&pb.finish()?, tiny_skia::FillRule::EvenOdd, true, transform);
-        mask = Some(m);
+        let path = pb.finish()?;
+        // intersect_path allocates and multiplies a second viewport-sized mask. Without
+        // a frame clip the base is fully opaque, so the hole path alone is the result.
+        if item.clip.is_some() {
+            mask.intersect_path(&path, tiny_skia::FillRule::EvenOdd, true, transform);
+        } else {
+            mask.fill_path(&path, tiny_skia::FillRule::EvenOdd, true, transform);
+        }
     }
-    mask
+    Some(mask)
 }
 
 fn paint_for(color: Rgba, opacity: f32) -> Paint<'static> {
