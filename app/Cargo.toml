@@ -32,7 +32,7 @@ wgpu = { version = "27.0.1", default-features = false, features = ["metal"] }
 block2 = { version = "0.6.2", default-features = false, features = ["std"] }
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSEvent", "NSWindow", "NSView"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL"] }
 
 # winit needs a windowing backend to build elsewhere.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
