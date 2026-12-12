@@ -43,7 +43,7 @@ pub fn draw(list: &DisplayList, pixmap: &mut PixmapMut<'_>, view: Transform, loo
 pub fn draw_items<'a>(items: impl Iterator<Item = &'a Item>, pixmap: &mut PixmapMut<'_>, view: Transform, look: Look) {
     let (pw, ph) = (pixmap.width() as f32, pixmap.height() as f32);
     let items: Vec<&Item> = items.filter(|item| visible(item, view, pw, ph)).collect();
-    warm_images(&items, view, look);
+    warm_images(&items, view, look, false);
     for item in items {
         let transform = view.pre_concat(item.transform);
         let mask = item_mask(pixmap.width(), pixmap.height(), item, view, transform);
@@ -51,7 +51,7 @@ pub fn draw_items<'a>(items: impl Iterator<Item = &'a Item>, pixmap: &mut Pixmap
     }
 }
 
-pub(crate) fn warm_images(items: &[&Item], view: Transform, look: Look) {
+pub(crate) fn warm_images(items: &[&Item], view: Transform, look: Look, tiled: bool) {
     // The images among them are decoded first, side by side.
     let images: Vec<_> = items
         .iter()
@@ -60,7 +60,7 @@ pub(crate) fn warm_images(items: &[&Item], view: Transform, look: Look) {
             Some((image.source.as_ref()?, look.theme.is_dark(), image.scale(view.pre_concat(item.transform))))
         })
         .collect();
-    crate::image::warm(&images);
+    crate::image::warm(&images, tiled);
 }
 
 /// Draw canvas items after culling and warming their images.

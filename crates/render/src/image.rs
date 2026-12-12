@@ -284,7 +284,7 @@ impl ImageSource {
 /// Decodes the images a frame is about to draw (`(image, dark, scale)` as [`ImageSource::pixels`]
 /// takes them) that are not in the cache at the size they are needed, several at a time: opening
 /// a board of screenshots, or zooming into one, waits for the slowest image, not for all of them.
-pub(crate) fn warm(wanted: &[(&Arc<ImageSource>, bool, f32)]) {
+pub(crate) fn warm(wanted: &[(&Arc<ImageSource>, bool, f32)], tiled: bool) {
     // One decode per image and theme, at the finest size it is drawn at.
     let mut missing: Vec<(&Arc<ImageSource>, bool, f32)> = Vec::new();
     for &(source, dark, scale) in wanted {
@@ -298,7 +298,11 @@ pub(crate) fn warm(wanted: &[(&Arc<ImageSource>, bool, f32)]) {
     match missing.as_slice() {
         [] => return,
         [(source, dark, scale)] => {
-            source.pixels(*dark, *scale);
+            // Serial draws decode on first use, which can be a smaller mip than a
+            // later use of this image in the same export.
+            if tiled {
+                source.pixels(*dark, *scale);
+            }
             return;
         }
         _ => {}
@@ -506,6 +510,18 @@ mod tests {
         let opts = crate::CanvasOptions { theme, grid: None };
         crate::Renderer::new().render(scene, &mut pm.as_mut(), tiny_skia::Transform::from_scale(scale, scale), &opts);
         pm
+    }
+
+    #[test]
+    fn tiled_draws_predecode_one_shared_image_at_the_finest_visible_scale() {
+        let _guard = FRAMES.lock().unwrap_or_else(|e| e.into_inner());
+        let scene = photo_scene(64.0);
+        let source = scene.files["f"].image().unwrap();
+        let wanted = [(&source, false, 0.25), (&source, false, 1.0)];
+        warm(&wanted, false);
+        assert_eq!(source.held(false), None, "serial draws still decode on first use");
+        warm(&wanted, true);
+        assert_eq!(source.held(false), Some((0, 256 * 192 * 4)));
     }
 
     #[test]

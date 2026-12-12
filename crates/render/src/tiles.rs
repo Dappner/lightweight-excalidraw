@@ -8,7 +8,6 @@ use crate::{Scene, display::Item, raster, raster_cache::RasterCache};
 pub(crate) fn draw(scene: &Scene, dst: &mut PixmapMut<'_>, view: Transform, look: raster::Look, cache: &RasterCache) {
     let (w, h) = (dst.width(), dst.height());
     let items: Vec<_> = scene.visible_canvas_items(view, w, h).collect();
-    raster::warm_images(&items, view, look);
     // Keep short draws on the caller. Wide bands limit the number of times we
     // flatten and stroke paths straddling a boundary, particularly at low zoom.
     let bands = (h / 240).min(6).min((items.len() / 12) as u32);
@@ -17,6 +16,7 @@ pub(crate) fn draw(scene: &Scene, dst: &mut PixmapMut<'_>, view: Transform, look
     } else {
         1
     };
+    raster::warm_images(&items, view, look, bands > 1);
     if bands <= 1 {
         // Tiny scenes and small edits are cheaper to draw directly than to
         // allocate and populate coverage for every transient path.
