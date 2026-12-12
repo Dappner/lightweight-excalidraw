@@ -61,6 +61,13 @@ Geometry is cached per element (id + `version`), so a drag rebuilds only the tou
 raster dominates, which is why `excalidraw_render::Renderer` redraws only the rectangle covering the
 old and new bounds of the changed items.
 
+## Measuring full canvas redraws
+
+Run `cargo run --release --example canvas_bench` with an optional drawing path. It measures the
+editor's CPU `Renderer` during whole-pixel pans and changing zoom, including the background fill
+and excluding texture upload. Each case reports median and p95 over 100 full frames after five
+warmups. The full raster column above uses the serial export renderer as a comparison for edits.
+
 ## Known differences from excalidraw.com
 
 - **Elbow arrows** are not re-routed when their shapes move or resize (they keep their points and

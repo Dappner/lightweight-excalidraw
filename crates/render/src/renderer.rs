@@ -82,6 +82,7 @@ pub struct Patch {
 #[derive(Debug, Default)]
 pub struct Renderer {
     last: Option<Frame>,
+    cache: crate::raster_cache::RasterCache,
 }
 
 impl Renderer {
@@ -93,6 +94,16 @@ impl Renderer {
     /// replaced behind the renderer's back.
     pub fn reset(&mut self) {
         self.last = None;
+    }
+
+    /// Discard rasterized elements when switching documents.
+    pub fn clear_cache(&mut self) {
+        self.cache.clear();
+    }
+
+    /// Reduce the element cache when the render worker becomes idle.
+    pub fn trim_cache(&mut self) {
+        self.cache.trim();
     }
 
     /// Draw `scene` into `pixmap` with `view` (scene units to pixels) on top of its background
@@ -121,13 +132,13 @@ impl Renderer {
             }
             return RenderKind::Partial(patch.rect);
         }
-        let list = scene.display();
         let background = scene.canvas_background(opts.theme);
         pixmap.fill(background);
         if let Some(grid) = &opts.grid {
             crate::grid::draw(pixmap, view, grid, opts.theme);
         }
-        raster::draw_items(canvas_items(list), pixmap, view, opts.look());
+        self.cache.prepare(view);
+        crate::tiles::draw(scene, pixmap, view, opts.look(), &self.cache);
         self.last = Some(self.memo(scene, size, view, opts));
         RenderKind::Full
     }
@@ -138,14 +149,24 @@ impl Renderer {
     /// [`Renderer::render`] into a pixmap of `size` draws the whole frame, and the next call here
     /// builds on it.
     pub fn patch(&mut self, scene: &Scene, size: (u32, u32), view: Transform, opts: &CanvasOptions) -> Option<Patch> {
+        let last = self.last.as_ref()?;
+        if last.size != size
+            || last.view != view_bits(view)
+            || last.background != opts.bits(scene.canvas_background(opts.theme))
+        {
+            return None;
+        }
         let frame = self.memo(scene, size, view, opts);
-        let dirty = self.dirty_rect(size, &frame.view, &frame.background, &frame.items)?;
+        let dirty = self.dirty_rect(size, &frame.items)?;
         self.last = Some(frame);
+        if dirty.is_some() {
+            self.cache.prepare(view);
+        }
         Some(match dirty {
             None => Patch { rect: [0, 0, 0, 0], pixels: None },
             Some(rect) => Patch {
                 rect: [rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]],
-                pixels: draw_region(scene, view, opts, rect),
+                pixels: draw_region(scene, view, opts, rect, &self.cache),
             },
         })
     }
@@ -155,27 +176,13 @@ impl Renderer {
         let items = canvas_items(scene.display())
             .map(|i| (i.id.clone(), ItemMemo { key: i.key, bounds: raster::pixel_bounds(i, view) }))
             .collect();
-        Frame {
-            size,
-            view: [view.sx, view.kx, view.tx, view.ky, view.sy, view.ty].map(f32::to_bits),
-            background: opts.bits(scene.canvas_background(opts.theme)),
-            items,
-        }
+        Frame { size, view: view_bits(view), background: opts.bits(scene.canvas_background(opts.theme)), items }
     }
 
     /// `None`: a full render is needed. `Some(None)`: nothing changed. `Some(Some([x1, y1, x2, y2]))`:
     /// redraw this integer pixel rectangle.
-    fn dirty_rect(
-        &self,
-        size: (u32, u32),
-        view: &[u32; 6],
-        background: &[u32; 9],
-        items: &[(std::sync::Arc<str>, ItemMemo)],
-    ) -> Option<Option<[u32; 4]>> {
+    fn dirty_rect(&self, size: (u32, u32), items: &[(std::sync::Arc<str>, ItemMemo)]) -> Option<Option<[u32; 4]>> {
         let last = self.last.as_ref()?;
-        if last.size != size || &last.view != view || &last.background != background {
-            return None;
-        }
         let previous: HashMap<&str, ItemMemo> = last.items.iter().map(|(id, m)| (&**id, *m)).collect();
         let current: HashMap<&str, ItemMemo> = items.iter().map(|(id, m)| (&**id, *m)).collect();
         let mut union: Option<[f32; 4]> = None;
@@ -222,10 +229,19 @@ impl Renderer {
     }
 }
 
+fn view_bits(view: Transform) -> [u32; 6] {
+    [view.sx, view.kx, view.tx, view.ky, view.sy, view.ty].map(f32::to_bits)
+}
+
 /// The pixels of the integer rectangle `rect` (`[x1, y1, x2, y2]`): everything that touches it,
-/// rendered into a small pixmap of its own (no clip masks, so the pixels are exactly the ones a
-/// full render produces).
-fn draw_region(scene: &Scene, view: Transform, opts: &CanvasOptions, rect: [u32; 4]) -> Option<tiny_skia::Pixmap> {
+/// rendered into a small pixmap of its own with the same canvas layers as a full frame.
+fn draw_region(
+    scene: &Scene,
+    view: Transform,
+    opts: &CanvasOptions,
+    rect: [u32; 4],
+    cache: &crate::raster_cache::RasterCache,
+) -> Option<tiny_skia::Pixmap> {
     let [x1, y1, x2, y2] = rect;
     let mut tmp = tiny_skia::Pixmap::new(x2 - x1, y2 - y1)?;
     tmp.fill(scene.canvas_background(opts.theme));
@@ -233,12 +249,7 @@ fn draw_region(scene: &Scene, view: Transform, opts: &CanvasOptions, rect: [u32;
     if let Some(grid) = &opts.grid {
         crate::grid::draw(&mut tmp.as_mut(), local, grid, opts.theme);
     }
-    let (fx1, fy1, fx2, fy2) = (x1 as f32, y1 as f32, x2 as f32, y2 as f32);
-    let region = canvas_items(scene.display()).filter(|i| {
-        let b = raster::pixel_bounds(i, view);
-        b[2] >= fx1 && b[0] <= fx2 && b[3] >= fy1 && b[1] <= fy2
-    });
-    raster::draw_items(region, &mut tmp.as_mut(), local, opts.look());
+    crate::tiles::draw(scene, &mut tmp.as_mut(), local, opts.look(), cache);
     Some(tmp)
 }
 

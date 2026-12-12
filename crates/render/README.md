@@ -21,6 +21,15 @@ frame.
   rectangle covering the changed items (sub-millisecond for a dragged shape instead of a full
   viewport raster). `Renderer::patch` hands out just those pixels, for a caller that keeps no
   pixmap between frames (the app: its only copy of a frame is the GPU texture).
+- Large canvas draws split the destination into up to six horizontal tiles. Each worker walks its
+  visible items in paint order and writes directly into disjoint rows. Small draws stay serial.
+  Label masks cover only their item, and children crossing the same frame edge share clip
+  coverage within a tile. Local raster coordinates can change antialiasing at edges, so PNG
+  exports continue to use one serial pass.
+- On consecutive draws at the same scale and subpixel offset, the renderer reuses rasterized
+  coverage for eligible opaque text and shapes. The cache charges up to 4 MiB per renderer,
+  reduced to 1 MiB by `trim_cache` when the worker rests. `clear_cache` drops it on a document
+  switch. Zooming, translucent paint, clipping and large paths use the direct rasterizer.
 - Embedded images are decoded when they are drawn, at the size they are drawn at (`ImageSource`,
   `src/image.rs`): a mip of the file, so a 1440 px screenshot shown 300 px wide costs a sixteenth of
   its pixels, and it is drawn from an average of the pixels it covers, like a browser does. The

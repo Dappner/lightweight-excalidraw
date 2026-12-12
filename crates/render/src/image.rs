@@ -294,9 +294,14 @@ pub(crate) fn warm(wanted: &[(&Arc<ImageSource>, bool, f32)]) {
         }
     }
     missing.retain(|(source, dark, scale)| !source.ready(*dark, *scale));
-    if missing.len() < 2 {
-        // Nothing to share out: drawing decodes the one image itself.
-        return;
+    // One image may span several tiles. Decode it once before workers race to draw it.
+    match missing.as_slice() {
+        [] => return,
+        [(source, dark, scale)] => {
+            source.pixels(*dark, *scale);
+            return;
+        }
+        _ => {}
     }
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(missing.len()).min(8);
     let next = std::sync::atomic::AtomicUsize::new(0);

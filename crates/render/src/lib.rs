@@ -18,12 +18,14 @@ pub mod link;
 pub mod model;
 pub mod obsidian;
 mod raster;
+mod raster_cache;
 mod renderer;
 pub mod rough;
 mod shape;
 mod svg;
 pub mod text;
 pub mod theme;
+mod tiles;
 
 pub use grid::Grid;
 pub use image::{ImageSource, decode_data_url, decode_image};
@@ -179,6 +181,20 @@ impl Scene {
     pub(crate) fn display(&self) -> &display::DisplayList {
         // Geometry depends on the ellipse setting, so each value has its own list.
         self.display[usize::from(ellipse_hooks())].get_or_init(|| display::DisplayList::build(self))
+    }
+
+    /// Canvas primitives in paint order, excluding offscreen items and the frame names
+    /// drawn separately by the app. The view maps scene coordinates to device pixels.
+    pub fn visible_canvas_items(
+        &self,
+        view: tiny_skia::Transform,
+        width: u32,
+        height: u32,
+    ) -> impl Iterator<Item = &display::Item> {
+        self.display()
+            .items
+            .iter()
+            .filter(move |item| !item.frame_label && raster::visible(item, view, width as f32, height as f32))
     }
 
     /// Bounds of all visible elements the way Excalidraw's export computes them
