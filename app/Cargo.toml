@@ -18,6 +18,7 @@ tiny-skia.workspace = true
 bytemuck = { version = "1.25.2", features = ["derive", "extern_crate_alloc"] }
 eframe = { version = "0.33.3", default-features = false, features = ["wgpu", "default_fonts"] }
 egui-wgpu = { version = "0.33.3", default-features = false }
+vello = { version = "=0.7.0", default-features = false, features = ["wgpu"] }
 # Live reload.
 notify = "8.2.0"
 rfd = "0.17.2"

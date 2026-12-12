@@ -1,0 +1,23 @@
+# GPU vector canvas
+
+Build with `cargo build --workspace --release`. Launch the native app with `LWX_GPU_CANVAS=1`
+and a scratch drawing. The render worker prints `Canvas renderer: GPU (Vello)` once a vector
+frame has been drawn. Use `shapes.excalidraw` and `diagram.excalidraw` under `tests/fixtures/synthetic`
+to check rough strokes, fills, text and arrows against a second run with the switch off.
+
+## Draw and switch rendering paths
+
+Start from an empty scratch drawing. Use the same rectangle drag as in [Draw and autosave](draw.md)
+and check for the 80 × 60 rectangle on screen and in the file while the app is open. Check the
+CPU log during the drag and the GPU log on release. Toggle the
+grid with Cmd+' on macOS or Ctrl+' on Linux, take a screenshot, and confirm the log switched to
+`Canvas renderer: CPU (tiny-skia)`. Toggle it back and confirm the drawing matches the pre-grid
+screenshot. Reopen with `images.excalidraw` and verify both the CPU log and the visible images.
+
+## Timing and memory
+
+Use the autopilot `stats` command before and after an identical sequence of zooms or drags in both
+launch modes. Time startup separately because the GPU backend compiles pipelines on first use.
+For memory on macOS, record `footprint -p <pid>` and `heap -H <pid>` with the drawing open. Wait at
+least six seconds without editing, panning, zooming, resizing or switching tabs and verify that
+the displayed drawing survives GPU scratch cleanup. Zoom once more to check that rendering resumes.

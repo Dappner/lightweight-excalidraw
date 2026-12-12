@@ -9,6 +9,7 @@ mod editor;
 mod finder;
 mod frame_name;
 mod gallery;
+mod gpu;
 mod icons;
 mod image_input;
 mod link_popover;
@@ -66,7 +67,8 @@ fn main() -> eframe::Result {
                 menu::install(&cc.egui_ctx);
                 titlebar::install();
             }
-            Ok(Box::new(App::new(&cc.egui_ctx, config, Recents::load(), files)))
+            let gpu = cc.wgpu_render_state.as_ref().filter(|state| gpu::enabled(state));
+            Ok(Box::new(App::new(&cc.egui_ctx, config, Recents::load(), files, gpu)))
         }),
     )
 }

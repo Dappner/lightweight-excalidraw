@@ -36,10 +36,25 @@ const TEXTURE: TextureOptions = TextureOptions::LINEAR;
 /// `HYPERLINK_TOOLTIP_DELAY`, seconds: hovering a link icon this long shows the link.
 const LINK_TOOLTIP_DELAY: f64 = 0.3;
 
+enum Texture {
+    Cpu(TextureHandle),
+    Gpu(crate::gpu::Texture),
+}
+
+impl Texture {
+    fn id(&self) -> eframe::egui::TextureId {
+        match self {
+            Self::Cpu(texture) => texture.id(),
+            Self::Gpu(texture) => texture.id,
+        }
+    }
+}
+
 pub struct Canvas {
     pub view: View,
     renderer: Renderer,
-    texture: Option<TextureHandle>,
+    texture: Option<Texture>,
+    gpu: Option<egui_wgpu::RenderState>,
     /// The request the texture was drawn for.
     shown: Option<Request>,
     /// The newest request sent to the renderer.
@@ -88,11 +103,12 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub fn new(ctx: &Context) -> Self {
+    pub fn new(ctx: &Context, gpu: Option<&egui_wgpu::RenderState>) -> Self {
         Self {
             view: View::default(),
-            renderer: Renderer::new(ctx),
+            renderer: Renderer::new(ctx, gpu),
             texture: None,
+            gpu: gpu.cloned(),
             shown: None,
             submitted: None,
             size: Vec2::ZERO,
@@ -230,7 +246,7 @@ impl Canvas {
         }
 
         for frame in self.renderer.poll() {
-            if self.texture.is_none() && !frame.request.fresh {
+            if frame.request.scene_id >> 32 != generation || (self.texture.is_none() && !frame.request.fresh) {
                 // Asked for before the texture was dropped: stale, and a partial one has nothing to
                 // patch. The full frame asked for since (`Request::fresh`) is on its way.
                 continue;
@@ -240,17 +256,21 @@ impl Canvas {
                 Update::Full(pixels) => {
                     let image = ColorImage { size, source_size: vec2(size[0] as f32, size[1] as f32), pixels };
                     match &mut self.texture {
-                        Some(texture) => texture.set(image, TEXTURE),
-                        None => self.texture = Some(ui.ctx().load_texture("canvas", image, TEXTURE)),
+                        Some(Texture::Cpu(texture)) => texture.set(image, TEXTURE),
+                        _ => self.texture = Some(Texture::Cpu(ui.ctx().load_texture("canvas", image, TEXTURE))),
                     }
                 }
                 Update::Partial { pos, size, pixels } => {
-                    if let Some(texture) = &mut self.texture
+                    if let Some(Texture::Cpu(texture)) = &mut self.texture
                         && size[0] * size[1] > 0
                     {
                         let image = ColorImage { size, source_size: vec2(size[0] as f32, size[1] as f32), pixels };
                         texture.set_partial(pos, image, TEXTURE);
                     }
+                }
+                Update::Gpu(view) => {
+                    let state = self.gpu.as_ref().expect("GPU frames need a shared wgpu renderer");
+                    self.texture = Some(Texture::Gpu(crate::gpu::Texture::new(state, &view)));
                 }
             }
             self.render_ms.push(frame.render_ms);
@@ -924,7 +944,7 @@ mod tests {
             let ctx = Context::default();
             // egui starts dark; the tests that want the dark canvas switch.
             ctx.set_theme(eframe::egui::Theme::Light);
-            let mut canvas = Canvas::new(&ctx);
+            let mut canvas = Canvas::new(&ctx, None);
             // Never the real clipboard: what is on it must not change the tests.
             canvas.read_image = Box::new(|| Ok(None));
             canvas.write_text = Box::new(|_| ClipboardWrite::Written);

@@ -22,6 +22,8 @@ pub const MAX_TEXTURE_PIXELS: usize = 8192;
 
 /// How long after the last frame the worker tidies up ([`crate::memory::rest`]).
 const REST: std::time::Duration = std::time::Duration::from_millis(700);
+/// Keep the GPU renderer warm during short pauses before releasing its scratch buffers.
+const GPU_REST: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Everything that decides what a frame looks like.
 #[derive(Clone)]
@@ -70,6 +72,8 @@ pub enum Update {
     Full(Vec<Color32>),
     /// Only a rectangle (`pos` and `size` in pixels) of the texture, same layout.
     Partial { pos: [usize; 2], size: [usize; 2], pixels: Vec<Color32> },
+    /// A finished GPU frame, ready for egui to sample.
+    Gpu(wgpu::TextureView),
 }
 
 pub struct Frame {
@@ -100,6 +104,9 @@ impl Drawer {
         let started = std::time::Instant::now();
         let size = request.size_px();
         let document = request.scene_id >> 32;
+        if self.document != Some(document) {
+            self.renderer.clear_cache();
+        }
         if request.fresh
             || self.size != size
             || self.document != Some(document)
@@ -162,14 +169,15 @@ pub struct Renderer {
 
 impl Renderer {
     /// Starts the worker; `ctx` is woken whenever a frame is ready.
-    pub fn new(ctx: &Context) -> Self {
+    pub fn new(ctx: &Context, gpu: Option<&egui_wgpu::RenderState>) -> Self {
         let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
         let (tx, frames) = channel();
         let worker_queue = queue.clone();
         let ctx = ctx.clone();
+        let gpu = gpu.map(crate::gpu::Drawer::new);
         std::thread::Builder::new()
             .name("render".into())
-            .spawn(move || worker(&worker_queue, &tx, &ctx))
+            .spawn(move || worker(&worker_queue, &tx, &ctx, gpu))
             .expect("spawn render thread");
         Self { queue, frames }
     }
@@ -186,7 +194,7 @@ impl Renderer {
     /// dropped: that frame replaces it.
     pub fn poll(&self) -> Vec<Frame> {
         let mut frames: Vec<Frame> = self.frames.try_iter().collect();
-        if let Some(last_full) = frames.iter().rposition(|f| matches!(f.update, Update::Full(_))) {
+        if let Some(last_full) = frames.iter().rposition(|f| !matches!(f.update, Update::Partial { .. })) {
             frames.drain(..last_full);
         }
         frames
@@ -201,11 +209,12 @@ impl Drop for Renderer {
     }
 }
 
-fn worker(queue: &(Mutex<Queue>, Condvar), frames: &Sender<Frame>, ctx: &Context) {
+fn worker(queue: &(Mutex<Queue>, Condvar), frames: &Sender<Frame>, ctx: &Context, mut gpu: Option<crate::gpu::Drawer>) {
     let (lock, wake) = queue;
     let mut drawer = Drawer::default();
     // Nothing was drawn since the last tidy-up.
     let mut tidy = true;
+    let mut reported_gpu = None;
     loop {
         let request = {
             let mut q = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -216,23 +225,72 @@ fn worker(queue: &(Mutex<Queue>, Condvar), frames: &Sender<Frame>, ctx: &Context
                 if let Some(job) = q.job.take() {
                     break job;
                 }
-                if tidy {
-                    q = wake.wait(q).unwrap_or_else(|p| p.into_inner());
+                let idle = if !tidy {
+                    REST
+                } else if gpu.as_ref().is_some_and(crate::gpu::Drawer::has_resources) {
+                    GPU_REST
                 } else {
-                    // The view has come to rest: let go of what drawing it no longer needs.
-                    let (guard, timeout) = wake.wait_timeout(q, REST).unwrap_or_else(|p| p.into_inner());
-                    q = guard;
-                    if timeout.timed_out() && q.job.is_none() && !q.closed {
-                        drop(q);
+                    q = wake.wait(q).unwrap_or_else(|p| p.into_inner());
+                    continue;
+                };
+                // The view has come to rest: let go of what drawing it no longer needs.
+                let (guard, timeout) = wake.wait_timeout(q, idle).unwrap_or_else(|p| p.into_inner());
+                q = guard;
+                if timeout.timed_out() && q.job.is_none() && !q.closed {
+                    drop(q);
+                    if tidy {
+                        if let Some(gpu) = &mut gpu {
+                            gpu.release_resources();
+                            crate::memory::release_free_memory();
+                        }
+                    } else {
+                        drawer.renderer.trim_cache();
                         crate::memory::rest();
                         tidy = true;
-                        q = lock.lock().unwrap_or_else(|p| p.into_inner());
                     }
+                    q = lock.lock().unwrap_or_else(|p| p.into_inner());
                 }
             }
         };
         tidy = false;
-        if frames.send(drawer.draw(request)).is_err() {
+        let started = std::time::Instant::now();
+        let size = request.size_px();
+        let output = gpu.as_mut().map(|gpu| {
+            let transform = request.view.pixmap_transform(request.margin, request.ppp);
+            gpu.draw(&request, transform, size.map(|n| n as u32))
+        });
+        let texture = match output {
+            Some(Ok(texture)) => texture,
+            Some(Err(error)) => {
+                eprintln!("GPU canvas failed; using CPU canvas: {error}");
+                gpu = None;
+                None
+            }
+            None => None,
+        };
+        if gpu.is_some() && reported_gpu != Some(texture.is_some()) {
+            if texture.is_some() {
+                // The GPU frame supersedes the CPU patch base and doesn't use decoded images.
+                drawer.renderer.clear_cache();
+                excalidraw_render::image_cache::begin_frame();
+            }
+            reported_gpu = Some(texture.is_some());
+            eprintln!("Canvas renderer: {}", if texture.is_some() { "GPU (Vello)" } else { "CPU (tiny-skia)" });
+        }
+        let frame = match texture {
+            Some(texture) => {
+                // A CPU patch must build on a CPU frame, so the next fallback starts from scratch.
+                drawer.renderer.reset();
+                Frame {
+                    request,
+                    size,
+                    update: Update::Gpu(texture),
+                    render_ms: started.elapsed().as_secs_f32() * 1000.0,
+                }
+            }
+            None => drawer.draw(request),
+        };
+        if frames.send(frame).is_err() {
             return;
         }
         ctx.request_repaint();
@@ -273,7 +331,7 @@ pub(crate) mod tests {
     fn full(frame: &Frame) -> &[Color32] {
         match &frame.update {
             Update::Full(pixels) => pixels,
-            Update::Partial { .. } => panic!("expected a full frame"),
+            _ => panic!("expected a full CPU frame"),
         }
     }
 
@@ -321,7 +379,7 @@ pub(crate) mod tests {
 
     #[test]
     fn worker_delivers_the_newest_request() {
-        let renderer = Renderer::new(&Context::default());
+        let renderer = Renderer::new(&Context::default(), None);
         let first = request(1.0);
         let mut last = request(1.0);
         last.scene_id = 99;

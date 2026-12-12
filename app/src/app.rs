@@ -331,7 +331,13 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &Context, mut config: Config, recents: Recents, files: Vec<PathBuf>) -> Self {
+    pub fn new(
+        ctx: &Context,
+        mut config: Config,
+        recents: Recents,
+        files: Vec<PathBuf>,
+        gpu: Option<&egui_wgpu::RenderState>,
+    ) -> Self {
         crate::ui::install_fonts(ctx);
         crate::ui::chrome::style_egui(ctx);
         let (events_tx, events) = channel();
@@ -342,7 +348,7 @@ impl App {
             ctx: ctx.clone(),
             config,
             recents,
-            canvas: Canvas::new(ctx),
+            canvas: Canvas::new(ctx, gpu),
             tabs: Vec::new(),
             active: 0,
             shown: None,
@@ -1769,7 +1775,7 @@ mod tests {
     /// `App::new` sets the process-wide ellipse setting, so it waits for tests that flip it.
     fn new_app(config: Config, files: Vec<PathBuf>) -> App {
         let _guard = crate::render::tests::ELLIPSE_HOOKS.lock().unwrap_or_else(|p| p.into_inner());
-        App::new(&Context::default(), config, Recents::default(), files)
+        App::new(&Context::default(), config, Recents::default(), files, None)
     }
 
     /// Runs the app's event handling until `done` or five seconds pass.

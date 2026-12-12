@@ -49,6 +49,13 @@ texture. An embedded image is held at the size it is drawn at and dropped when i
 a file's data is held once. An 11 MB drawing of twelve 1440x900 screenshots, fitted in the window,
 takes 17 MB of heap (11 MB of it the file's own data) and its first frame 80 ms.
 
+For renderer experiments, run `LWX_GPU_CANVAS=1 target/release/lightweight-excalidraw drawing.excalidraw`
+after a release build. Vello rasterizes vector drawings directly into the canvas texture on a
+compatible GPU. Pipeline startup and GPU scratch buffers add overhead, and the app releases the
+scratch memory after about six idle seconds. The experimental canvas uses the CPU rasterizer for
+incremental redraws during drags, drawings with visible images, an active grid or a translucent
+background, and when the GPU backend is unavailable.
+
 ## Install
 
 On the [releases page](https://github.com/Dappner/lightweight-excalidraw/releases/latest),
