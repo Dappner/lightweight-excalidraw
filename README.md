@@ -58,7 +58,13 @@ background, and when the GPU backend is unavailable.
 
 ## Install
 
-On the [releases page](https://github.com/Dappner/lightweight-excalidraw/releases/latest),
+Install with [Homebrew](https://brew.sh) on Apple silicon or Intel:
+
+```sh
+brew install --cask dappner/tap/lightweight-excalidraw
+```
+
+For a manual install, open the [releases page](https://github.com/Dappner/lightweight-excalidraw/releases/latest) and
 choose the `aarch64` ZIP for Apple silicon or `x86_64` for Intel. Unzip it and drag
 **Lightweight Excalidraw** into Applications. Both downloads are signed with Developer ID and notarized by Apple.
 
