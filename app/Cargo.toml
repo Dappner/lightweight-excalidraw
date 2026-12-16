@@ -29,6 +29,8 @@ arboard = { version = "3.7.0", default-features = false, features = ["image-data
 # The native menu bar, Finder open events and the process footprint.
 # Elsewhere the crate still builds, so the portable core can be tested and run.
 [target.'cfg(target_os = "macos")'.dependencies]
+# Use the same Metal types as wgpu-hal for memoryless MSAA on Apple GPUs.
+metal = { version = "=0.32.0", default-features = false }
 # Select Metal explicitly.
 wgpu = { version = "27.0.1", default-features = false, features = ["metal"] }
 block2 = { version = "0.6.2", default-features = false, features = ["std"] }

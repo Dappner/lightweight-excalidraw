@@ -69,7 +69,7 @@ fn main() -> eframe::Result {
                 menu::install(&cc.egui_ctx);
                 titlebar::install();
             }
-            let gpu = cc.wgpu_render_state.as_ref().filter(|state| gpu::enabled(state));
+            let gpu = cc.wgpu_render_state.as_ref();
             Ok(Box::new(App::new(&cc.egui_ctx, config, Recents::load(), files, gpu)))
         }),
     )

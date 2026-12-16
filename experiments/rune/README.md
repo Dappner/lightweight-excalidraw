@@ -122,7 +122,7 @@ of full scale in ImageMagick mean absolute error. Background pixels dilute local
 Both adapters reported Apple M1 Pro Metal. Headless Rune needs explicit registration
 of the Metal WGSL compiler before drawing. The native experiment uses the editor's
 existing wgpu and Vello dependencies. Run the editor with `LWX_GPU_CANVAS=retained`
-to try it, `LWX_GPU_CANVAS=1` for stock Vello, or leave the variable unset for tiny-skia.
+to try it, `LWX_GPU_CANVAS=1` for stock Vello, or leave the variable unset to follow the saved preset (Balanced by default).
 
 The native cache keeps one visible scene encoded in CPU memory, including glyph paths.
 It reprojects the original transforms for each camera position. Vello still uploads
@@ -205,23 +205,26 @@ LWX_CAPTURE="$PWD/out/direct" LWX_GPU_CANVAS=direct cargo test --workspace --rel
 Lyon tessellates the existing seeded paths and text outlines in paint order. The GPU
 keeps indexed triangles for one viewport plus half a screen on every side. Pan and zoom
 only update a 16-byte camera uniform while that region covers the new viewport and the
-scale ratio stays within 0.67–1.5. A document revision, theme or ellipse setting change
-also rebuilds the mesh. This is a whole-region cache. It does not update individual
-elements independently. CPU patches still handle dragging, and exports are unchanged.
+scale ratio stays within 0.67–1.5. A theme or ellipse setting change also rebuilds the mesh.
+On a new revision of the same document the renderer compares ordered display-item
+keys. Only changed items are tessellated and uploaded if their vertex and index
+counts still fit the same slots. Otherwise it rebuilds the region. CPU patches still handle dragging, and exports are unchanged.
 
 The custom shader preserves arrow label gaps. Four-sample MSAA smooths edges. Its
 private attachment is reused, while each resolved frame gets a separate texture so the
 worker cannot overwrite an image still on display. Images or frame clips in the padded
 region, meshes above 16 MiB, MSAA targets above 128 MiB or unsupported GPU capabilities
 select CPU rendering. At 2880 × 1800 the MSAA attachment alone has a nominal size of
-79.1 MiB before any editor margins. The GPU resources expire with the existing idle timer.
+79.1 MiB before any editor margins. The preset build uses memoryless Metal
+attachments on Apple7-family or newer Apple Silicon GPUs. Only the resolve texture
+persists in system memory there. Other adapters keep the normal wgpu attachment. The GPU resources expire with the existing idle timer.
 
 The benchmark checks one upload for 65 fit-to-119% frames, then compares fit, pan and
 119% zoom readbacks against tiny-skia outside the timed loop. The 160% jump must upload
 again. Full-frame errors average over blank space. Four-sample coverage, curve flattening,
 overlapping translucent strokes and the hard label cutout can differ locally from tiny-skia.
 
-### Six-way Metal comparison on Apple M1 Pro
+### Six-way Metal comparison on Apple M1 Pro (64863d4)
 
 Fresh release runs with the same camera sequence. Values are median / p95 milliseconds
 for warm full redraws. The direct renderer includes resolution into a new display texture
@@ -268,21 +271,44 @@ and 18.7 MB for direct wgpu while warm. Physical footprints were 237.6 and 99.6 
 falling to 60.6 and 55.9 MB after idle cleanup. These are single editor samples,
 not isolated GPU allocation counts. The window was zoomed again after cleanup.
 
-### Native editor zoom check
+### Native editor presets on Apple M1 Pro
 
-A separate release-window check used a scratch diagram and fresh profile per mode.
-After 1.5 seconds, record `stats startup`, repeat `key Equals cmd`, `wait 0.15`,
-`key Minus cmd`, `wait 0.15` ten times, wait 0.25 seconds and record `stats zoom`.
-The reverse-order repeat below ran after compilation finished. Each mode delivered
-20 render-worker samples.
+The initial window figures at 64863d4 are withdrawn. Injected Cmd+= and Cmd+−
+bypassed the AppKit menu and changed egui's UI scale. The revised autopilot sends
+these keys through the editor's native zoom commands. A diagnostic run alternated
+between 0.954 and 1.193 canvas scale while the 2072 × 1188 target stayed fixed.
+The earlier offscreen comparisons used explicit transforms and are unaffected.
 
-| Mode | Worker median ms | Worker p95 ms | UI frame interval median ms |
-| --- | ---: | ---: | ---: |
-| Direct wgpu | 14.26 | 17.29 | 10.01 |
-| Retained Vello | 15.43 | 18.02 | 9.99 |
-| tiny-skia | 16.28 | 20.02 | 10.00 |
+Run `cargo build --workspace --release --locked`, then `python3 experiments/rune/presets.py`.
+The script launches each preset three times in rotating order with separate
+profiles and copies of the synthetic diagram. Each run issues 12 pairs of zoom
+commands separated by 150 ms pauses. Process CPU time is the change in macOS
+`ps` time between startup and completion of those 24 zooms. It includes UI work
+and excludes GPU execution. Physical footprint comes from `heap -H` immediately
+after the sequence and again after 6.5 seconds. Worker time includes the GPU wait
+but excludes display presentation. Results depend on the window and display.
 
-These are worker timings with the real editor's pan margins and shared presentation
-queue. They exclude input-to-display latency. The editor can show a scaled texture
-before the sharp frame arrives. The offscreen speedup did not translate into a similar
-change in UI frame interval. Keep this opt-in pending profiling of the window path.
+| Preset | Active MB | Idle MB | Process CPU seconds | Worker median ms |
+| --- | ---: | ---: | ---: | ---: |
+| Low memory | 42.4 | 41.0 | 1.25 | 17.95 |
+| Balanced | 43.9 | 41.5 | 1.37 | 18.68 |
+| Performance | 52.3 | 45.3 | 0.45 | 9.64 |
+
+Medians of the three runs per mode. On this drawing Performance spent about
+67% less CPU time than Balanced at the cost of 8.4 MB more active footprint
+and 3.8 MB more after cleanup. Low memory saved 1.5 MB while active. This
+fixture has no embedded images to test the effect of evicting offscreen pixels.
+A single earlier comparison under continuous UI repainting measured 101.5 MB
+with ordinary MSAA and 67.1 MB with memoryless samples. That diagnostic used
+a different workload and window, so compare those figures only to each other.
+
+The last timing samples before the GPU wait included several milliseconds
+of submission overhead with a continuously repainting editor. GPU completion
+usually added another 1–3 ms. The worker shares a queue with presentation.
+The measurements do not isolate driver scheduling or measure display latency.
+
+The direct GPU benchmark also moves the middle of three elements through
+the edit API. It verifies one changed mesh slot, compares the readback with a
+fresh reconstruction, checks CPU fallback during the drag, and repeats the
+rebuild comparison in dark mode. These checks do not establish parity across
+all documents, graphics drivers or embedded content.

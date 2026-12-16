@@ -349,11 +349,12 @@ impl App {
         config.own_drafts.retain(|p| p.exists());
         let mut gallery = Gallery::new(ctx, &recents, crate::config::support_file("thumbnails"));
         gallery.drafts = config.drafts_dir().map(|d| canonical(&d));
+        let rendering = config.settings.rendering;
         let mut app = Self {
             ctx: ctx.clone(),
             config,
             recents,
-            canvas: Canvas::new(ctx, gpu),
+            canvas: Canvas::new(ctx, gpu, rendering),
             tabs: Vec::new(),
             active: 0,
             shown: None,
@@ -1318,6 +1319,7 @@ impl App {
 
     /// Puts the settings into effect: theme, ellipse ends (redrawing what showed them), drafts label.
     fn apply_settings(&mut self, ctx: &Context) {
+        self.canvas.set_rendering(ctx, self.config.settings.rendering);
         ctx.set_theme(self.config.settings.appearance.theme());
         if excalidraw_render::ellipse_hooks() != self.config.settings.ellipse_hooks {
             excalidraw_render::set_ellipse_hooks(self.config.settings.ellipse_hooks);
@@ -1625,6 +1627,24 @@ impl App {
         let mut commands = Vec::new();
         #[cfg(target_os = "macos")]
         commands.extend(crate::menu::take());
+        // Scripted keys enter egui after AppKit's menu dispatch. Route zoom
+        // through the same canvas commands instead of resizing the entire UI.
+        #[cfg(target_os = "macos")]
+        if self.autopilot.is_some() {
+            ctx.input_mut(|input| {
+                for (key, command) in [
+                    (egui::Key::Comma, Command::Settings),
+                    (egui::Key::Equals, Command::ZoomIn),
+                    (egui::Key::Plus, Command::ZoomIn),
+                    (egui::Key::Minus, Command::ZoomOut),
+                    (egui::Key::Num0, Command::Fit),
+                ] {
+                    if input.consume_key(egui::Modifiers::COMMAND, key) {
+                        commands.push(command);
+                    }
+                }
+            });
+        }
         #[cfg(not(target_os = "macos"))]
         commands.extend(
             SHORTCUTS.iter().filter(|(_, s)| ctx.input_mut(|i| i.consume_shortcut(s))).map(|(command, _)| *command),
@@ -1773,6 +1793,7 @@ impl App {
         self.update_title(ctx);
         self.track_window(ctx);
         if let Some(autopilot) = &mut self.autopilot {
+            autopilot.schedule_resume(ctx);
             autopilot.cpu_ms.push(started.elapsed().as_secs_f32() * 1000.0);
         }
     }

@@ -38,6 +38,7 @@ pub struct Settings {
     /// Where New Drawing puts its drafts; `None` is the `drafts` folder in the support folder.
     pub drafts_folder: Option<PathBuf>,
     pub appearance: Appearance,
+    pub rendering: Rendering,
     /// Ellipses end in Rough.js' small inward hooks, exactly like excalidraw.com. Off by default:
     /// smooth ends, otherwise the same drawing.
     pub ellipse_hooks: bool,
@@ -50,9 +51,19 @@ impl Default for Settings {
             reopen_tabs: true,
             drafts_folder: None,
             appearance: Appearance::System,
+            rendering: Rendering::default(),
             ellipse_hooks: false,
         }
     }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Rendering {
+    LowMemory,
+    #[default]
+    Balanced,
+    Performance,
 }
 
 /// The app's own screens (start screen, tabs, palette); drawings keep their own background.
@@ -207,11 +218,13 @@ pub(crate) mod tests {
         let path = dir.0.join("nested/config.json");
         let mut config = Config::load_from(path.clone());
         assert_eq!(config.window, None);
+        config.settings.rendering = Rendering::Performance;
         config.window = Some(WindowFrame { size: [900.0, 700.0], position: Some([40.0, 60.0]) });
         config.save();
 
         let loaded = Config::load_from(path.clone());
         assert_eq!(loaded.window, config.window);
+        assert_eq!(loaded.settings.rendering, Rendering::Performance);
         assert!(!path.with_extension("tmp").exists(), "the temporary file was renamed away");
     }
 
@@ -220,6 +233,7 @@ pub(crate) mod tests {
         let dir = TempDir::new("config-compat");
         let path = dir.0.join("config.json");
         std::fs::write(&path, br#"{"someFutureSetting": 3}"#).unwrap();
+        assert_eq!(Config::load_from(path.clone()).settings.rendering, Rendering::Balanced);
         assert_eq!(Config::load_from(path).window, None);
     }
 

@@ -35,7 +35,8 @@ fn canvas_benchmark() {
         for ppp in [1., 2.] {
             let mut request = Request {
                 scene: scene.clone(),
-                scene_id: (2 * id) as u64 + ppp as u64,
+                // Treat each scale as a fresh document, not an edit of the previous case.
+                scene_id: ((2 * id) as u64 + ppp as u64) << 32,
                 view: fit,
                 canvas,
                 margin: 0.,
@@ -157,6 +158,56 @@ fn canvas_benchmark() {
             }
         }
     }
+    if direct {
+        check_edit(&mut gpu);
+    }
+}
+
+// Exercise a real revision with a moved element between two unchanged ones.
+fn check_edit(gpu: &mut Drawer) {
+    use excalidraw_edit::{Document, Modifiers, Point};
+    let mut doc = Document::load_str(r##"{"type":"excalidraw","version":2,"elements":[
+        {"id":"a","type":"rectangle","x":5,"y":5,"width":30,"height":20,"seed":1},
+        {"id":"b","type":"rectangle","x":50,"y":10,"width":40,"height":30,"fillStyle":"solid","backgroundColor":"#ffcc00","seed":2},
+        {"id":"c","type":"ellipse","x":130,"y":5,"width":30,"height":20,"seed":3}
+    ]}"##).unwrap();
+    let mut request = Request {
+        scene: doc.snapshot(),
+        scene_id: 1 << 32,
+        view: View::default(),
+        canvas: vec2(192., 128.),
+        margin: 0.,
+        ppp: 1.,
+        settled: true,
+        options: Default::default(),
+        fresh: true,
+    };
+    let view = Transform::identity();
+    let size = [192, 128];
+    let initial = pixels(gpu, &request, view, size);
+    let uploads = gpu.direct.as_ref().unwrap().uploads;
+    doc.set_selection(&["b".to_string()]);
+    let g = doc.begin_move(Point::new(55., 15.), 1.).unwrap();
+    doc.move_selection(&g, Point::new(75., 55.), Modifiers::default());
+    doc.finish_move(g);
+    request.scene = doc.snapshot();
+    request.scene_id |= doc.revision();
+    request.settled = false;
+    assert!(gpu.draw(&request, view, size).unwrap().is_none());
+    request.settled = true;
+    let moved = pixels(gpu, &request, view, size);
+    assert!(moved != initial);
+    let d = gpu.direct.as_ref().unwrap();
+    assert_eq!(d.uploads, uploads);
+    assert_eq!(d.patched, 1);
+    gpu.release_resources();
+    assert!(moved == pixels(gpu, &request, view, size), "incremental move differs from full rebuild");
+    request.options.theme = excalidraw_render::Theme::Dark;
+    let dark = pixels(gpu, &request, view, size);
+    assert!(dark != moved);
+    gpu.release_resources();
+    assert!(dark == pixels(gpu, &request, view, size));
+    println!("Verified one-item move, CPU drag fallback, idle rebuild and dark theme");
 }
 
 fn pixels(gpu: &mut Drawer, request: &Request, view: Transform, size: [u32; 2]) -> Vec<u8> {

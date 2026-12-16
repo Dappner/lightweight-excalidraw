@@ -1,6 +1,7 @@
 //! Experimental direct wgpu renderer. Keep only the uploaded mesh and a private
 //! multisample attachment. The resolved texture belongs to the presentation queue.
 use super::{FORMAT, Request, Rgba, Transform};
+use excalidraw_render::display::Item;
 use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, LineCap, LineJoin, StrokeOptions,
     StrokeTessellator, StrokeVertex, VertexBuffers,
@@ -84,70 +85,104 @@ impl Region {
             && y + 1.5 * h >= next.size[1] as f32
     }
 
-    fn triangles(&self, req: &Request) -> Option<VertexBuffers<Vertex, u32>> {
+    fn items(self, req: &Request) -> impl Iterator<Item = &Item> {
         let [w, h] = self.size;
         let padded = self.view.post_translate(w as f32 * 0.5, h as f32 * 0.5);
+        req.scene.visible_canvas_items(padded, 2 * w, 2 * h)
+    }
+
+    fn triangles(&self, req: &Request) -> Option<(VertexBuffers<Vertex, u32>, Vec<Span>)> {
+        let mut tess = Tessellator::new();
         let mut mesh = VertexBuffers::new();
-        let mut fills = FillTessellator::new();
-        let mut strokes = StrokeTessellator::new();
-        let scale = self.view.sx;
-        let tolerance = 0.15 / scale;
-        for item in req.scene.visible_canvas_items(padded, 2 * w, 2 * h) {
-            if item.image.is_some() || item.clip.is_some() {
+        let mut spans = Vec::new();
+        for item in self.items(req) {
+            let (v, i) = (mesh.vertices.len(), mesh.indices.len());
+            tess.append(self, item, &mut mesh)?;
+            spans.push(Span { key: item.key, vertices: v..mesh.vertices.len(), indices: i..mesh.indices.len() });
+            if spans.len() * size_of::<Span>() + mesh.vertices.len() * size_of::<Vertex>() + mesh.indices.len() * 4
+                > MAX_MESH
+            {
                 return None;
             }
-            let vertex = |p: Point, color: Rgba| {
-                let mut q = tiny_skia::Point::from_xy(p.x, p.y);
-                item.transform.map_point(&mut q);
-                let hole = item.knockout.map_or([2., 2.], |r| {
-                    [(p.x - r.left()) * 2. / r.width() - 1., (p.y - r.top()) * 2. / r.height() - 1.]
-                });
-                let Rgba { r, g, b, a } = self.theme.canvas(color);
-                Vertex { pos: [q.x, q.y], color: [r, g, b, (a as f32 * item.opacity).round() as u8], hole }
-            };
-            for style in item.paths.iter() {
-                let base = path(&style.path);
-                if let Some((color, rule)) = style.fill {
-                    let rule = match rule {
-                        tiny_skia::FillRule::Winding => FillRule::NonZero,
-                        tiny_skia::FillRule::EvenOdd => FillRule::EvenOdd,
-                    };
-                    fills
-                        .tessellate_path(
-                            &base,
-                            &FillOptions::default().with_fill_rule(rule).with_tolerance(tolerance),
-                            &mut BuffersBuilder::new(&mut mesh, |v: FillVertex| vertex(v.position(), color)),
-                        )
-                        .ok()?;
-                }
-                if let Some(stroke) = &style.stroke {
-                    let dashed;
-                    let line = if let Some(dash) = &stroke.dash {
-                        dashed = path(&style.path.dash(&tiny_skia::StrokeDash::new(dash.clone(), 0.)?, scale)?);
-                        &dashed
-                    } else {
-                        &base
-                    };
-                    let options = StrokeOptions::default()
-                        .with_line_width(stroke.width)
-                        .with_line_cap(LineCap::Round)
-                        .with_line_join(LineJoin::Round)
-                        .with_tolerance(tolerance);
-                    strokes
-                        .tessellate_path(
-                            line,
-                            &options,
-                            &mut BuffersBuilder::new(&mut mesh, |v: StrokeVertex| vertex(v.position(), stroke.color)),
-                        )
-                        .ok()?;
-                }
-                if mesh.vertices.len() * size_of::<Vertex>() + mesh.indices.len() * 4 > MAX_MESH {
-                    return None;
-                }
+        }
+        Some((mesh, spans))
+    }
+}
+
+struct Tessellator {
+    fills: FillTessellator,
+    strokes: StrokeTessellator,
+}
+
+impl Tessellator {
+    fn new() -> Self {
+        Self { fills: FillTessellator::new(), strokes: StrokeTessellator::new() }
+    }
+
+    fn append(&mut self, region: &Region, item: &Item, mesh: &mut VertexBuffers<Vertex, u32>) -> Option<()> {
+        let scale = region.view.sx;
+        let tolerance = 0.15 / scale;
+        if item.image.is_some() || item.clip.is_some() {
+            return None;
+        }
+        let vertex = |p: Point, color: Rgba| {
+            let mut q = tiny_skia::Point::from_xy(p.x, p.y);
+            item.transform.map_point(&mut q);
+            let hole = item
+                .knockout
+                .map_or([2., 2.], |r| [(p.x - r.left()) * 2. / r.width() - 1., (p.y - r.top()) * 2. / r.height() - 1.]);
+            let Rgba { r, g, b, a } = region.theme.canvas(color);
+            Vertex { pos: [q.x, q.y], color: [r, g, b, (a as f32 * item.opacity).round() as u8], hole }
+        };
+        for style in item.paths.iter() {
+            let base = path(&style.path);
+            if let Some((color, rule)) = style.fill {
+                let rule = match rule {
+                    tiny_skia::FillRule::Winding => FillRule::NonZero,
+                    tiny_skia::FillRule::EvenOdd => FillRule::EvenOdd,
+                };
+                self.fills
+                    .tessellate_path(
+                        &base,
+                        &FillOptions::default().with_fill_rule(rule).with_tolerance(tolerance),
+                        &mut BuffersBuilder::new(mesh, |v: FillVertex| vertex(v.position(), color)),
+                    )
+                    .ok()?;
+            }
+            if let Some(stroke) = &style.stroke {
+                let dashed;
+                let line = if let Some(dash) = &stroke.dash {
+                    dashed = path(&style.path.dash(&tiny_skia::StrokeDash::new(dash.clone(), 0.)?, scale)?);
+                    &dashed
+                } else {
+                    &base
+                };
+                let options = StrokeOptions::default()
+                    .with_line_width(stroke.width)
+                    .with_line_cap(LineCap::Round)
+                    .with_line_join(LineJoin::Round)
+                    .with_tolerance(tolerance);
+                self.strokes
+                    .tessellate_path(
+                        line,
+                        &options,
+                        &mut BuffersBuilder::new(mesh, |v: StrokeVertex| vertex(v.position(), stroke.color)),
+                    )
+                    .ok()?;
+            }
+            if mesh.vertices.len() * size_of::<Vertex>() + mesh.indices.len() * 4 > MAX_MESH {
+                return None;
             }
         }
-        Some(mesh)
+
+        Some(())
     }
+}
+
+struct Span {
+    key: u64,
+    vertices: std::ops::Range<usize>,
+    indices: std::ops::Range<usize>,
 }
 
 struct Mesh {
@@ -155,6 +190,61 @@ struct Mesh {
     vertices: w::Buffer,
     indices: w::Buffer,
     count: u32,
+    spans: Vec<Span>,
+}
+
+impl Mesh {
+    // Preserve the single indexed draw. Re-tessellate only changed items when
+    // their slots still fit (e.g. translation). Repack on inserts or size changes.
+    fn patch(&mut self, req: &Request, next: Region, queue: &w::Queue) -> Option<usize> {
+        let updated = Region { id: next.id, ..self.region };
+        if self.region.id >> 32 != next.id >> 32 || !updated.covers(next) {
+            return None;
+        }
+        let mut items = updated.items(req);
+        let mut tess = Tessellator::new();
+        let mut data = VertexBuffers::new();
+        let mut changes = Vec::new();
+        for (slot, span) in self.spans.iter().enumerate() {
+            let item = items.next()?;
+            if item.key == span.key {
+                continue;
+            }
+            let (v, i) = (data.vertices.len(), data.indices.len());
+            tess.append(&updated, item, &mut data)?;
+            if data.vertices.len() - v != span.vertices.len() || data.indices.len() - i != span.indices.len() {
+                return None;
+            }
+            for index in &mut data.indices[i..] {
+                *index = *index - v as u32 + span.vertices.start as u32;
+            }
+            changes.push((slot, item.key, v, i));
+        }
+        if items.next().is_some() {
+            return None;
+        }
+        // Validate the entire layout before writing anything to the old mesh.
+        for &(slot, key, v, i) in &changes {
+            let span = &mut self.spans[slot];
+            span.key = key;
+            if !span.vertices.is_empty() {
+                queue.write_buffer(
+                    &self.vertices,
+                    (span.vertices.start * size_of::<Vertex>()) as u64,
+                    bytemuck::cast_slice(&data.vertices[v..v + span.vertices.len()]),
+                );
+            }
+            if !span.indices.is_empty() {
+                queue.write_buffer(
+                    &self.indices,
+                    (span.indices.start * 4) as u64,
+                    bytemuck::cast_slice(&data.indices[i..i + span.indices.len()]),
+                );
+            }
+        }
+        self.region = updated;
+        Some(changes.len())
+    }
 }
 
 struct Pipeline {
@@ -210,6 +300,53 @@ impl Pipeline {
     }
 }
 
+// Only the resolve target survives the pass. Apple GPUs can keep all four
+// samples in tile memory. wgpu 27 has no portable memoryless usage flag.
+fn multisample_target(device: &w::Device, desc: &w::TextureDescriptor<'_>) -> w::Texture {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some(texture) = memoryless(device, desc) {
+        return texture;
+    }
+    device.create_texture(desc)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn memoryless(device: &w::Device, desc: &w::TextureDescriptor<'_>) -> Option<w::Texture> {
+    use metal::{
+        MTLGPUFamily, MTLPixelFormat, MTLStorageMode, MTLTextureType, MTLTextureUsage, foreign_types::ForeignType,
+    };
+    use w::hal::{api::Metal, metal::Device};
+
+    // SAFETY: the guard is only used to allocate on this same device. Drop
+    // it before importing the texture, which acquires wgpu's device lock.
+    let texture = {
+        let hal = unsafe { device.as_hal::<Metal>() }?;
+        let raw = hal.raw_device().lock();
+        if !raw.supports_family(MTLGPUFamily::Apple7) {
+            return None;
+        }
+        let d = metal::TextureDescriptor::new();
+        d.set_texture_type(MTLTextureType::D2Multisample);
+        d.set_pixel_format(MTLPixelFormat::RGBA8Unorm);
+        d.set_width(desc.size.width.into());
+        d.set_height(desc.size.height.into());
+        d.set_sample_count(desc.sample_count.into());
+        d.set_usage(MTLTextureUsage::RenderTarget);
+        d.set_storage_mode(MTLStorageMode::Memoryless);
+        raw.new_texture(&d)
+    };
+    if texture.as_ptr().is_null() {
+        return None;
+    }
+    // SAFETY: same device, RGBA8, single layer and mip, render-only. There is
+    // no persistent storage to initialize. Every use clears before any read,
+    // resolves into a normal texture and discards the samples in the same pass.
+    unsafe {
+        let hal = Device::texture_from_raw(texture, FORMAT, MTLTextureType::D2Multisample, 1, 1, desc.size.into());
+        Some(device.create_texture_from_hal::<Metal>(hal, desc))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Canvas {
     pipeline: Option<Pipeline>,
@@ -217,6 +354,8 @@ pub(super) struct Canvas {
     samples: Option<w::TextureView>,
     #[cfg(test)]
     pub uploads: usize,
+    #[cfg(test)]
+    pub patched: usize,
 }
 
 impl Canvas {
@@ -244,14 +383,26 @@ impl Canvas {
             return None;
         }
         let region = Region::new(req, view, size);
+        if let Some(m) = &mut self.mesh
+            && m.region.id != region.id
+        {
+            if let Some(_changed) = m.patch(req, region, queue) {
+                #[cfg(test)]
+                {
+                    self.patched += _changed;
+                }
+            } else {
+                self.mesh = None;
+            }
+        }
         if self.mesh.as_ref().is_none_or(|m| !m.region.covers(region)) {
             self.mesh = None;
-            let data = region.triangles(req)?;
+            let (data, spans) = region.triangles(req)?;
             let buffer = |contents, usage| {
                 device.create_buffer_init(&w::util::BufferInitDescriptor {
                     label: Some("Canvas geometry"),
                     contents,
-                    usage,
+                    usage: usage | w::BufferUsages::COPY_DST,
                 })
             };
             self.mesh = Some(Mesh {
@@ -259,6 +410,7 @@ impl Canvas {
                 vertices: buffer(bytemuck::cast_slice(&data.vertices), w::BufferUsages::VERTEX),
                 indices: buffer(bytemuck::cast_slice(&data.indices), w::BufferUsages::INDEX),
                 count: data.indices.len() as u32,
+                spans,
             });
             #[cfg(test)]
             {
@@ -275,28 +427,26 @@ impl Canvas {
             bytemuck::cast_slice(&[view.sx * x, view.sy * y, view.tx * x - 1., view.ty * y + 1.]),
         );
         let extent = w::Extent3d { width, height, depth_or_array_layers: 1 };
-        let target = |sample_count, extra| {
-            device
-                .create_texture(&w::TextureDescriptor {
-                    label: Some("Direct canvas"),
-                    size: extent,
-                    mip_level_count: 1,
-                    sample_count,
-                    dimension: w::TextureDimension::D2,
-                    format: FORMAT,
-                    usage: w::TextureUsages::RENDER_ATTACHMENT | extra,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
+        let descriptor = |sample_count, extra| w::TextureDescriptor {
+            label: Some("Direct canvas"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count,
+            dimension: w::TextureDimension::D2,
+            format: FORMAT,
+            usage: w::TextureUsages::RENDER_ATTACHMENT | extra,
+            view_formats: &[],
         };
         if self.samples.as_ref().is_none_or(|s| s.texture().size() != extent) {
-            self.samples = Some(target(SAMPLES, w::TextureUsages::empty()));
+            let desc = descriptor(SAMPLES, w::TextureUsages::empty());
+            let samples = multisample_target(device, &desc);
+            self.samples = Some(samples.create_view(&Default::default()));
         }
         let mut usage = w::TextureUsages::TEXTURE_BINDING;
         if cfg!(test) {
             usage |= w::TextureUsages::COPY_SRC;
         }
-        let output = target(1, usage);
+        let output = device.create_texture(&descriptor(1, usage)).create_view(&Default::default());
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
@@ -372,6 +522,6 @@ mod tests {
         let region = Region::new(&req, Transform::identity(), [100, 80]);
         assert!(region.triangles(&req).is_none());
         let small = Region { size: [40, 40], ..region };
-        assert!(!small.triangles(&req).unwrap().indices.is_empty());
+        assert!(!small.triangles(&req).unwrap().0.indices.is_empty());
     }
 }

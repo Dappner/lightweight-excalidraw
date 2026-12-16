@@ -17,8 +17,8 @@
 const IDLE_IMAGE_BUDGET: usize = 32 << 20;
 
 /// Called by the render worker when no frame has been asked for in a while: the view is at rest.
-pub fn rest() {
-    excalidraw_render::image_cache::trim(IDLE_IMAGE_BUDGET);
+pub fn rest(low_memory: bool) {
+    excalidraw_render::image_cache::trim(if low_memory { 0 } else { IDLE_IMAGE_BUDGET });
     release_free_memory();
 }
 

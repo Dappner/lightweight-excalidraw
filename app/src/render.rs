@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use eframe::egui::{Color32, Context, Vec2};
 use excalidraw_render::{CanvasOptions, Scene};
 
-use crate::view::View;
+use crate::{config::Rendering, view::View};
 
 /// Textures can't be bigger than this on any GPU wgpu runs on by default.
 pub const MAX_TEXTURE_PIXELS: usize = 8192;
@@ -169,15 +169,15 @@ pub struct Renderer {
 
 impl Renderer {
     /// Starts the worker; `ctx` is woken whenever a frame is ready.
-    pub fn new(ctx: &Context, gpu: Option<&egui_wgpu::RenderState>) -> Self {
+    pub fn new(ctx: &Context, gpu: Option<&egui_wgpu::RenderState>, rendering: Rendering) -> Self {
         let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
         let (tx, frames) = channel();
         let worker_queue = queue.clone();
         let ctx = ctx.clone();
-        let gpu = gpu.map(crate::gpu::Drawer::new);
+        let gpu = gpu.and_then(|state| crate::gpu::Drawer::new(state, rendering));
         std::thread::Builder::new()
             .name("render".into())
-            .spawn(move || worker(&worker_queue, &tx, &ctx, gpu))
+            .spawn(move || worker(&worker_queue, &tx, &ctx, gpu, rendering))
             .expect("spawn render thread");
         Self { queue, frames }
     }
@@ -209,7 +209,13 @@ impl Drop for Renderer {
     }
 }
 
-fn worker(queue: &(Mutex<Queue>, Condvar), frames: &Sender<Frame>, ctx: &Context, mut gpu: Option<crate::gpu::Drawer>) {
+fn worker(
+    queue: &(Mutex<Queue>, Condvar),
+    frames: &Sender<Frame>,
+    ctx: &Context,
+    mut gpu: Option<crate::gpu::Drawer>,
+    rendering: Rendering,
+) {
     let (lock, wake) = queue;
     let mut drawer = Drawer::default();
     // Nothing was drawn since the last tidy-up.
@@ -244,8 +250,13 @@ fn worker(queue: &(Mutex<Queue>, Condvar), frames: &Sender<Frame>, ctx: &Context
                             crate::memory::release_free_memory();
                         }
                     } else {
-                        drawer.renderer.trim_cache();
-                        crate::memory::rest();
+                        let low = rendering == Rendering::LowMemory;
+                        if low {
+                            drawer.renderer.clear_cache();
+                        } else {
+                            drawer.renderer.trim_cache();
+                        }
+                        crate::memory::rest(low);
                         tidy = true;
                     }
                     q = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -381,7 +392,7 @@ pub(crate) mod tests {
 
     #[test]
     fn worker_delivers_the_newest_request() {
-        let renderer = Renderer::new(&Context::default(), None);
+        let renderer = Renderer::new(&Context::default(), None, Rendering::default());
         let first = request(1.0);
         let mut last = request(1.0);
         last.scene_id = 99;

@@ -7,7 +7,8 @@
 //! current view and the canvas' place in the window, so a script doesn't depend on the window size.
 //!
 //! ```text
-//! wait 1.0               seconds
+//! wait 1.0               seconds with continuous repaints
+//! pause 1.0              seconds with normal event-driven repaints
 //! move X Y               pointer to a scene position
 //! down | up              primary button at the pointer
 //! drag X Y [FRAMES]      move to X Y in FRAMES steps (default 30), one per frame
@@ -29,6 +30,7 @@ use crate::view::View;
 
 enum Step {
     Wait(Duration),
+    Pause(Duration),
     Move(Pos2),
     Down,
     Up,
@@ -44,6 +46,7 @@ enum Step {
 pub struct Autopilot {
     steps: VecDeque<Step>,
     wait_until: Option<Instant>,
+    pause_until: Option<Instant>,
     /// The pointer in scene units.
     scene_pos: Pos2,
     /// An ongoing drag: remaining frames and the per-frame step in scene units.
@@ -70,6 +73,7 @@ impl Autopilot {
             let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
             let nums: Vec<f32> = rest.split_whitespace().filter_map(|t| t.parse().ok()).collect();
             let step = match word {
+                "pause" => Step::Pause(Duration::from_secs_f32(nums.first().copied().unwrap_or(0.5))),
                 "wait" => Step::Wait(Duration::from_secs_f32(nums.first().copied().unwrap_or(0.5))),
                 "move" if nums.len() >= 2 => Step::Move(pos2(nums[0], nums[1])),
                 "down" => Step::Down,
@@ -112,6 +116,7 @@ impl Autopilot {
         Self {
             steps,
             wait_until: None,
+            pause_until: None,
             scene_pos: Pos2::ZERO,
             drag: None,
             modifiers: Modifiers::NONE,
@@ -137,6 +142,10 @@ impl Autopilot {
         if self.steps.is_empty() && self.drag.is_none() {
             return;
         }
+        if self.pause_until.is_some_and(|t| now < t) {
+            return;
+        }
+        self.pause_until = None;
         ctx.request_repaint();
         if self.wait_until.is_some_and(|t| now < t) {
             return;
@@ -154,6 +163,7 @@ impl Autopilot {
         let Some(step) = self.steps.pop_front() else { return };
         let pointer = Self::screen(view, origin, self.scene_pos);
         match step {
+            Step::Pause(d) => self.pause_until = Some(now + d),
             Step::Wait(d) => self.wait_until = Some(now + d),
             Step::Move(to) => {
                 self.scene_pos = to;
@@ -196,6 +206,14 @@ impl Autopilot {
             Step::Quit => {
                 ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
             }
+        }
+    }
+
+    // A delayed wake must be scheduled inside the egui pass, after begin_pass
+    // resets requests from the raw input hook.
+    pub fn schedule_resume(&self, ctx: &Context) {
+        if let Some(until) = self.pause_until {
+            ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
         }
     }
 

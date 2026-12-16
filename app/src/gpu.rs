@@ -16,13 +16,10 @@ use crate::render::Request;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const USAGE: wgpu::TextureUsages = wgpu::TextureUsages::STORAGE_BINDING.union(wgpu::TextureUsages::TEXTURE_BINDING);
 
-pub fn enabled(state: &egui_wgpu::RenderState) -> bool {
-    if !matches!(std::env::var("LWX_GPU_CANVAS").as_deref(), Ok("1" | "retained" | "direct")) {
-        return false;
-    }
+fn supported(state: &egui_wgpu::RenderState, direct: bool) -> bool {
     let adapter = &state.adapter;
     let features = adapter.get_texture_format_features(FORMAT);
-    let supported = if std::env::var("LWX_GPU_CANVAS").as_deref() == Ok("direct") {
+    let supported = if direct {
         features.allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
             && features.flags.contains(
                 wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4 | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE,
@@ -48,15 +45,26 @@ pub struct Drawer {
 }
 
 impl Drawer {
-    pub fn new(state: &egui_wgpu::RenderState) -> Self {
-        Self {
+    pub fn new(state: &egui_wgpu::RenderState, rendering: crate::config::Rendering) -> Option<Self> {
+        // Explicit benchmark overrides take precedence over persisted preferences.
+        let mode = std::env::var("LWX_GPU_CANVAS").ok();
+        let direct = match mode.as_deref() {
+            Some("direct") => true,
+            Some("1" | "retained") => false,
+            None if rendering == crate::config::Rendering::Performance => true,
+            _ => return None,
+        };
+        if !supported(state, direct) {
+            return None;
+        }
+        Some(Self {
             device: state.device.clone(),
             queue: state.queue.clone(),
             renderer: None,
-            direct: (std::env::var("LWX_GPU_CANVAS").as_deref() == Ok("direct")).then(Box::default),
-            retain: std::env::var("LWX_GPU_CANVAS").as_deref() == Ok("retained"),
+            direct: direct.then(Box::default),
+            retain: mode.as_deref() == Some("retained"),
             cached: None,
-        }
+        })
     }
 
     pub fn has_resources(&self) -> bool {
@@ -80,6 +88,7 @@ impl Drawer {
         view: Transform,
         [width, height]: [u32; 2],
     ) -> Result<Option<wgpu::TextureView>, String> {
+        let start = std::time::Instant::now();
         let Some(background) = supported_background(request) else {
             self.cached = None;
             return Ok(None);
@@ -109,10 +118,19 @@ impl Drawer {
             return Err(error.to_string());
         }
         let Some((texture, submission)) = output.map_err(|_| "GPU renderer panicked")?? else { return Ok(None) };
+        let submitted = start.elapsed();
         // Keep the amount of queued rendering bounded and include GPU execution in frame timings.
         self.device
             .poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(Duration::from_secs(2)) })
             .map_err(|error| error.to_string())?;
+        if std::env::var_os("LWX_GPU_TIMINGS").is_some() {
+            eprintln!(
+                "GPU {width}x{height} zoom={} submit={:.3} wait={:.3}",
+                request.view.zoom,
+                submitted.as_secs_f64() * 1000.,
+                (start.elapsed() - submitted).as_secs_f64() * 1000.
+            );
+        }
         Ok(Some(texture))
     }
 

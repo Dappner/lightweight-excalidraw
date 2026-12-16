@@ -5,6 +5,21 @@ and a scratch drawing. The render worker prints `Canvas renderer: GPU (Vello)` o
 frame has been drawn. Use `shapes.excalidraw` and `diagram.excalidraw` under `tests/fixtures/synthetic`
 to check rough strokes, fills, text and arrows against a second run with the switch off.
 
+## Presets
+
+With a fresh profile and LWX_GPU_CANVAS unset, open Settings with Cmd+, or Ctrl+,.
+Balanced should be selected. Switch to Low memory, Performance and back while
+a drawing is open. Check the drawing, pan, zoom and undo history survive. Close
+and reopen the app on each preset and check the selection persisted. Repeat
+the draw and grid checks below with Performance on a supported GPU.
+
+On macOS, scripted Cmd+= and Cmd+− go through the canvas zoom commands. Use
+`pause 0.15` to allow event-driven repainting between steps and `wait 0.15`
+to force continuous repaints. `LWX_GPU_TIMINGS=1` logs canvas size, zoom,
+submission and completion waits. Confirm only zoom changes in a fixed window.
+Run `python3 experiments/rune/presets.py` after a locked workspace release build
+to compare the three presets with scratch files and fresh profiles.
+
 ## Draw and switch rendering paths
 
 Start from an empty scratch drawing. Use the same rectangle drag as in [Draw and autosave](draw.md)
