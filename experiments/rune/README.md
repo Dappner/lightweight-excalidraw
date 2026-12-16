@@ -112,4 +112,76 @@ For the CPU benchmark, the largest sampled live heap grew from 64.88 to 65.65 MB
 under gperftools. These samples exclude GPU memory and can miss short-lived peaks.
 Across eight fitted PNG pairs, Rune GPU differed from tiny-skia by 0.010% to 0.447%
 of full scale in ImageMagick mean absolute error. Background pixels dilute local differences.
-The Metal path has not been built or measured on a Mac.
+
+## Apple M1 Pro results
+
+Both adapters reported Apple M1 Pro Metal. Headless Rune needs explicit registration
+of the Metal WGSL compiler before drawing. The native experiment uses the editor's
+existing wgpu and Vello dependencies. Run the editor with `LWX_GPU_CANVAS=retained`
+to try it, `LWX_GPU_CANVAS=1` for stock Vello, or leave the variable unset for tiny-skia.
+
+The native cache keeps one visible scene encoded in CPU memory, including glyph paths.
+It reprojects the original transforms for each camera position. Vello still uploads
+the streams, rasterizes and allocates the presentation texture every frame. Changes
+to the visible set, document revision, theme or ellipse setting invalidate the cache.
+Drags, grids and visible images still use CPU rendering. The worker drops the cache
+with its GPU resources at rest and skips retention above 8 MiB of stream capacity.
+
+Run the four-way comparison above, then use this paired test on an idle machine.
+
+```sh
+for round in 1 2 3; do
+    first=1 second=retained
+    if [ "$round" = 2 ]; then first=retained second=1; fi
+    for mode in "$first" "$second"; do
+        LWX_GPU_CANVAS="$mode" cargo test --workspace --release --locked canvas_benchmark -- --ignored --nocapture
+    done
+done
+```
+
+Median / p95 in milliseconds. The first four columns are the initial three rounds.
+The final two columns are the paired rerun with identical readback-capable texture
+usage for both native paths. Compare these two columns to isolate the cache effect.
+
+| Drawing | tiny-skia | Vello | Rune CPU | Rune GPU | Paired Vello | Retained Vello |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Diagram 1× | 7.59 / 7.80 | 5.22 / 5.54 | 7.04 / 7.31 | 1.68 / 1.78 | 5.20 / 5.45 | 3.11 / 5.26 |
+| Diagram 2× | 10.34 / 11.20 | 6.97 / 9.21 | 10.89 / 11.35 | 2.89 / 3.01 | 6.82 / 9.11 | 5.54 / 7.79 |
+| Freehand 1× | 1.14 / 1.23 | 2.78 / 2.93 | 1.15 / 1.27 | 0.64 / 1.20 | 1.57 / 2.85 | 1.60 / 2.94 |
+| Freehand 2× | 2.38 / 2.60 | 2.92 / 4.20 | 1.91 / 2.05 | 0.92 / 1.08 | 2.87 / 3.00 | 2.86 / 3.04 |
+| Shapes 1× | 6.96 / 7.23 | 3.08 / 3.21 | 3.47 / 3.69 | 0.92 / 1.66 | 3.07 / 3.18 | 2.92 / 3.03 |
+| Shapes 2× | 12.97 / 13.67 | 4.50 / 4.60 | 5.50 / 5.90 | 1.39 / 1.68 | 4.47 / 4.56 | 4.29 / 4.39 |
+| Text 1× | 3.29 / 3.46 | 3.24 / 3.44 | 3.33 / 3.52 | 0.84 / 1.66 | 3.20 / 3.36 | 2.91 / 3.06 |
+| Text 2× | 5.67 / 6.04 | 4.50 / 4.77 | 4.49 / 4.85 | 1.01 / 1.48 | 4.45 / 4.65 | 4.16 / 4.36 |
+
+Rune GPU won all eight warm cases. Stock Vello on the 2× diagram took 6.97 ms
+on Metal versus 27.21 ms on Linux, while tiny-skia took 10.34 versus 16.02 ms.
+Hardware and drivers differ. The retained path was measured only on the Mac.
+It reduced paired diagram medians by 40% at 1× and 19% at 2×. Freehand showed
+little benefit and substantial between-run variation at 1×.
+
+Median of three separate 160% jumps at 2×, in ms. The native test explicitly
+clears the cache because a zoom alone need not change the visible set.
+
+| Drawing | Retained Vello rebuild | Rune GPU rebuild | Native warm cache bytes |
+| --- | ---: | ---: | ---: |
+| Diagram | 7.76 | 28.78 | 572632 |
+| Freehand | 4.40 | 7.71 | 35632 |
+| Shapes | 4.49 | 4.03 | 139808 |
+| Text | 4.63 | 25.29 | 558904 |
+
+The first 1× diagram draw including pipeline setup took 31.49 ms for retained Vello
+versus 8.01 ms for tiny-skia in the initial comparison. Keep CPU as the default.
+These are redraws, not end-to-end input or presentation measurements.
+
+Across 24 shifted views the retained and fresh Vello encoding streams matched.
+Metal readbacks differed in at most three channels per frame by one level out of
+255, also seen between repeated fresh draws. Rune GPU versus tiny-skia fitted PNG
+mean absolute errors ranged from 0.010% to 0.446%. The native Mac autopilot saved
+an 80 × 60 rectangle while open and switched to CPU for dragging, grid and images.
+
+One macOS `heap -H` sample per mode on the diagram showed 26.1 / 26.3 MB live heap
+and 227.5 / 233.2 MB physical footprint for stock / retained Vello while warm.
+After six idle seconds these fell to 22.8 / 22.5 MB and 60.1 / 58.4 MB.
+These snapshots include unrelated editor and driver allocations. Use the stream
+capacities above for the cache itself.

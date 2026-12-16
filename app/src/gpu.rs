@@ -15,7 +15,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const USAGE: wgpu::TextureUsages = wgpu::TextureUsages::STORAGE_BINDING.union(wgpu::TextureUsages::TEXTURE_BINDING);
 
 pub fn enabled(state: &egui_wgpu::RenderState) -> bool {
-    if std::env::var_os("LWX_GPU_CANVAS").as_deref() != Some("1".as_ref()) {
+    if !matches!(std::env::var("LWX_GPU_CANVAS").as_deref(), Ok("1" | "retained")) {
         return false;
     }
     let adapter = &state.adapter;
@@ -32,11 +32,19 @@ pub struct Drawer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Option<vello::Renderer>,
+    retain: bool,
+    cached: Option<Geometry>,
 }
 
 impl Drawer {
     pub fn new(state: &egui_wgpu::RenderState) -> Self {
-        Self { device: state.device.clone(), queue: state.queue.clone(), renderer: None }
+        Self {
+            device: state.device.clone(),
+            queue: state.queue.clone(),
+            renderer: None,
+            retain: std::env::var("LWX_GPU_CANVAS").as_deref() == Ok("retained"),
+            cached: None,
+        }
     }
 
     pub fn has_resources(&self) -> bool {
@@ -47,6 +55,7 @@ impl Drawer {
     /// lifetime, so a resting canvas can hand that scratch memory back.
     pub fn release_resources(&mut self) {
         self.renderer = None;
+        self.cached = None;
         let _ = self.device.poll(wgpu::PollType::Poll);
     }
 
@@ -56,7 +65,23 @@ impl Drawer {
         view: Transform,
         [width, height]: [u32; 2],
     ) -> Result<Option<wgpu::TextureView>, String> {
-        let Some((scene, background)) = encode(request, view, width, height) else { return Ok(None) };
+        let Some(background) = supported_background(request) else {
+            self.cached = None;
+            return Ok(None);
+        };
+        let mut geometry = self.cached.take().filter(|g| g.matches(request, view, width, height));
+        let fresh;
+        let scene = if self.retain {
+            if geometry.is_none() {
+                geometry = Geometry::new(request, view, width, height);
+            }
+            let Some(g) = geometry.as_mut() else { return Ok(None) };
+            g.project(view)
+        } else {
+            let Some(scene) = encode(request, view, width, height, view) else { return Ok(None) };
+            fresh = scene;
+            &fresh
+        };
 
         // Scope the GPU operations so an unsupported pipeline or failed allocation can use the
         // CPU renderer. wgpu native resolves these error scopes synchronously.
@@ -67,8 +92,9 @@ impl Drawer {
         // A failed backend is discarded by the worker. Leave its error scopes balanced even if
         // Vello or the driver wrapper panics on an invalid GPU resource.
         let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.render(&scene, background, width, height).map(|view| (view, self.queue.submit([])))
+            self.render(scene, background, width, height).map(|view| (view, self.queue.submit([])))
         }));
+        self.cached = geometry.filter(|g| g.bytes() <= 8 * 1024 * 1024);
         let mut error = None;
         for _ in 0..3 {
             error = error.or(vello::util::block_on_wgpu(&self.device, self.device.pop_error_scope()));
@@ -103,7 +129,7 @@ impl Drawer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: FORMAT,
-            usage: USAGE,
+            usage: if cfg!(test) { USAGE | wgpu::TextureUsages::COPY_SRC } else { USAGE },
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -141,14 +167,89 @@ impl Drop for Texture {
     }
 }
 
-fn encode(request: &Request, view: Transform, width: u32, height: u32) -> Option<(vello::Scene, tiny_skia::Color)> {
+// One visible vector scene. Vello still uploads and rasterizes the streams on every frame.
+// Never retain a document snapshot or a presentation texture here.
+struct Geometry {
+    scene_id: u64,
+    theme: excalidraw_render::Theme,
+    hooks: bool,
+    viewport: (Transform, u32, u32),
+    local: Vec<Transform>,
+    scene: vello::Scene,
+}
+
+impl Geometry {
+    fn new(request: &Request, view: Transform, width: u32, height: u32) -> Option<Self> {
+        let scene = encode(request, view, width, height, Transform::identity())?;
+        let local = scene
+            .encoding()
+            .transforms
+            .iter()
+            .map(|t| {
+                let [a, b, c, d] = t.matrix;
+                Transform::from_row(a, b, c, d, t.translation[0], t.translation[1])
+            })
+            .collect();
+        Some(Self {
+            scene_id: request.scene_id,
+            theme: request.options.theme,
+            hooks: excalidraw_render::ellipse_hooks(),
+            viewport: (view, width, height),
+            local,
+            scene,
+        })
+    }
+
+    fn matches(&self, request: &Request, view: Transform, width: u32, height: u32) -> bool {
+        let (old, w, h) = self.viewport;
+        self.scene_id == request.scene_id
+            && self.theme == request.options.theme
+            && self.hooks == excalidraw_render::ellipse_hooks()
+            && request
+                .scene
+                .visible_canvas_items(old, w, h)
+                .map(std::ptr::from_ref)
+                .eq(request.scene.visible_canvas_items(view, width, height).map(std::ptr::from_ref))
+    }
+
+    fn project(&mut self, view: Transform) -> &vello::Scene {
+        // Always start from local coordinates to avoid drift over repeated camera moves.
+        for (out, local) in self.scene.encoding_mut().transforms.iter_mut().zip(&self.local) {
+            let t = view.pre_concat(*local);
+            out.matrix = [t.sx, t.ky, t.kx, t.sy];
+            out.translation = [t.tx, t.ty];
+        }
+        &self.scene
+    }
+
+    fn bytes(&self) -> usize {
+        fn bytes<T>(v: &Vec<T>) -> usize {
+            v.capacity() * size_of::<T>()
+        }
+        let e = self.scene.encoding();
+        bytes(&e.path_tags)
+            + bytes(&e.path_data)
+            + bytes(&e.draw_tags)
+            + bytes(&e.draw_data)
+            + bytes(&e.transforms)
+            + bytes(&e.styles)
+            + bytes(&self.local)
+    }
+}
+
+fn supported_background(request: &Request) -> Option<tiny_skia::Color> {
     // During drags the CPU's small patches are cheaper than drawing the whole GPU texture.
     let theme = request.options.theme;
     let background = request.scene.canvas_background(theme);
     if !request.settled || request.options.grid.is_some() || background.alpha() != 1.0 {
         return None;
     }
-    let items = || request.scene.visible_canvas_items(view, width, height);
+    Some(background)
+}
+
+fn encode(request: &Request, cull: Transform, width: u32, height: u32, view: Transform) -> Option<vello::Scene> {
+    let theme = request.options.theme;
+    let items = || request.scene.visible_canvas_items(cull, width, height);
     if items().any(|item| item.image.is_some()) {
         return None;
     }
@@ -189,7 +290,7 @@ fn encode(request: &Request, view: Transform, width: u32, height: u32) -> Option
             scene.pop_layer();
         }
     }
-    Some((scene, background))
+    Some(scene)
 }
 
 fn affine(t: Transform) -> Affine {
@@ -245,13 +346,24 @@ mod tests {
             options: excalidraw_render::CanvasOptions::default(),
             fresh: true,
         };
-        assert!(encode(&request, Transform::identity(), 64, 64).is_some());
-        assert!(encode(&request, Transform::identity(), 128, 64).is_none());
+        let id = Transform::identity();
+        let mut cache = Geometry::new(&request, id, 64, 64).unwrap();
+        assert!(Geometry::new(&request, id, 128, 64).is_none());
+        assert!(!cache.matches(&request, id, 128, 64));
+        let zoom = Transform::from_scale(1.1, 1.1).post_translate(3., 2.);
+        assert!(cache.matches(&request, zoom, 64, 64));
+        for view in [zoom, id, zoom] {
+            let direct = encode(&request, view, 64, 64, view).unwrap();
+            assert_eq!(cache.project(view).encoding().transforms, direct.encoding().transforms);
+        }
+        request.scene_id += 1;
+        assert!(!cache.matches(&request, id, 64, 64));
+        assert!(supported_background(&request).is_some());
         request.settled = false;
-        assert!(encode(&request, Transform::identity(), 64, 64).is_none());
+        assert!(supported_background(&request).is_none());
         request.settled = true;
         request.options.grid = Some(excalidraw_render::Grid { size: 20.0, step: 5, zoom: 1.0 });
-        assert!(encode(&request, Transform::identity(), 64, 64).is_none());
+        assert!(supported_background(&request).is_none());
     }
 }
 

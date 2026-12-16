@@ -22,6 +22,15 @@ For memory on macOS, record `footprint -p <pid>` and `heap -H <pid>` with the dr
 least six seconds without editing, panning, zooming, resizing or switching tabs and verify that
 the displayed drawing survives GPU scratch cleanup. Zoom once more to check that rendering resumes.
 
+## Retained Vello experiment
+
+Repeat the native checks with `LWX_GPU_CANVAS=retained`. Zoom the diagram repeatedly,
+pan until different elements become visible, then edit and change theme. Check for
+stale geometry or colours. After six idle seconds, zoom again. Run the paired benchmark
+in the [Mac results](../../../../experiments/rune/README.md#apple-m1-pro-results).
+The retained run checks encoded streams and reads back shifted frames at both scales.
+Compare reported channel differences with repeated uncached draws.
+
 ## Rune experiment
 
 Use the [Rune build and comparison instructions](../../../../experiments/rune/README.md).

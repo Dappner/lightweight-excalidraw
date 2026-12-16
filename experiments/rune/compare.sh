@@ -8,7 +8,7 @@ target=$(cargo metadata --manifest-path experiments/rune/Cargo.toml --format-ver
     python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 mkdir -p out/rune
 cpu_vello() {
-    cargo test --workspace --release --locked canvas_benchmark -- --ignored --nocapture
+    LWX_GPU_CANVAS=1 cargo test --workspace --release --locked canvas_benchmark -- --ignored --nocapture
 }
 rune_canvas() {
     "$target/release/lwx-rune" "$1"

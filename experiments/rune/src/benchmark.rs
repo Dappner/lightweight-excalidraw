@@ -84,6 +84,9 @@ impl Canvas<'_> {
 pub fn run(cpu_only: bool) -> Result<(), String> {
     let label = if cpu_only { "RuneCPU" } else { "RuneGPU" };
     let mut hardware = (!cpu_only).then(|| {
+        // Headless runs bypass the application compositor builder's compiler setup.
+        #[cfg(target_os = "macos")]
+        wgpu::register_metal_wgsl_compiler();
         let gpu = Gpu::headless();
         let info = gpu.adapter.get_info();
         println!("{} {:?} {} {}", info.name, info.backend, info.driver, info.driver_info);
