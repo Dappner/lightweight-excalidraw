@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+bytemuck = "=1.25.2"
 excalidraw-render = { path = "../../crates/render" }
 excalidraw-edit = { path = "../../crates/edit" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573", default-features = false, features = ["cpu-boot", "x11", "embedded-sans", "metal-backend", "png"] }
@@ -16,3 +17,10 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6ed
 wgpu = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
+
+# Rune compiles the canvas compositor's custom WGSL on Metal.
+[target.'cfg(target_os = "macos")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573", default-features = false, features = ["metal-wgsl-compiler"] }
+
+[build-dependencies]
+naga = { version = "=30.0.1", features = ["wgsl-in", "spv-out"] }

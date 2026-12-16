@@ -7,10 +7,45 @@ use excalidraw_render::{
     tiny_skia::{self, PathSegment, Transform},
 };
 
-/// Convert the visible canvas items of `scene` under `view` into the canvas background colour and
-/// a Rune shape in point units. `width` and `height` describe the canvas size used for culling,
-/// matching `Scene::visible_canvas_items`.
-pub fn paint(scene: &excalidraw_render::Scene, view: Transform, width: u32, height: u32) -> (rune::Color, rune::Shape) {
+use super::State;
+
+/// One overscanned viewport. Rebuild on edits, large zoom changes or leaving the padded region.
+pub struct Geometry {
+    revision: u64,
+    pub generation: u64,
+    base: Transform,
+    size: (f32, f32),
+    pub background: rune::Color,
+    pub shape: rune::LiveShape,
+}
+
+impl Geometry {
+    pub fn new(s: &State, generation: u64) -> Self {
+        let base = s.transform();
+        let size = s.viewport.get();
+        let (background, shape) = paint(&s.scene, base, size);
+        Self { revision: s.doc.revision(), generation, base, size, background, shape: rune::LiveShape::new(shape) }
+    }
+
+    pub fn camera(&self, s: &State) -> [f32; 3] {
+        let k = s.zoom / self.base.sx;
+        [k, s.pan[0] - self.base.tx * k, s.pan[1] - self.base.ty * k]
+    }
+
+    pub fn covers(&self, s: &State) -> bool {
+        let [k, x, y] = self.camera(s);
+        let (w, h) = self.size;
+        let (vw, vh) = s.viewport.get();
+        self.revision == s.doc.revision()
+            && (0.67..=1.5).contains(&k)
+            && x <= 0.5 * w * k
+            && y <= 0.5 * h * k
+            && x + 1.5 * w * k >= vw
+            && y + 1.5 * h * k >= vh
+    }
+}
+
+fn paint(scene: &excalidraw_render::Scene, view: Transform, (w, h): (f32, f32)) -> (rune::Color, rune::Shape) {
     let bg = scene.canvas_background(Theme::Light).to_color_u8();
     let background = rune::Color::srgba_u8(bg.red(), bg.green(), bg.blue(), bg.alpha());
     let zoom = view.sx.hypot(view.ky);
@@ -20,7 +55,22 @@ pub fn paint(scene: &excalidraw_render::Scene, view: Transform, width: u32, heig
         return (background, shape);
     }
 
-    for item in scene.visible_canvas_items(view, width, height) {
+    // Large unrotated solid panels are a single rounded box instead of hundreds
+    // of overlapping triangle bounds. Keep the seeded sketch outline unchanged.
+    let panels: std::collections::HashMap<_, _> = scene
+        .elements
+        .iter()
+        .filter(|e| {
+            !e.is_deleted
+                && e.kind == "rectangle"
+                && e.angle == 0.
+                && e.fill_style == "solid"
+                && e.width * e.height >= 100_000.
+        })
+        .map(|e| (e.id.as_str(), e))
+        .collect();
+    let padded = view.post_translate(w * 0.5, h * 0.5);
+    for item in scene.visible_canvas_items(padded, (2. * w).ceil() as u32, (2. * h).ceil() as u32) {
         let opacity = if item.opacity.is_finite() { item.opacity.clamp(0.0, 1.0) } else { 0.0 };
         if opacity <= 0.0 {
             continue;
@@ -33,14 +83,27 @@ pub fn paint(scene: &excalidraw_render::Scene, view: Transform, width: u32, heig
                 continue;
             }
 
+            if let (Some((color, _)), Some(e)) = (fill, panels.get(item.id.as_ref())) {
+                let radius = excalidraw_render::corner_radius(e.width.min(e.height), e) as f32 * zoom;
+                shape = shape.rounded_rect(
+                    [transform.tx, transform.ty, e.width as f32 * zoom, e.height as f32 * zoom],
+                    radius,
+                    color_with_opacity(color, opacity),
+                );
+                if stroke.is_none() {
+                    continue;
+                }
+            }
             let path = convert_path(&styled.path, transform);
 
-            if let Some((color, rule)) = fill {
+            if let Some((color, rule)) = fill
+                && !panels.contains_key(item.id.as_ref())
+            {
                 let rule = match rule {
                     tiny_skia::FillRule::Winding => rune::FillRule::NonZero,
                     tiny_skia::FillRule::EvenOdd => rune::FillRule::EvenOdd,
                 };
-                shape = shape.fill_path_with(&path, rule, color_with_opacity(color, opacity));
+                shape = shape.fill_area(&rune::Area::new(&path, rule), color_with_opacity(color, opacity));
             }
 
             if let Some(stroke) = stroke {

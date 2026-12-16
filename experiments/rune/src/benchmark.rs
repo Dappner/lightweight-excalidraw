@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use rune::{
     Env, Runtime,
+    compose::{Compositor, Frame},
     render::{
         Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer,
         cpu_boot::{CpuPainter, Scene, Target},
@@ -10,11 +11,33 @@ use rune::{
     wgpu,
 };
 
-use super::{SIZE, State, view};
+use super::{SIZE, State, project::Projector, view};
 
 enum Canvas<'a> {
     Cpu { painter: Box<CpuPainter>, pixels: Vec<u8> },
-    Gpu { gpu: &'a Gpu, renderer: &'a mut Renderer, target: Offscreen },
+    Gpu { projector: Box<Projector>, gpu: &'a Gpu, renderer: &'a mut Renderer, target: Offscreen },
+}
+
+fn project(projector: &mut Projector, gpu: &Gpu, renderer: &mut Renderer, target: &Offscreen, rt: &mut Runtime<State>) {
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    projector.render(&mut Frame {
+        device: &gpu.device,
+        queue: &gpu.queue,
+        encoder: &mut encoder,
+        target: &target.view,
+        format: target.format(),
+        size: (target.width, target.height),
+        dt: 1. / 60.,
+        update_ms: 0.,
+        rt,
+        ui: renderer,
+    });
+    target.copy(&mut encoder);
+    gpu.queue.submit([encoder.finish()]);
+    if let Some(e) = rune::task::block_on(scope.pop()) {
+        panic!("{e}");
+    }
 }
 
 impl Canvas<'_> {
@@ -29,8 +52,8 @@ impl Canvas<'_> {
                     .paint(&scene, &mut Target::new(pixels, size.0, size.1))
                     .map_err(|reason| format!("Rune CPU needs a GPU: {reason:?}"))?;
             }
-            Self::Gpu { gpu, renderer, target } => {
-                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
+            Self::Gpu { projector, gpu, renderer, target } => {
+                project(projector, gpu, renderer, target, rt);
                 gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             }
         }
@@ -49,9 +72,9 @@ impl Canvas<'_> {
                 }
                 Ok(pixels)
             }
-            Self::Gpu { gpu, renderer, target } => {
+            Self::Gpu { mut projector, gpu, renderer, target } => {
                 let capture = target.with_readback(&gpu.device);
-                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &capture, rt);
+                project(&mut projector, gpu, renderer, &capture, rt);
                 Ok(capture.read(&gpu.device))
             }
         }
@@ -71,7 +94,8 @@ pub fn run(cpu_only: bool) -> Result<(), String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for fixture in ["diagram", "shapes", "text", "freedraw"] {
         for scale in [1., 2.] {
-            let state = State::open(root.join(format!("tests/fixtures/synthetic/{fixture}.excalidraw")))?;
+            let mut state = State::open(root.join(format!("tests/fixtures/synthetic/{fixture}.excalidraw")))?;
+            state.project = !cpu_only;
             let mut rt = Runtime::new(state, view, SIZE, Env::new(false, scale));
             rt.set_srgb_blend(hardware.as_ref().is_none_or(|(_, renderer)| renderer.srgb_blend()));
             let (width, height) = ((SIZE.0 * scale) as u32, (SIZE.1 * scale) as u32);
@@ -82,7 +106,7 @@ pub fn run(cpu_only: bool) -> Result<(), String> {
             let mut canvas = if let Some((gpu, renderer)) = &mut hardware {
                 // Keep staging copies and PNG encoding out of the timing loop.
                 let target = Offscreen::from_texture(Offscreen::new(&gpu.device, width, height).into_texture());
-                Canvas::Gpu { gpu, renderer, target }
+                Canvas::Gpu { projector: Default::default(), gpu, renderer, target }
             } else {
                 // Match Rune's desktop painter_threads limit.
                 let threads = std::thread::available_parallelism().map_or(4, usize::from).min(12);
@@ -91,9 +115,11 @@ pub fn run(cpu_only: bool) -> Result<(), String> {
                     pixels: vec![0; (width * height * 4) as usize],
                 }
             };
-            for i in 0..65 {
+            let mut rebuild = 0.;
+            for i in 0..66 {
                 rt.state.fit();
-                let factor = 1. + (i % 20) as f32 * 0.01;
+                // The last frame deliberately crosses the geometry cache boundary.
+                let factor = if i == 65 { 1.6 } else { 1. + (i % 20) as f32 * 0.01 };
                 rt.state.zoom *= factor;
                 for (p, c) in rt.state.pan.iter_mut().zip([SIZE.0 / 2., SIZE.1 / 2.]) {
                     *p = c + (*p - c) * factor;
@@ -104,13 +130,15 @@ pub fn run(cpu_only: bool) -> Result<(), String> {
                 let prepared = start.elapsed().as_secs_f32() * 1000.;
                 canvas.draw(&mut rt, (width, height))?;
                 let ms = start.elapsed().as_secs_f32() * 1000.;
-                if i >= 5 {
+                if i == 65 {
+                    rebuild = ms;
+                } else if i >= 5 {
                     times.push(ms);
                     prepare.push(prepared);
                     paint.push(ms - prepared);
                 }
                 if progress.elapsed().as_secs() >= 10 {
-                    eprintln!("{fixture} {scale}x frame {} / 65", i + 1);
+                    eprintln!("{fixture} {scale}x frame {} / 66", i + 1);
                     progress = Instant::now();
                 }
             }
@@ -127,6 +155,7 @@ pub fn run(cpu_only: bool) -> Result<(), String> {
             rt.state.fit();
             rt.invalidate();
             rt.frame(1. / 60.);
+            println!("  160% zoom with geometry rebuild={rebuild:.3} ms");
             let pixels = canvas.capture(&mut rt, (width, height))?;
             assert!(pixels.chunks_exact(4).any(|p| p != &pixels[..4]), "blank render");
             let out = root.join(format!("out/rune/{fixture}-{scale}x.png"));

@@ -2,6 +2,7 @@
 mod benchmark;
 mod input;
 mod paint;
+mod project;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -18,6 +19,8 @@ struct State {
     pan: [f32; 2],
     input: input::Input,
     path: PathBuf,
+    project: bool,
+    cache: std::cell::RefCell<Option<paint::Geometry>>,
     viewport: std::cell::Cell<(f32, f32)>,
 }
 
@@ -28,8 +31,17 @@ impl State {
         if doc.elements().iter().any(|e| !e.is_deleted && matches!(e.kind.as_str(), "image" | "frame")) {
             return Err("This Rune experiment supports vector drawings without images or frames".into());
         }
-        let mut state =
-            Self { scene, doc, path, input: Default::default(), zoom: 1., pan: [0.; 2], viewport: SIZE.into() };
+        let mut state = Self {
+            project: false,
+            cache: Default::default(),
+            scene,
+            doc,
+            path,
+            input: Default::default(),
+            zoom: 1.,
+            pan: [0.; 2],
+            viewport: SIZE.into(),
+        };
         state.fit();
         Ok(state)
     }
@@ -53,8 +65,28 @@ impl State {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
     s.viewport.set((w, h));
-    let (background, shape) = paint::paint(&s.scene, s.transform(), w.ceil() as u32, h.ceil() as u32);
-    el().key("canvas").w_full().h_full().fill(background).shape(shape).on_drag(input::drag)
+    let mut cache = s.cache.borrow_mut();
+    if cache.as_ref().is_none_or(|g| !g.covers(s)) {
+        let generation = cache.as_ref().map_or(1, |g| g.generation + 1);
+        *cache = Some(paint::Geometry::new(s, generation));
+    }
+    let g = cache.as_ref().unwrap();
+    let root = el().key("canvas").w_full().h_full().on_drag(input::drag);
+    if s.project {
+        // Keep the instance stream in its original coordinates. The compositor moves it.
+        return root.pixel_snap(false).live_shape(&g.shape);
+    }
+    let [k, x, y] = g.camera(s);
+    root.fill(g.background).child(
+        el().w_full()
+            .h_full()
+            .pixel_snap(false)
+            .origin(0., 0.)
+            .scale(k)
+            .offset(x, y)
+            .motion(rune::Spring::NONE)
+            .live_shape(&g.shape),
+    )
 }
 
 fn main() -> Result<(), String> {
@@ -68,7 +100,13 @@ fn main() -> Result<(), String> {
     } else {
         (arg, rune::CpuFirst::Off)
     };
-    app(State::open(path.into())?).cpu_first(mode).run();
+    let mut state = State::open(path.into())?;
+    state.project = matches!(mode, rune::CpuFirst::Off);
+    if state.project {
+        app(state).cpu_first(mode).compositor(project::Projector::default()).run();
+    } else {
+        app(state).cpu_first(mode).run();
+    }
     Ok(())
 }
 
@@ -82,6 +120,20 @@ fn app(state: State) -> rune::App<State> {
 mod tests {
     use super::*;
     use rune::{Env, Key, KeyEvent};
+
+    #[test]
+    fn camera_reuses_geometry_until_zoom_or_pan_leaves_cache() {
+        let state = State::open("../../tests/fixtures/synthetic/text.excalidraw".into()).unwrap();
+        let mut rt = app(state).headless_runtime(SIZE, Env::new(false, 1.));
+        rt.frame(0.);
+        for (zoom, pan, expected) in [(1.2, 20., 1), (1.4, 0., 2), (1., SIZE.0, 3)] {
+            rt.state.zoom *= zoom;
+            rt.state.pan[0] += pan;
+            rt.invalidate();
+            rt.frame(0.);
+            assert_eq!(rt.state.cache.borrow().as_ref().unwrap().generation, expected);
+        }
+    }
 
     #[test]
     fn draw_and_undo_through_rune() {
@@ -98,6 +150,7 @@ mod tests {
         rt.pointer_up(480., 460.);
         rt.frame(0.);
         assert_eq!(rt.state.doc.elements().len(), count + 1);
+        assert!(rt.state.cache.borrow().as_ref().unwrap().generation > 1);
         let rect = rt.state.doc.elements().last().unwrap();
         assert_eq!(rect.kind, "rectangle");
         assert!((rect.width * rt.state.zoom as f64 - 80.).abs() < 2.);

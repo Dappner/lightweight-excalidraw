@@ -34,6 +34,9 @@ Also run `lwx-rune --bench-cpu` with that setting and check all eight RuneCPU re
    Check that the file contains one live 80 × 60 rectangle while the window remains open.
 2. Drag the top edge 40 right and 20 down. Save again and verify that only the position
    changed geometrically. Undo, save and check that the old position returned.
-3. Run the comparison script on an idle hardware GPU. Inspect both adapter lines, all
-   32 summary rows and the three PNGs per case in `out/rune`. Compare arrow labels, text holes,
+3. Press + once, then pan 120 right and 80 down from empty space. The rectangle
+   should grow by 25% and follow the pan. Press + again to cross the cache limit.
+   Check that the rectangle grows again without disappearing or duplicating. Press 0 to fit.
+4. Run the comparison script on an idle hardware GPU. Inspect both adapter lines, all
+   160% zoom rebuild timings, 32 summary rows and the three PNGs per case in `out/rune`. Compare arrow labels, text holes,
    freehand curves, dashed strokes and transparent fills at both scales.
