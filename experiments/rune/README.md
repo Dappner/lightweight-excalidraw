@@ -312,3 +312,41 @@ the edit API. It verifies one changed mesh slot, compares the readback with a
 fresh reconstruction, checks CPU fallback during the drag, and repeats the
 rebuild comparison in dark mode. These checks do not establish parity across
 all documents, graphics drivers or embedded content.
+
+### How drawing size affects the presets on the M1 Pro
+
+The following runs used the release editor at 6c173a6. Each tile repeats
+the same 137 vector elements with fresh IDs and remapped bindings. The
+overview starts at fit, subject to the editor's minimum zoom. Detail starts
+12 zoom steps closer, approximately 14.6× the overview scale. The timed
+sequence alternates between two nearby zoom levels. It tests camera reuse
+and excludes initial opening and navigation to the detail view.
+
+```sh
+python3 experiments/rune/presets.py --side 2 --rounds 1
+python3 experiments/rune/presets.py --side 3 --rounds 1
+python3 experiments/rune/presets.py --side 8 --rounds 1 --interval 0.35
+python3 experiments/rune/presets.py --side 8 --rounds 1 --interval 0.35 --steps 12
+```
+
+One sample per cell, so small differences can be noise. Each cell gives
+**active MB / idle MB / process CPU seconds**. Compare across each row.
+The 8×8 runs used 350 ms pauses because at 150 ms Performance only
+reported 22 renders by the zoom marker in the overview. All tabulated
+runs reported 24. Footprints are snapshots, not peaks.
+
+| Elements and view | Low memory | Balanced | Performance | Performance backend during zoom |
+| --- | --- | --- | --- | --- |
+| 548 overview | 47.9 / 45.5 / 1.92 | 49.5 / 47.2 / 1.95 | 67.3 / 52.8 / 0.38 | GPU |
+| 1,233 overview | 57.5 / 57.3 / 2.19 | 59.0 / 56.7 / 1.98 | 77.8 / 63.2 / 0.47 | GPU |
+| 8,768 overview | 162.2 / 159.9 / 6.63 | 163.1 / 161.1 / 6.44 | 163.7 / 161.4 / 7.63 | CPU fallback |
+| 8,768 detail | 163.1 / 160.9 / 0.83 | 164.1 / 162.8 / 1.14 | 178.7 / 166.3 / 0.56 | GPU after CPU overview |
+
+The 16 MiB limit applies to retained geometry. Other allocations contribute
+to the total footprint. The overview fell back to CPU and used 18% more
+process CPU time than Balanced. The direct path retries mesh construction
+each time a view fails to fit. Worker timing starts over at CPU fallback,
+so it misses that preparation cost. The process measurement includes it.
+In the same document, the detail view spent 51% less CPU time with the GPU.
+The logs show the backend change during initial navigation. These examples
+do not establish a universal element threshold or predict image-heavy files.
