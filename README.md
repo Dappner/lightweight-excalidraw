@@ -49,27 +49,22 @@ texture. An embedded image is held at the size it is drawn at and dropped when i
 a file's data is held once. An 11 MB drawing of twelve 1440x900 screenshots, fitted in the window,
 takes 17 MB of heap (11 MB of it the file's own data) and its first frame 80 ms.
 
-Settings → **Canvas rendering** takes effect immediately and is saved across launches.
-It changes only the editor canvas. PNG and SVG exports use the same renderer in every mode.
+### Automatic canvas acceleration
 
-| Preset | Behavior |
-| --- | --- |
-| Low memory | CPU drawing with a 16-point pan margin. Drops cached rasterized elements and offscreen decoded images when idle. |
-| Balanced (default) | CPU drawing with a 96-point margin for small pans. Keeps up to 32 MiB of offscreen image pixels at rest. |
-| Performance | Experimental GPU vector rendering with cached meshes. Uses more active memory and falls back to CPU for unsupported content. |
+The editor uses your GPU for vector drawings when the hardware and current view
+support it. Panning and zooming can reuse shapes already on the GPU. There’s
+nothing to configure. The editor releases unused GPU buffers after about six
+seconds at rest and keeps the displayed frame.
 
-For renderer experiments, run `LWX_GPU_CANVAS=1 target/release/lightweight-excalidraw drawing.excalidraw`
-after a release build. Vello rasterizes vector drawings directly into the canvas texture on a
-compatible GPU. Pipeline startup and GPU scratch buffers add overhead, and the app releases the
-scratch memory after about six idle seconds. The experimental canvas uses the CPU rasterizer for
-incremental redraws during drags, drawings with visible images, an active grid or a translucent
-background, and when the GPU backend is unavailable.
+During a drag, the CPU redraws just the changed area after establishing a base
+frame. The CPU also handles images, clipped content, grids, translucent backgrounds
+and views that exceed the GPU budget. The editor remembers a view that was too
+dense and tries again when you zoom further in, move away, resize or edit.
+PNG and SVG export are unchanged. Edge smoothing can differ slightly on screen.
 
-Use `LWX_GPU_CANVAS=retained` for Vello with cached path encoding, or
-`LWX_GPU_CANVAS=direct` for the experimental GPU triangle cache. The latter uses
-four-sample antialiasing and also falls back to CPU for clipped items or large targets.
-Leave the variable unset to follow Settings. See the
-[benchmark instructions and limitations](experiments/rune/README.md#direct-wgpu).
+For troubleshooting, launch with `LWX_GPU_CANVAS=0` to force CPU drawing.
+See [renderer measurements and limitations](experiments/rune/README.md#automatic-canvas-on-apple-m1-pro)
+for the CPU and memory tradeoffs on larger drawings.
 
 ## Install
 

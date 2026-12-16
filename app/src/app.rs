@@ -349,12 +349,11 @@ impl App {
         config.own_drafts.retain(|p| p.exists());
         let mut gallery = Gallery::new(ctx, &recents, crate::config::support_file("thumbnails"));
         gallery.drafts = config.drafts_dir().map(|d| canonical(&d));
-        let rendering = config.settings.rendering;
         let mut app = Self {
             ctx: ctx.clone(),
             config,
             recents,
-            canvas: Canvas::new(ctx, gpu, rendering),
+            canvas: Canvas::new(ctx, gpu),
             tabs: Vec::new(),
             active: 0,
             shown: None,
@@ -1319,7 +1318,6 @@ impl App {
 
     /// Puts the settings into effect: theme, ellipse ends (redrawing what showed them), drafts label.
     fn apply_settings(&mut self, ctx: &Context) {
-        self.canvas.set_rendering(ctx, self.config.settings.rendering);
         ctx.set_theme(self.config.settings.appearance.theme());
         if excalidraw_render::ellipse_hooks() != self.config.settings.ellipse_hooks {
             excalidraw_render::set_ellipse_hooks(self.config.settings.ellipse_hooks);

@@ -1,4 +1,4 @@
-"""Profile real macOS canvas zooms with each saved rendering preset, in rotating order."""
+"""Profile real macOS canvas zooms with automatic rendering and forced CPU, in rotating order."""
 import argparse
 import json
 import os
@@ -11,7 +11,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "out/direct"
-MODES = ["low_memory", "balanced", "performance"]
+MODES = ["cpu", "auto"]
 
 
 def cpu(pid):
@@ -50,12 +50,12 @@ def run(folder, mode, binary, data, args):
     script.write_text("pause 1.5\n" + "key Equals cmd\npause 0.35\n" * steps + "stats startup\n" +
                       f"key Equals cmd\npause {interval}\nkey Minus cmd\npause {interval}\n" * 12 +
                       "pause 0.25\nstats zoom\npause 6.5\nstats idle\npause 1\nquit\n")
-    config = folder / "config.json"
-    config.write_text(json.dumps({"settings": {"rendering": mode}}))
     drawing = folder / "diagram.excalidraw"
     drawing.write_bytes(data)
     env = dict(os.environ, LIGHTWEIGHT_EXCALIDRAW_CONFIG_DIR=str(folder), LWX_AUTOPILOT=str(script))
     env.pop("LWX_GPU_CANVAS", None)
+    if mode == "cpu":
+        env["LWX_GPU_CANVAS"] = "0"
     log = folder / "app.log"
     with log.open("w") as stream:
         proc = subprocess.Popen([binary, drawing], env=env, stdout=stream, stderr=stream)
@@ -81,10 +81,10 @@ def run(folder, mode, binary, data, args):
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait()
-    assert json.loads(config.read_text())["settings"]["rendering"] == mode
+    assert drawing.read_bytes() == data
     trace = log.read_text()
     transitions = re.findall(r"Canvas renderer: (.*)", trace)
-    if mode == "performance":
+    if mode == "auto":
         if args.side == 1 and not steps:
             assert "GPU (direct wgpu)" in transitions, trace
         assert transitions, trace
@@ -108,7 +108,7 @@ if __name__ == "__main__":
         parser.error("expected positive side, interval and rounds, nonnegative steps")
     data = diagram(args.side)
     OUT.mkdir(exist_ok=True, parents=True)
-    folder = Path(tempfile.mkdtemp(dir=OUT, prefix="presets-"))
+    folder = Path(tempfile.mkdtemp(dir=OUT, prefix="canvas-"))
     print(folder, flush=True)
     binary = ROOT / "target/release/lightweight-excalidraw"
     results = {mode: [] for mode in MODES}

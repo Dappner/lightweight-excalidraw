@@ -109,8 +109,7 @@ measured together, so the results do not isolate each optimization’s contribut
 
 The 2× diagram jump to 160% took 41.92 ms on Rune GPU (median of three rebuilds).
 It also changes the visible area, so the difference is not a pure measure of cache cost.
-Edits invalidate this cache. Keep the existing tiny-skia editor as the default until
-editing, fidelity and memory on representative documents justify a change.
+Edits invalidate this cache. Rune remains isolated from the production app.
 
 For the CPU benchmark, the largest sampled live heap grew from 64.88 to 65.65 MB
 under gperftools. These samples exclude GPU memory and can miss short-lived peaks.
@@ -122,7 +121,7 @@ of full scale in ImageMagick mean absolute error. Background pixels dilute local
 Both adapters reported Apple M1 Pro Metal. Headless Rune needs explicit registration
 of the Metal WGSL compiler before drawing. The native experiment uses the editor's
 existing wgpu and Vello dependencies. Run the editor with `LWX_GPU_CANVAS=retained`
-to try it, `LWX_GPU_CANVAS=1` for stock Vello, or leave the variable unset to follow the saved preset (Balanced by default).
+to try it, `LWX_GPU_CANVAS=1` for stock Vello, or leave the variable unset for automatic direct wgpu with CPU fallback.
 
 The native cache keeps one visible scene encoded in CPU memory, including glyph paths.
 It reprojects the original transforms for each camera position. Vello still uploads
@@ -175,7 +174,7 @@ clears the cache because a zoom alone need not change the visible set.
 | Text | 4.63 | 25.29 | 558904 |
 
 The first 1× diagram draw including pipeline setup took 31.49 ms for retained Vello
-versus 8.01 ms for tiny-skia in the initial comparison. Keep CPU as the default.
+versus 8.01 ms for tiny-skia in the initial comparison. Vello remains opt-in.
 These are redraws, not end-to-end input or presentation measurements.
 
 Across 24 shifted views the retained and fresh Vello encoding streams matched.
@@ -271,7 +270,7 @@ and 18.7 MB for direct wgpu while warm. Physical footprints were 237.6 and 99.6 
 falling to 60.6 and 55.9 MB after idle cleanup. These are single editor samples,
 not isolated GPU allocation counts. The window was zoomed again after cleanup.
 
-### Native editor presets on Apple M1 Pro
+### Historical editor presets on Apple M1 Pro
 
 The initial window figures at 64863d4 are withdrawn. Injected Cmd+= and Cmd+−
 bypassed the AppKit menu and changed egui's UI scale. The revised autopilot sends
@@ -279,7 +278,8 @@ these keys through the editor's native zoom commands. A diagnostic run alternate
 between 0.954 and 1.193 canvas scale while the 2072 × 1188 target stayed fixed.
 The earlier offscreen comparisons used explicit transforms and are unaffected.
 
-Run `cargo build --workspace --release --locked`, then `python3 experiments/rune/presets.py`.
+The preset UI was removed. To reproduce this historical comparison use revision 6b9e791,
+run `cargo build --workspace --release --locked`, then `python3 experiments/rune/presets.py`.
 The script launches each preset three times in rotating order with separate
 profiles and copies of the synthetic diagram. Each run issues 12 pairs of zoom
 commands separated by 150 ms pauses. Process CPU time is the change in macOS
@@ -315,7 +315,7 @@ all documents, graphics drivers or embedded content.
 
 ### How drawing size affects the presets on the M1 Pro
 
-The following runs used the release editor at 6c173a6. Each tile repeats
+The following runs used the release editor at 6c173a6 and the script at 6b9e791. Each tile repeats
 the same 137 vector elements with fresh IDs and remapped bindings. The
 overview starts at fit, subject to the editor's minimum zoom. Detail starts
 12 zoom steps closer, approximately 14.6× the overview scale. The timed
@@ -350,3 +350,39 @@ so it misses that preparation cost. The process measurement includes it.
 In the same document, the detail view spent 51% less CPU time with the GPU.
 The logs show the backend change during initial navigation. These examples
 do not establish a universal element threshold or predict image-heavy files.
+
+## Automatic canvas on Apple M1 Pro
+
+The editor now selects direct wgpu automatically on compatible hardware.
+`LWX_GPU_CANVAS=0` forces CPU drawing. The worker remembers the last rejected
+camera without retaining its scene or failed mesh. It skips another build for
+nearby views of the same size and revision within the region and scale limits
+above. A substantial move or zoom, resize, edit, theme change or change to
+ellipse hooks allows another attempt. Worker timing now includes failed GPU
+preparation before CPU drawing.
+
+Run these commands on macOS after a locked release build. Omit `--rounds 1`
+for three alternating runs. Each run checks that the input file stays unchanged.
+
+```sh
+python3 experiments/rune/canvas.py --side 3 --rounds 1
+python3 experiments/rune/canvas.py --side 8 --interval 0.35 --rounds 1
+python3 experiments/rune/canvas.py --side 8 --interval 0.35 --steps 12 --rounds 1
+```
+
+Each pair below shows **forced CPU → automatic**. These are single runs of
+24 zoom commands in the release editor on Metal. The 1,233-element case
+used 150 ms pauses. The 8,768-element cases used 350 ms. Active and idle
+measurements are physical footprint snapshots after zoom and 6.5 seconds later.
+
+| View | Automatic path | CPU seconds | Active MB | Idle MB | Worker median ms |
+| --- | --- | --- | --- | --- | --- |
+| 1,233 overview | GPU | 2.07 → 0.46 | 59.2 → 77.9 | 56.9 → 63.4 | 36.89 → 10.80 |
+| 8,768 overview | CPU | 6.87 → 6.72 | 161.8 → 163.0 | 160.7 → 161.7 | 119.13 → 115.52 |
+| 8,768 detail | GPU | 1.08 → 0.52 | 163.8 → 177.5 | 161.6 → 168.4 | 9.41 → 2.92 |
+
+The earlier 18% CPU penalty in the dense overview did not recur. Treat the small
+remaining difference as inconclusive. Zooming in restored GPU rendering before
+measurement began. CPU time fell by 52–78% in the two accelerated cases at a
+cost of 13.7–18.7 MB of active memory. These figures exclude initial preparation
+and do not predict energy use, peak memory, other GPUs or image-heavy files.

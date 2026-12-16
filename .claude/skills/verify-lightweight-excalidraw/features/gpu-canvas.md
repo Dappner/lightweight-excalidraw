@@ -1,24 +1,18 @@
 # GPU vector canvas
 
-Build with `cargo build --workspace --release`. Launch the native app with `LWX_GPU_CANVAS=1`
-and a scratch drawing. The render worker prints `Canvas renderer: GPU (Vello)` once a vector
-frame has been drawn. Use `shapes.excalidraw` and `diagram.excalidraw` under `tests/fixtures/synthetic`
-to check rough strokes, fills, text and arrows against a second run with the switch off.
-
-## Presets
-
-With a fresh profile and LWX_GPU_CANVAS unset, open Settings with Cmd+, or Ctrl+,.
-Balanced should be selected. Switch to Low memory, Performance and back while
-a drawing is open. Check the drawing, pan, zoom and undo history survive. Close
-and reopen the app on each preset and check the selection persisted. Repeat
-the draw and grid checks below with Performance on a supported GPU.
+Build with `cargo build --workspace --release --locked`. Leave `LWX_GPU_CANVAS`
+unset and open a scratch copy of the synthetic diagram. Look for
+`Canvas renderer: GPU (direct wgpu)` on compatible hardware. Compare
+against a second run with `LWX_GPU_CANVAS=0` for forced CPU rendering.
 
 On macOS, scripted Cmd+= and Cmd+− go through the canvas zoom commands. Use
 `pause 0.15` to allow event-driven repainting between steps and `wait 0.15`
 to force continuous repaints. `LWX_GPU_TIMINGS=1` logs canvas size, zoom,
 submission and completion waits. Confirm only zoom changes in a fixed window.
-Run `python3 experiments/rune/presets.py` after a locked workspace release build
-to compare the three presets with scratch files and fresh profiles.
+Run `python3 experiments/rune/canvas.py` after a locked workspace release build
+to compare automatic rendering and forced CPU with fresh profiles. Repeat
+with `--side 8 --interval 0.35` to exercise dense overview fallback and then
+add `--steps 12` to check GPU recovery. Confirm all 24 zooms complete.
 
 ## Draw and switch rendering paths
 
@@ -46,7 +40,7 @@ in the [Mac results](../../../../experiments/rune/README.md#apple-m1-pro-results
 The retained run checks encoded streams and reads back shifted frames at both scales.
 Compare reported channel differences with repeated uncached draws.
 
-## Direct wgpu experiment
+## Direct wgpu verification
 
 Repeat the draw, grid, image and idle checks with `LWX_GPU_CANVAS=direct`.
 Look for `Canvas renderer: GPU (direct wgpu)` before and after dragging. Check

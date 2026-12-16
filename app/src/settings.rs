@@ -5,7 +5,7 @@ use std::path::Path;
 
 use eframe::egui::{Align2, Context, Id, Margin, Modal, Rect, ScrollArea, Sense, Ui, pos2, vec2};
 
-use crate::config::{Appearance, Rendering, Settings};
+use crate::config::{Appearance, Settings};
 use crate::theme::Palette;
 use crate::ui::chrome::{self, Button, Checkbox, Segmented};
 use crate::ui::{CONTROL_HEIGHT, TEXT_BODY, TEXT_SMALL, TEXT_TITLE, body, semibold};
@@ -32,8 +32,6 @@ pub struct Output {
     /// Where the Appearance control was laid out (on screen or scrolled off it).
     #[cfg(test)]
     pub appearance: Option<Rect>,
-    #[cfg(test)]
-    pub rendering: Option<Rect>,
     /// Where the close button is.
     #[cfg(test)]
     pub close_button: Option<Rect>,
@@ -98,25 +96,6 @@ pub fn show(
                         settings.drafts_folder = None;
                         out.changed = true;
                     }
-                }
-            });
-
-            let hint = match settings.rendering {
-                Rendering::LowMemory => "Draws less beyond the canvas edges. Panning may need more redraws.",
-                Rendering::Balanced => "Keeps nearby content ready for panning and draws on the CPU.",
-                Rendering::Performance => "Caches vectors on the GPU when supported. Uses more memory.",
-            };
-            section(ui, "Canvas rendering", Some(hint), |ui| {
-                let options = [
-                    (Rendering::LowMemory, "Low memory"),
-                    (Rendering::Balanced, "Balanced"),
-                    (Rendering::Performance, "Performance"),
-                ];
-                let response = ui.add(Segmented::new(&mut settings.rendering, &options));
-                out.changed |= response.changed();
-                #[cfg(test)]
-                {
-                    out.rendering = Some(response.rect);
                 }
             });
 
@@ -215,45 +194,14 @@ mod tests {
     }
 
     #[test]
-    fn rendering_segments_apply_on_click() {
-        let ctx = Context::default();
-        crate::ui::install_fonts(&ctx);
-        let size = vec2(1280., 900.);
-        let rect = lay_out(&ctx, size, 0.).rendering.unwrap();
-        let mut settings = Settings::default();
-        for (segment, mode) in [(0, Rendering::LowMemory), (2, Rendering::Performance), (1, Rendering::Balanced)] {
-            let pos = pos2(rect.left() + (segment as f32 + 0.5) * rect.width() / 3., rect.center().y);
-            let mut changed = false;
-            for pressed in [true, false] {
-                let raw = RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), size)),
-                    events: vec![
-                        Event::PointerMoved(pos),
-                        Event::PointerButton {
-                            pos,
-                            button: eframe::egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: Modifiers::NONE,
-                        },
-                    ],
-                    ..Default::default()
-                };
-                let _ = ctx
-                    .run(raw, |ctx| changed |= show(ctx, &crate::theme::palette(false), &mut settings, None).changed);
-            }
-            assert!(changed);
-            assert_eq!(settings.rendering, mode);
-        }
-    }
-
-    #[test]
     fn the_dialog_is_its_full_size_when_it_fits_and_scrolls_when_it_does_not() {
         let ctx = Context::default();
         crate::ui::install_fonts(&ctx);
         let big = lay_out(&ctx, vec2(1280.0, 900.0), 0.0);
         let rect = big.rect.unwrap();
-        assert_eq!(rect.width(), WIDTH + 56.0 + 2.0);
-        assert!(rect.contains_rect(big.rendering.unwrap()));
+        // The size it had before it could scroll: 600 wide in its margins and ring, every
+        // section showing.
+        assert_eq!(rect.size(), vec2(WIDTH + 56.0 + 2.0, 544.0));
         assert!(rect.contains_rect(big.appearance.unwrap()));
 
         let ctx = Context::default();

@@ -16,7 +16,6 @@ use eframe::egui::{
 use excalidraw_edit::{Document, LinkTarget, Modifiers, Point, ZOrder};
 use excalidraw_render::{CanvasOptions, Grid, Scene, Theme};
 
-use crate::config::Rendering;
 use crate::context_menu::{self, Action, ContextMenu};
 use crate::editor::{Command, Cursor, Editor};
 use crate::frame_name;
@@ -54,7 +53,6 @@ impl Texture {
 pub struct Canvas {
     pub view: View,
     renderer: Renderer,
-    rendering: Rendering,
     texture: Option<Texture>,
     gpu: Option<egui_wgpu::RenderState>,
     /// The request the texture was drawn for.
@@ -105,11 +103,10 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub fn new(ctx: &Context, gpu: Option<&egui_wgpu::RenderState>, rendering: Rendering) -> Self {
+    pub fn new(ctx: &Context, gpu: Option<&egui_wgpu::RenderState>) -> Self {
         Self {
             view: View::default(),
-            renderer: Renderer::new(ctx, gpu, rendering),
-            rendering,
+            renderer: Renderer::new(ctx, gpu),
             texture: None,
             gpu: gpu.cloned(),
             shown: None,
@@ -133,17 +130,6 @@ impl Canvas {
             link_tooltip: None,
             icons: Icons::default(),
             dark: false,
-        }
-    }
-
-    pub fn set_rendering(&mut self, ctx: &Context, rendering: Rendering) {
-        if self.rendering != rendering {
-            // The old worker may still have a CPU patch or GPU texture in flight.
-            // Replace its receiver too, so that frame can never become the new base.
-            self.renderer = Renderer::new(ctx, self.gpu.as_ref(), rendering);
-            self.rendering = rendering;
-            self.forget_frames();
-            ctx.request_repaint();
         }
     }
 
@@ -294,10 +280,7 @@ impl Canvas {
         // The document may have changed while handling input; draw what it is now.
         let scene = doc.snapshot();
         let scene_id = (generation << 32) | (doc.revision() & 0xffff_ffff);
-        let margin = margin_for(canvas, ppp).min(match self.rendering {
-            Rendering::LowMemory => 16.,
-            Rendering::Balanced | Rendering::Performance => MARGIN,
-        });
+        let margin = margin_for(canvas, ppp);
         let settled = !editor.is_dragging();
         let fresh = self.texture.is_none();
         let options = self.options(doc);
@@ -961,7 +944,7 @@ mod tests {
             let ctx = Context::default();
             // egui starts dark; the tests that want the dark canvas switch.
             ctx.set_theme(eframe::egui::Theme::Light);
-            let mut canvas = Canvas::new(&ctx, None, Rendering::default());
+            let mut canvas = Canvas::new(&ctx, None);
             // Never the real clipboard: what is on it must not change the tests.
             canvas.read_image = Box::new(|| Ok(None));
             canvas.write_text = Box::new(|_| ClipboardWrite::Written);
@@ -1210,27 +1193,6 @@ mod tests {
         let moved = h.canvas.view.scene_to_canvas(probe) - before;
         assert!((moved - vec2(40.0, -10.0)).length() < 1.0, "moved {moved:?}");
         assert!(!h.doc.is_dirty());
-    }
-
-    #[test]
-    fn preset_switch_preserves_view_and_selection_and_replaces_inflight_frames() {
-        let mut h = Harness::new();
-        h.canvas.zoom_by(1.25);
-        h.doc.set_selection(&["a".to_string()]);
-        let view = h.canvas.view;
-        for (preset, margin) in
-            [(Rendering::LowMemory, 16.), (Rendering::Performance, MARGIN), (Rendering::Balanced, MARGIN)]
-        {
-            h.canvas.set_rendering(&h.ctx, preset);
-            assert!(h.canvas.submitted.is_none());
-            h.frame(vec![]);
-            let request = h.canvas.submitted.as_ref().unwrap();
-            assert_eq!(request.margin, margin);
-            assert!(request.fresh);
-            assert_eq!(request.view, view);
-            assert_eq!(h.doc.selection(), &["a"]);
-            assert!(!h.doc.is_dirty());
-        }
     }
 
     #[test]

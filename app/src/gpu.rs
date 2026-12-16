@@ -45,13 +45,13 @@ pub struct Drawer {
 }
 
 impl Drawer {
-    pub fn new(state: &egui_wgpu::RenderState, rendering: crate::config::Rendering) -> Option<Self> {
-        // Explicit benchmark overrides take precedence over persisted preferences.
+    pub fn new(state: &egui_wgpu::RenderState) -> Option<Self> {
+        // Benchmark overrides also allow forcing the CPU path for diagnostics.
         let mode = std::env::var("LWX_GPU_CANVAS").ok();
         let direct = match mode.as_deref() {
             Some("direct") => true,
             Some("1" | "retained") => false,
-            None if rendering == crate::config::Rendering::Performance => true,
+            None if state.adapter.get_info().device_type != wgpu::DeviceType::Cpu => true,
             _ => return None,
         };
         if !supported(state, direct) {

@@ -1,4 +1,4 @@
-//! Experimental direct wgpu renderer. Keep only the uploaded mesh and a private
+//! Direct wgpu renderer. Keep only the uploaded mesh and a private
 //! multisample attachment. The resolved texture belongs to the presentation queue.
 use super::{FORMAT, Request, Rgba, Transform};
 use excalidraw_render::display::Item;
@@ -351,6 +351,9 @@ fn memoryless(device: &w::Device, desc: &w::TextureDescriptor<'_>) -> Option<w::
 pub(super) struct Canvas {
     pipeline: Option<Pipeline>,
     mesh: Option<Mesh>,
+    // Keep only the failed camera, never its geometry or scene. Avoid retrying
+    // a costly build on every small pan or zoom around a dense overview.
+    rejected: Option<Region>,
     samples: Option<w::TextureView>,
     #[cfg(test)]
     pub uploads: usize,
@@ -359,6 +362,15 @@ pub(super) struct Canvas {
 }
 
 impl Canvas {
+    fn build(&mut self, region: Region, req: &Request) -> Option<(VertexBuffers<Vertex, u32>, Vec<Span>)> {
+        if self.rejected.is_some_and(|r| r.size == region.size && r.covers(region)) {
+            return None;
+        }
+        let result = region.triangles(req);
+        self.rejected = result.is_none().then_some(region);
+        result
+    }
+
     pub fn active(&self) -> bool {
         self.pipeline.is_some()
     }
@@ -397,7 +409,7 @@ impl Canvas {
         }
         if self.mesh.as_ref().is_none_or(|m| !m.region.covers(region)) {
             self.mesh = None;
-            let (data, spans) = region.triangles(req)?;
+            let (data, spans) = self.build(region, req)?;
             let buffer = |contents, usage| {
                 device.create_buffer_init(&w::util::BufferInitDescriptor {
                     label: Some("Canvas geometry"),
@@ -520,8 +532,18 @@ mod tests {
             fresh: true,
         };
         let region = Region::new(&req, Transform::identity(), [100, 80]);
-        assert!(region.triangles(&req).is_none());
+        let mut canvas = Canvas::default();
+        assert!(canvas.build(region, &req).is_none());
+        // A modest zoom moves the image outside the padded area. Keep the
+        // original rejection until the camera moves substantially or edits occur.
+        let near = Region { view: Transform::from_scale(1.4, 1.4), ..region };
+        assert!(near.triangles(&req).is_some());
+        assert!(canvas.build(near, &req).is_none());
+        assert!(canvas.build(Region { id: 2, ..near }, &req).is_some());
+        assert!(canvas.build(region, &req).is_none());
+        assert!(canvas.build(Region { view: Transform::from_scale(2., 2.), ..region }, &req).is_some());
+        assert!(canvas.build(region, &req).is_none());
         let small = Region { size: [40, 40], ..region };
-        assert!(!small.triangles(&req).unwrap().0.indices.is_empty());
+        assert!(!canvas.build(small, &req).unwrap().0.indices.is_empty());
     }
 }

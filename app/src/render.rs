@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use eframe::egui::{Color32, Context, Vec2};
 use excalidraw_render::{CanvasOptions, Scene};
 
-use crate::{config::Rendering, view::View};
+use crate::view::View;
 
 /// Textures can't be bigger than this on any GPU wgpu runs on by default.
 pub const MAX_TEXTURE_PIXELS: usize = 8192;
@@ -169,15 +169,15 @@ pub struct Renderer {
 
 impl Renderer {
     /// Starts the worker; `ctx` is woken whenever a frame is ready.
-    pub fn new(ctx: &Context, gpu: Option<&egui_wgpu::RenderState>, rendering: Rendering) -> Self {
+    pub fn new(ctx: &Context, gpu: Option<&egui_wgpu::RenderState>) -> Self {
         let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
         let (tx, frames) = channel();
         let worker_queue = queue.clone();
         let ctx = ctx.clone();
-        let gpu = gpu.and_then(|state| crate::gpu::Drawer::new(state, rendering));
+        let gpu = gpu.and_then(crate::gpu::Drawer::new);
         std::thread::Builder::new()
             .name("render".into())
-            .spawn(move || worker(&worker_queue, &tx, &ctx, gpu, rendering))
+            .spawn(move || worker(&worker_queue, &tx, &ctx, gpu))
             .expect("spawn render thread");
         Self { queue, frames }
     }
@@ -209,13 +209,7 @@ impl Drop for Renderer {
     }
 }
 
-fn worker(
-    queue: &(Mutex<Queue>, Condvar),
-    frames: &Sender<Frame>,
-    ctx: &Context,
-    mut gpu: Option<crate::gpu::Drawer>,
-    rendering: Rendering,
-) {
+fn worker(queue: &(Mutex<Queue>, Condvar), frames: &Sender<Frame>, ctx: &Context, mut gpu: Option<crate::gpu::Drawer>) {
     let (lock, wake) = queue;
     let mut drawer = Drawer::default();
     // Nothing was drawn since the last tidy-up.
@@ -250,13 +244,8 @@ fn worker(
                             crate::memory::release_free_memory();
                         }
                     } else {
-                        let low = rendering == Rendering::LowMemory;
-                        if low {
-                            drawer.renderer.clear_cache();
-                        } else {
-                            drawer.renderer.trim_cache();
-                        }
-                        crate::memory::rest(low);
+                        drawer.renderer.trim_cache();
+                        crate::memory::rest();
                         tidy = true;
                     }
                     q = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -301,7 +290,11 @@ fn worker(
                     render_ms: started.elapsed().as_secs_f32() * 1000.0,
                 }
             }
-            None => drawer.draw(request),
+            None => {
+                let mut frame = drawer.draw(request);
+                frame.render_ms = started.elapsed().as_secs_f32() * 1000.;
+                frame
+            }
         };
         if frames.send(frame).is_err() {
             return;
@@ -392,7 +385,7 @@ pub(crate) mod tests {
 
     #[test]
     fn worker_delivers_the_newest_request() {
-        let renderer = Renderer::new(&Context::default(), None, Rendering::default());
+        let renderer = Renderer::new(&Context::default(), None);
         let first = request(1.0);
         let mut last = request(1.0);
         last.scene_id = 99;
