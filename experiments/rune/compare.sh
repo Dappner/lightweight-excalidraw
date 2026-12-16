@@ -11,16 +11,18 @@ cpu_vello() {
     cargo test --workspace --release --locked canvas_benchmark -- --ignored --nocapture
 }
 rune_canvas() {
-    "$target/release/lwx-rune" --bench
+    "$target/release/lwx-rune" "$1"
 }
 for round in 1 2 3; do
     echo "Round $round / 3"
     if [[ $round == 2 ]]; then
-        rune_canvas
+        rune_canvas --bench-cpu
+        rune_canvas --bench
         cpu_vello
     else
         cpu_vello
-        rune_canvas
+        rune_canvas --bench
+        rune_canvas --bench-cpu
     fi | tee "out/rune/round-$round.log"
 done
 python3 - <<'PY'
@@ -31,8 +33,8 @@ from pathlib import Path
 samples = defaultdict(list)
 for i in range(1, 4):
     log = Path(f'out/rune/round-{i}.log').read_text()
-    rows = re.findall(r'^(\w+) (\dx) (CPU|GPU|Rune) median=([\d.]+) p95=([\d.]+) ms$', log, re.M)
-    assert len(rows) == 24, f'Incomplete round {i}'
+    rows = re.findall(r'^(\w+) (\dx) (CPU|GPU|RuneCPU|RuneGPU) median=([\d.]+) p95=([\d.]+) ms$', log, re.M)
+    assert len(rows) == 32, f'Incomplete round {i}'
     for drawing, scale, backend, p50, p95 in rows:
         samples[drawing,scale,backend].append((float(p50),float(p95)))
 print("drawing scale backend median_ms p95_ms")

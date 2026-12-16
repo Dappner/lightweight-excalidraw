@@ -13,6 +13,14 @@ cp tests/fixtures/synthetic/diagram.excalidraw out/try.excalidraw
 cargo run --release --locked --manifest-path experiments/rune/Cargo.toml -- out/try.excalidraw
 ```
 
+Add `--cpu` before the path to open a software-painted window. Rune can still request a GPU
+if a window needs unsupported effects. For a strictly CPU-only benchmark, use the command
+below. It starts no GPU device and fails if a frame requires GPU features.
+
+```sh
+cargo run --release --locked --manifest-path experiments/rune/Cargo.toml -- --bench-cpu
+```
+
 Press R, D, O, A, L or P and drag once to draw a rectangle, diamond, ellipse, arrow,
 line or freehand stroke. V or Escape clears the tool. Drag an element to move it, or empty
 space to pan. Use + and − to zoom and 0 to fit. Ctrl+Z undoes and Ctrl+Shift+Z redoes.
@@ -35,7 +43,7 @@ experiments/rune/compare.sh
 
 The script builds both release workspaces before timing. Check the logged adapter names and
 backend on each run. On Mac verify Metal on both GPU paths. Compare machines separately.
-The three rounds write logs and paired fitted CPU/Rune PNGs to `out/rune`.
+The three rounds write logs and fitted PNGs for tiny-skia, Rune GPU and Rune CPU to `out/rune`.
 Inspect the PNGs for missing strokes, text, transparency and fill holes before interpreting timings.
 
 Each case changes the zoom about the viewport centre from fit to 119% of fit in 1% steps,
@@ -46,8 +54,12 @@ of each run's median and nearest-rank 95th percentile, in milliseconds. Lower is
 * CPU uses the editor's tiny-skia worker with a fresh full redraw, ending at the pixel buffer.
 * GPU uses the existing Vello worker, including path encoding, texture allocation and the GPU wait.
   CPU and Vello alternate order per frame.
-* Rune uses a separate process, including the view rebuild, path conversion, Rune runtime frame
-  and GPU completion on a reused offscreen texture. PNG capture and readback are outside timing.
+* RuneCPU and RuneGPU each run in a separate process. Both include the same view rebuild,
+  path conversion and Rune runtime frame. The second timer covers painting after preparation.
+* RuneGPU includes submission and GPU completion on a reused offscreen texture.
+* RuneCPU uses Rune’s desktop thread count (available parallelism capped at 12), a reused
+  BGRA buffer and `CpuPainter::forget` to force all tiles to repaint on each zoom.
+  PNG capture, readback and BGRA conversion are outside timing.
 
 These measurements omit file loading, pipeline startup, presentation, display refresh, the CPU
 texture upload and editor chrome. They compare the cost of producing a full canvas during zoom.
@@ -59,24 +71,28 @@ Measured on devbox, Core i3-1220P, Intel integrated graphics (ADL GT2), Vulkan,
 Mesa 26.2.5, rustc 1.99.1. The editor baseline was 369598e. Each cell gives median / p95
 milliseconds across three rounds as described above.
 
-| Drawing | Scale | CPU | Vello | Rune |
-| --- | --- | ---: | ---: | ---: |
-| Diagram | 1x | 8.89 / 10.43 | 8.02 / 8.57 | 64.54 / 72.26 |
-| Diagram | 2x | 15.94 / 17.73 | 26.92 / 30.83 | 155.41 / 175.37 |
-| Freedraw | 1x | 1.20 / 1.42 | 2.98 / 3.08 | 11.74 / 12.91 |
-| Freedraw | 2x | 4.97 / 5.68 | 14.32 / 16.90 | 23.06 / 26.23 |
-| Shapes | 1x | 6.93 / 7.63 | 5.32 / 5.60 | 7.29 / 8.68 |
-| Shapes | 2x | 14.53 / 15.44 | 18.85 / 21.15 | 12.63 / 13.82 |
-| Text | 1x | 3.65 / 4.15 | 6.20 / 6.46 | 28.57 / 30.09 |
-| Text | 2x | 8.10 / 8.84 | 18.52 / 21.08 | 34.60 / 37.94 |
+| Drawing | Scale | tiny-skia | Vello | Rune CPU | Rune GPU |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Diagram | 1x | 8.78 / 10.28 | 6.16 / 7.42 | 37.94 / 40.44 | 63.24 / 71.50 |
+| Diagram | 2x | 15.96 / 17.72 | 24.30 / 29.27 | 53.05 / 56.45 | 155.15 / 175.48 |
+| Freedraw | 1x | 1.17 / 1.43 | 2.99 / 3.06 | 7.46 / 8.51 | 11.77 / 12.83 |
+| Freedraw | 2x | 4.83 / 5.59 | 13.28 / 15.40 | 9.33 / 9.94 | 23.07 / 26.24 |
+| Shapes | 1x | 6.92 / 7.62 | 5.33 / 5.60 | 7.22 / 8.16 | 7.11 / 8.76 |
+| Shapes | 2x | 14.56 / 15.54 | 18.18 / 19.48 | 10.67 / 11.30 | 13.40 / 14.56 |
+| Text | 1x | 3.60 / 4.24 | 6.22 / 6.53 | 27.84 / 29.14 | 28.56 / 31.03 |
+| Text | 2x | 8.25 / 8.83 | 17.43 / 19.20 | 28.44 / 31.40 | 34.82 / 37.27 |
 
-Rune won one case, the 2× shapes drawing. The CPU won five cases and Vello won two.
-Keep the CPU default on this machine. The 2× diagram took about 23 ms to prepare and
-133 ms to submit and wait for completion in Rune. For 1× text, preparation alone took
-22 ms. A future experiment could cache triangulated glyph outlines and measure the
-effect on preparation separately. Rune's timings include the cost of translating
-the current display list into fresh shapes on each zoom.
+Rune CPU took less time than Rune GPU in seven of eight cases. Its only overall win
+was the 2× shapes drawing. Tiny-skia won five cases and Vello won two. Keep tiny-skia
+as the default on this machine.
 
-The eight fitted image pairs had mean absolute channel differences between 0.01% and
-0.44% of full scale using ImageMagick compare with MAE. Background pixels contribute to
-that average, so it can hide local differences. No Mac measurements have been taken.
+For the 2× diagram, Rune CPU spent about 26 ms preparing the frame and 27 ms painting.
+Rune GPU spent 23 ms preparing and 133 ms submitting and waiting. Switching to CPU
+removed much of the latter cost. Preparation alone still exceeded tiny-skia’s entire
+16 ms redraw. For 1× text, preparation took 22–23 ms on both Rune paths. Caching
+triangulated glyph outlines would be worth measuring separately.
+
+Across eight fitted image pairs, Rune CPU and Rune GPU differed by less than 0.003%
+of full scale in mean absolute channel value. Rune CPU and tiny-skia differed by
+0.01% to 0.44% using ImageMagick compare with MAE. Background pixels contribute
+to the average and can hide local differences. No Mac measurements have been taken.

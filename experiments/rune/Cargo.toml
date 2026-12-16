@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 excalidraw-render = { path = "../../crates/render" }
 excalidraw-edit = { path = "../../crates/edit" }
-rune = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573", default-features = false, features = ["x11", "embedded-sans", "metal-backend", "png"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573", default-features = false, features = ["cpu-boot", "x11", "embedded-sans", "metal-backend", "png"] }
 
 [patch.crates-io]
 wgpu = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }

@@ -58,12 +58,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn main() -> Result<(), String> {
-    let arg = std::env::args_os().nth(1).ok_or("Usage: lwx-rune drawing.excalidraw | --bench")?;
-    if arg == "--bench" {
-        return benchmark::run();
+    let mut args = std::env::args_os().skip(1);
+    let arg = args.next().ok_or("Usage: lwx-rune [--cpu] drawing.excalidraw | --bench | --bench-cpu")?;
+    if arg == "--bench" || arg == "--bench-cpu" {
+        return benchmark::run(arg == "--bench-cpu");
     }
-    let state = State::open(arg.into())?;
-    app(state).run();
+    let (path, mode) = if arg == "--cpu" {
+        (args.next().ok_or("--cpu requires a drawing")?, rune::CpuFirst::Only)
+    } else {
+        (arg, rune::CpuFirst::Off)
+    };
+    app(State::open(path.into())?).cpu_first(mode).run();
     Ok(())
 }
 
