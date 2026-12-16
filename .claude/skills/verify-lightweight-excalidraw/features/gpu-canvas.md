@@ -31,6 +31,16 @@ in the [Mac results](../../../../experiments/rune/README.md#apple-m1-pro-results
 The retained run checks encoded streams and reads back shifted frames at both scales.
 Compare reported channel differences with repeated uncached draws.
 
+## Direct wgpu experiment
+
+Repeat the draw, grid, image and idle checks with `LWX_GPU_CANVAS=direct`.
+Look for `Canvas renderer: GPU (direct wgpu)` before and after dragging. Check
+that arrow label gaps, dashed outlines and glyph holes survive zooming. The
+[comparison script](../../../../experiments/rune/compare.sh) requires one upload
+per zoom cycle and another at 160%. Inspect the fit, shifted and zoomed images in
+`out/direct` against tiny-skia. Record heap and footprint separately since the
+multisample attachment lives on the GPU.
+
 ## Rune experiment
 
 Use the [Rune build and comparison instructions](../../../../experiments/rune/README.md).
@@ -47,5 +57,5 @@ Also run `lwx-rune --bench-cpu` with that setting and check all eight RuneCPU re
    should grow by 25% and follow the pan. Press + again to cross the cache limit.
    Check that the rectangle grows again without disappearing or duplicating. Press 0 to fit.
 4. Run the comparison script on an idle hardware GPU. Inspect both adapter lines, all
-   160% zoom rebuild timings, 32 summary rows and the three PNGs per case in `out/rune`. Compare arrow labels, text holes,
+   160% zoom rebuild timings, 48 summary rows and the three PNGs per case in `out/rune`. Compare arrow labels, text holes,
    freehand curves, dashed strokes and transparent fills at both scales.

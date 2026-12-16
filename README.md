@@ -56,6 +56,12 @@ scratch memory after about six idle seconds. The experimental canvas uses the CP
 incremental redraws during drags, drawings with visible images, an active grid or a translucent
 background, and when the GPU backend is unavailable.
 
+Use `LWX_GPU_CANVAS=retained` for Vello with cached path encoding, or
+`LWX_GPU_CANVAS=direct` for the experimental GPU triangle cache. The latter uses
+four-sample antialiasing and also falls back to CPU for clipped items or large targets.
+Leave the variable unset for the default CPU canvas. See the
+[benchmark instructions and limitations](experiments/rune/README.md#direct-wgpu).
+
 ## Install
 
 Install with [Homebrew](https://brew.sh) on Apple silicon or Intel:

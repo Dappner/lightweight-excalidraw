@@ -1,8 +1,9 @@
 # Rune canvas experiment
 
 This separate Cargo workspace pins [Rune](https://github.com/anomalyco/rune/tree/c3f06a50a57bc0b7cd6edc7335913e764c13f573)
-and its patched graphics stack. The shipping editor, renderer and CLI retain their usual dependencies.
-The experimental app uses the existing document, undo history, hit tests, Rough.js geometry and
+and its patched graphics stack. The editor, renderer and CLI do not depend on Rune.
+The direct wgpu editor experiment separately adds Lyon for tessellation. The CLI has no new
+dependency. The Rune app uses the existing document, undo history, hit tests, Rough.js geometry and
 glyph outlines. Rune handles the native window, events, shape tessellation and CPU painting. A custom Rune compositor draws the GPU canvas.
 
 From the repository root, use a scratch copy of a vector file.
@@ -56,6 +57,9 @@ experiments/rune/compare.sh
 The script builds both release workspaces before timing. Check the logged adapter names and
 backend on each run. On Mac verify Metal on both GPU paths. Compare machines separately.
 The three rounds write logs and fitted PNGs for tiny-skia, Rune GPU and Rune CPU to `out/rune`.
+The direct wgpu captures go to `out/direct`. All six paths run sequentially, with each
+native GPU mode alternating with CPU. The summary uses nine CPU runs and three per GPU
+mode and Rune CPU. Earlier four-way results below predate this script change.
 Inspect the PNGs for missing strokes, text, transparency and fill holes before interpreting timings.
 
 Each case changes the zoom about the viewport centre from fit to 119% of fit in 1% steps,
@@ -73,7 +77,7 @@ of each run's median and nearest-rank 95th percentile, in milliseconds. Lower is
   BGRA buffer and `CpuPainter::forget` to force all tiles to repaint on each zoom.
   PNG capture, readback and BGRA conversion are outside timing.
 
-After each case, a separate jump to 160% of fit forces a geometry rebuild. This frame is
+For the cached paths, a separate jump to 160% of fit forces a geometry rebuild. This frame is
 logged separately and excluded from the 60-frame distribution.
 
 These measurements omit file loading, pipeline startup, presentation, display refresh, the CPU
@@ -127,7 +131,7 @@ to the visible set, document revision, theme or ellipse setting invalidate the c
 Drags, grids and visible images still use CPU rendering. The worker drops the cache
 with its GPU resources at rest and skips retention above 8 MiB of stream capacity.
 
-Run the four-way comparison above, then use this paired test on an idle machine.
+The current script includes both Vello paths. To repeat just the paired test, run the following.
 
 ```sh
 for round in 1 2 3; do
@@ -185,3 +189,100 @@ and 227.5 / 233.2 MB physical footprint for stock / retained Vello while warm.
 After six idle seconds these fell to 22.8 / 22.5 MB and 60.1 / 58.4 MB.
 These snapshots include unrelated editor and driver allocations. Use the stream
 capacities above for the cache itself.
+
+## Direct wgpu
+
+From the repository root, run `cargo build --workspace --release --locked` followed by
+`LWX_GPU_CANVAS=direct target/release/lightweight-excalidraw drawing.excalidraw`.
+For the full comparison run `experiments/rune/compare.sh`. To check just the new path,
+including the readback tests, run the following.
+
+```sh
+mkdir -p out/direct
+LWX_CAPTURE="$PWD/out/direct" LWX_GPU_CANVAS=direct cargo test --workspace --release --locked canvas_benchmark -- --ignored --nocapture
+```
+
+Lyon tessellates the existing seeded paths and text outlines in paint order. The GPU
+keeps indexed triangles for one viewport plus half a screen on every side. Pan and zoom
+only update a 16-byte camera uniform while that region covers the new viewport and the
+scale ratio stays within 0.67–1.5. A document revision, theme or ellipse setting change
+also rebuilds the mesh. This is a whole-region cache. It does not update individual
+elements independently. CPU patches still handle dragging, and exports are unchanged.
+
+The custom shader preserves arrow label gaps. Four-sample MSAA smooths edges. Its
+private attachment is reused, while each resolved frame gets a separate texture so the
+worker cannot overwrite an image still on display. Images or frame clips in the padded
+region, meshes above 16 MiB, MSAA targets above 128 MiB or unsupported GPU capabilities
+select CPU rendering. At 2880 × 1800 the MSAA attachment alone has a nominal size of
+79.1 MiB before any editor margins. The GPU resources expire with the existing idle timer.
+
+The benchmark checks one upload for 65 fit-to-119% frames, then compares fit, pan and
+119% zoom readbacks against tiny-skia outside the timed loop. The 160% jump must upload
+again. Full-frame errors average over blank space. Four-sample coverage, curve flattening,
+overlapping translucent strokes and the hard label cutout can differ locally from tiny-skia.
+
+### Six-way Metal comparison on Apple M1 Pro
+
+Fresh release runs with the same camera sequence. Values are median / p95 milliseconds
+for warm full redraws. The direct renderer includes resolution into a new display texture
+and a wait for its actual submission. Rune GPU reuses its output texture. Neither
+offscreen test measures the app's presentation queue.
+
+| Fixture | tiny-skia | Vello | Retained Vello | Direct wgpu | Rune CPU | Rune GPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| diagram 1x | 7.579 / 7.775 | 4.345 / 5.494 | 3.103 / 4.426 | 1.398 / 1.515 | 7.083 / 7.593 | 1.687 / 1.923 |
+| diagram 2x | 10.383 / 11.244 | 6.963 / 9.284 | 5.735 / 8.209 | 2.652 / 2.783 | 10.959 / 12.765 | 2.909 / 3.032 |
+| freedraw 1x | 1.149 / 1.237 | 1.713 / 2.906 | 1.556 / 2.830 | 1.329 / 1.348 | 1.145 / 1.280 | 0.567 / 1.168 |
+| freedraw 2x | 2.367 / 2.538 | 2.886 / 3.025 | 2.872 / 3.038 | 1.335 / 2.627 | 1.942 / 2.148 | 0.913 / 1.099 |
+| shapes 1x | 6.968 / 7.210 | 3.156 / 3.288 | 2.946 / 3.078 | 1.375 / 1.424 | 3.476 / 3.710 | 0.938 / 1.258 |
+| shapes 2x | 13.128 / 13.517 | 4.475 / 4.581 | 4.315 / 4.426 | 2.702 / 2.778 | 5.471 / 5.796 | 1.381 / 1.448 |
+| text 1x | 3.248 / 3.421 | 3.236 / 3.397 | 2.890 / 2.962 | 1.336 / 1.365 | 3.333 / 3.545 | 0.829 / 0.934 |
+| text 2x | 5.659 / 6.135 | 4.477 / 4.775 | 4.272 / 4.500 | 2.622 / 2.708 | 4.519 / 4.898 | 0.995 / 1.153 |
+
+The direct path was fastest on the warm diagram at both scales. Rune GPU won the
+other six cases. The first experimental draw took 491 ms in an early build. It did
+not recur in the final three processes (13.12–13.23 ms for the first 1× diagram).
+Those runs may benefit from driver caches and do not establish cold-start latency.
+
+Median 160% redraw including rebuilding in milliseconds. The last column counts
+warm vertex and index bytes only. Retained Vello is explicitly invalidated here.
+
+| Fixture | Retained Vello | Direct wgpu | Rune GPU | Direct mesh bytes |
+| --- | ---: | ---: | ---: | ---: |
+| diagram 1x | 4.055 | 9.28 | 27.543 | 2330872 |
+| diagram 2x | 7.862 | 12.407 | 28.804 | 3078036 |
+| freedraw 1x | 3.021 | 1.865 | 6.889 | 74000 |
+| freedraw 2x | 4.394 | 3.246 | 7.655 | 98512 |
+| shapes 1x | 3.267 | 3.127 | 3.167 | 988244 |
+| shapes 2x | 4.522 | 4.8 | 3.924 | 1430944 |
+| text 1x | 3.36 | 6.683 | 25.175 | 730820 |
+| text 2x | 4.646 | 9.206 | 25.125 | 911056 |
+
+Across all 24 views in each round, direct wgpu differed from tiny-skia by 0.008% to
+0.271% of full scale in mean absolute RGBA error. The Metal editor saved an 80 × 60
+rectangle while open. The logs showed CPU patches during the drag, GPU on release,
+CPU with the grid or embedded images, and GPU again after disabling the grid.
+
+On the diagram, macOS `heap -H` showed live heap of 26.9 MB for retained Vello
+and 18.7 MB for direct wgpu while warm. Physical footprints were 237.6 and 99.6 MB,
+falling to 60.6 and 55.9 MB after idle cleanup. These are single editor samples,
+not isolated GPU allocation counts. The window was zoomed again after cleanup.
+
+### Native editor zoom check
+
+A separate release-window check used a scratch diagram and fresh profile per mode.
+After 1.5 seconds, record `stats startup`, repeat `key Equals cmd`, `wait 0.15`,
+`key Minus cmd`, `wait 0.15` ten times, wait 0.25 seconds and record `stats zoom`.
+The reverse-order repeat below ran after compilation finished. Each mode delivered
+20 render-worker samples.
+
+| Mode | Worker median ms | Worker p95 ms | UI frame interval median ms |
+| --- | ---: | ---: | ---: |
+| Direct wgpu | 14.26 | 17.29 | 10.01 |
+| Retained Vello | 15.43 | 18.02 | 9.99 |
+| tiny-skia | 16.28 | 20.02 | 10.00 |
+
+These are worker timings with the real editor's pan margins and shared presentation
+queue. They exclude input-to-display latency. The editor can show a scaled texture
+before the sharp frame arrives. The offscreen speedup did not translate into a similar
+change in UI frame interval. Keep this opt-in pending profiling of the window path.

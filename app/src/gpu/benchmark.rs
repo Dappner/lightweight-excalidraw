@@ -16,8 +16,15 @@ fn canvas_benchmark() {
     assert_ne!(info.device_type, wgpu::DeviceType::Cpu);
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let retain = std::env::var("LWX_GPU_CANVAS").as_deref() == Ok("retained");
-    let mut gpu = Drawer { device, queue, renderer: None, retain, cached: None };
-    let label = if retain { "Retained" } else { "GPU" };
+    let direct = std::env::var("LWX_GPU_CANVAS").as_deref() == Ok("direct");
+    let mut gpu = Drawer { device, queue, renderer: None, retain, cached: None, direct: direct.then(Box::default) };
+    let label = if direct {
+        "Direct"
+    } else if retain {
+        "Retained"
+    } else {
+        "GPU"
+    };
     let mut cpu = render::Drawer::default();
     let canvas = vec2(1440., 900.);
     for (id, fixture) in ["diagram", "shapes", "text", "freedraw"].into_iter().enumerate() {
@@ -28,7 +35,7 @@ fn canvas_benchmark() {
         for ppp in [1., 2.] {
             let mut request = Request {
                 scene: scene.clone(),
-                scene_id: id as u64,
+                scene_id: (2 * id) as u64 + ppp as u64,
                 view: fit,
                 canvas,
                 margin: 0.,
@@ -39,6 +46,7 @@ fn canvas_benchmark() {
             };
             let size = request.size_px().map(|n| n as u32);
             let mut samples = [Vec::new(), Vec::new()];
+            let before = gpu.direct.as_ref().map_or(0, |d| d.uploads);
             for i in 0..65 {
                 request.view = fit;
                 request.view.zoom_about(pos2(720., 450.), 1. + (i % 20) as f32 * 0.01);
@@ -68,6 +76,45 @@ fn canvas_benchmark() {
                 times.sort_by(f32::total_cmp);
                 println!("{fixture} {ppp}x {label} median={:.3} p95={:.3} ms", (times[29] + times[30]) / 2., times[56]);
             }
+            if direct {
+                let d = gpu.direct.as_ref().unwrap();
+                let bytes = d.bytes();
+                let uploads = d.uploads;
+                assert_eq!(uploads, before + 1, "expected one upload across 65 frames");
+                request.view = fit;
+                for (name, view) in [
+                    ("fit", fit.pixmap_transform(0., ppp)),
+                    ("shift", fit.pixmap_transform(0., ppp).post_translate(4., -6.)),
+                    ("zoom", fit.pixmap_transform(0., ppp).post_scale(1.19, 1.19)),
+                ] {
+                    let rendered = pixels(&mut gpu, &request, view, size);
+                    assert_eq!(gpu.direct.as_ref().unwrap().uploads, uploads);
+                    let mut reference = tiny_skia::Pixmap::new(size[0], size[1]).unwrap();
+                    excalidraw_render::Renderer::default().render(
+                        &scene,
+                        &mut reference.as_mut(),
+                        view,
+                        &request.options,
+                    );
+                    let mae = rendered.iter().zip(reference.data()).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>()
+                        as f64
+                        / rendered.len() as f64
+                        / 255.;
+                    println!("{fixture} {ppp}x {name} MAE={mae:.6}");
+                    assert!(rendered.as_chunks::<4>().0.iter().any(|p| p != &rendered[..4]) && mae < 0.01);
+                    if let Some(dir) = std::env::var_os("LWX_CAPTURE") {
+                        let mut pix = tiny_skia::Pixmap::new(size[0], size[1]).unwrap();
+                        pix.data_mut().copy_from_slice(&rendered);
+                        pix.save_png(std::path::Path::new(&dir).join(format!("{fixture}-{ppp}x-{name}.png"))).unwrap();
+                    }
+                }
+                request.view.zoom_about(pos2(720., 450.), 1.6);
+                let start = Instant::now();
+                let _texture = gpu.draw(&request, request.view.pixmap_transform(0., ppp), size).unwrap().unwrap();
+                let ms = start.elapsed().as_secs_f32() * 1000.;
+                assert_eq!(gpu.direct.as_ref().unwrap().uploads, uploads + 1);
+                println!("{fixture} {ppp}x direct rebuild at 160%={ms:.3} ms cached={bytes} bytes");
+            }
             if retain {
                 let bytes = gpu.cached.as_ref().expect("expected cached geometry").bytes();
                 // Read back the same camera through both paths, outside the timing loop.
@@ -88,7 +135,7 @@ fn canvas_benchmark() {
                 gpu.retain = false;
                 let direct = pixels(&mut gpu, &request, view, size);
                 let repeat = pixels(&mut gpu, &request, view, size);
-                assert!(cached.chunks_exact(4).any(|p| p != &cached[..4]));
+                assert!(cached.as_chunks::<4>().0.iter().any(|p| p != &cached[..4]));
                 let diff = |other: &[u8]| {
                     direct.iter().zip(other).fold((0usize, 0u8), |(count, max), (a, b)| {
                         (count + usize::from(a != b), max.max(a.abs_diff(*b)))

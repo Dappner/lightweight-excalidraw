@@ -1,5 +1,7 @@
 //! Vector canvas rendering into a texture egui can sample on the same wgpu device.
 
+mod direct;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,12 +17,20 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const USAGE: wgpu::TextureUsages = wgpu::TextureUsages::STORAGE_BINDING.union(wgpu::TextureUsages::TEXTURE_BINDING);
 
 pub fn enabled(state: &egui_wgpu::RenderState) -> bool {
-    if !matches!(std::env::var("LWX_GPU_CANVAS").as_deref(), Ok("1" | "retained")) {
+    if !matches!(std::env::var("LWX_GPU_CANVAS").as_deref(), Ok("1" | "retained" | "direct")) {
         return false;
     }
     let adapter = &state.adapter;
-    let supported = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
-        && adapter.get_texture_format_features(FORMAT).allowed_usages.contains(USAGE);
+    let features = adapter.get_texture_format_features(FORMAT);
+    let supported = if std::env::var("LWX_GPU_CANVAS").as_deref() == Ok("direct") {
+        features.allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
+            && features.flags.contains(
+                wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4 | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE,
+            )
+    } else {
+        adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+            && features.allowed_usages.contains(USAGE)
+    };
     if !supported {
         eprintln!("GPU canvas unavailable on this adapter; using CPU canvas");
     }
@@ -32,6 +42,7 @@ pub struct Drawer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Option<vello::Renderer>,
+    direct: Option<Box<direct::Canvas>>,
     retain: bool,
     cached: Option<Geometry>,
 }
@@ -42,19 +53,23 @@ impl Drawer {
             device: state.device.clone(),
             queue: state.queue.clone(),
             renderer: None,
+            direct: (std::env::var("LWX_GPU_CANVAS").as_deref() == Ok("direct")).then(Box::default),
             retain: std::env::var("LWX_GPU_CANVAS").as_deref() == Ok("retained"),
             cached: None,
         }
     }
 
     pub fn has_resources(&self) -> bool {
-        self.renderer.is_some()
+        self.renderer.is_some() || self.direct.as_ref().is_some_and(|d| d.active())
     }
 
     /// Vello keeps its scratch buffers with the pipelines. The displayed texture has its own
     /// lifetime, so a resting canvas can hand that scratch memory back.
     pub fn release_resources(&mut self) {
         self.renderer = None;
+        if let Some(d) = &mut self.direct {
+            **d = direct::Canvas::default();
+        }
         self.cached = None;
         let _ = self.device.poll(wgpu::PollType::Poll);
     }
@@ -69,6 +84,50 @@ impl Drawer {
             self.cached = None;
             return Ok(None);
         };
+        // Scope the GPU operations so an unsupported pipeline or failed allocation can use the
+        // CPU renderer. wgpu native resolves these error scopes synchronously.
+        let device = &self.device;
+        for filter in [wgpu::ErrorFilter::Internal, wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Validation] {
+            device.push_error_scope(filter);
+        }
+        // A failed backend is discarded by the worker. Leave its error scopes balanced even if
+        // Vello or the driver wrapper panics on an invalid GPU resource.
+        let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(d) = &mut self.direct {
+                Ok(d.draw(&self.device, &self.queue, request, view, [width, height], background))
+            } else {
+                self.draw_vello(request, view, width, height, background)
+                    .map(|output| output.map(|view| (view, self.queue.submit([]))))
+            }
+        }));
+
+        let mut error = None;
+        for _ in 0..3 {
+            error = error.or(vello::util::block_on_wgpu(&self.device, self.device.pop_error_scope()));
+        }
+        if let Some(error) = error {
+            return Err(error.to_string());
+        }
+        let Some((texture, submission)) = output.map_err(|_| "GPU renderer panicked")?? else { return Ok(None) };
+        // Keep the amount of queued rendering bounded and include GPU execution in frame timings.
+        self.device
+            .poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(Duration::from_secs(2)) })
+            .map_err(|error| error.to_string())?;
+        Ok(Some(texture))
+    }
+
+    pub fn label(&self) -> &'static str {
+        if self.direct.is_some() { "GPU (direct wgpu)" } else { "GPU (Vello)" }
+    }
+
+    fn draw_vello(
+        &mut self,
+        request: &Request,
+        view: Transform,
+        width: u32,
+        height: u32,
+        background: tiny_skia::Color,
+    ) -> Result<Option<wgpu::TextureView>, String> {
         let mut geometry = self.cached.take().filter(|g| g.matches(request, view, width, height));
         let fresh;
         let scene = if self.retain {
@@ -83,31 +142,9 @@ impl Drawer {
             &fresh
         };
 
-        // Scope the GPU operations so an unsupported pipeline or failed allocation can use the
-        // CPU renderer. wgpu native resolves these error scopes synchronously.
-        let device = &self.device;
-        for filter in [wgpu::ErrorFilter::Internal, wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Validation] {
-            device.push_error_scope(filter);
-        }
-        // A failed backend is discarded by the worker. Leave its error scopes balanced even if
-        // Vello or the driver wrapper panics on an invalid GPU resource.
-        let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.render(scene, background, width, height).map(|view| (view, self.queue.submit([])))
-        }));
+        let result = self.render(scene, background, width, height).map(Some);
         self.cached = geometry.filter(|g| g.bytes() <= 8 * 1024 * 1024);
-        let mut error = None;
-        for _ in 0..3 {
-            error = error.or(vello::util::block_on_wgpu(&self.device, self.device.pop_error_scope()));
-        }
-        if let Some(error) = error {
-            return Err(error.to_string());
-        }
-        let (texture, submission) = output.map_err(|_| "Vello or wgpu panicked")??;
-        // Keep the amount of queued rendering bounded and include GPU execution in frame timings.
-        self.device
-            .poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(Duration::from_secs(2)) })
-            .map_err(|error| error.to_string())?;
-        Ok(Some(texture))
+        result
     }
 
     fn render(

@@ -268,14 +268,16 @@ fn worker(queue: &(Mutex<Queue>, Condvar), frames: &Sender<Frame>, ctx: &Context
             }
             None => None,
         };
-        if gpu.is_some() && reported_gpu != Some(texture.is_some()) {
+        if let Some(backend) = &gpu
+            && reported_gpu != Some(texture.is_some())
+        {
             if texture.is_some() {
                 // The GPU frame supersedes the CPU patch base and doesn't use decoded images.
                 drawer.renderer.clear_cache();
                 excalidraw_render::image_cache::begin_frame();
             }
             reported_gpu = Some(texture.is_some());
-            eprintln!("Canvas renderer: {}", if texture.is_some() { "GPU (Vello)" } else { "CPU (tiny-skia)" });
+            eprintln!("Canvas renderer: {}", if texture.is_some() { backend.label() } else { "CPU (tiny-skia)" });
         }
         let frame = match texture {
             Some(texture) => {
