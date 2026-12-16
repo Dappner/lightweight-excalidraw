@@ -42,3 +42,6 @@ wgpu = { version = "27.0.1", default-features = false, features = ["vulkan"] }
 # Wayland's clipboard without going through XWayland, where the compositor has the data-control
 # protocol (arboard falls back to X11 elsewhere).
 arboard = { version = "3.7.0", default-features = false, features = ["image-data", "wayland-data-control"] }
+
+[dev-dependencies]
+pollster = "=0.4.0"

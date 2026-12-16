@@ -21,3 +21,17 @@ launch modes. Time startup separately because the GPU backend compiles pipelines
 For memory on macOS, record `footprint -p <pid>` and `heap -H <pid>` with the drawing open. Wait at
 least six seconds without editing, panning, zooming, resizing or switching tabs and verify that
 the displayed drawing survives GPU scratch cleanup. Zoom once more to check that rendering resumes.
+
+## Rune experiment
+
+Use the [Rune build and comparison instructions](../../../../experiments/rune/README.md).
+The normal drive helper launches the shipping editor. For Rune, use the native keyboard and
+pointer in its own window. Start with a scratch copy of an empty drawing at 1×.
+
+1. Press R, drag 80 points right and 60 down, then press Ctrl+S (Cmd+S on Mac).
+   Check that the file contains one live 80 × 60 rectangle while the window remains open.
+2. Drag the top edge 40 right and 20 down. Save again and verify that only the position
+   changed geometrically. Undo, save and check that the old position returned.
+3. Run the comparison script on an idle hardware GPU. Inspect both adapter lines, all
+   24 summary rows and the paired PNGs in `out/rune`. Compare arrow labels, text holes,
+   freehand curves, dashed strokes and transparent fills at both scales.

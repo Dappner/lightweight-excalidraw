@@ -254,3 +254,6 @@ mod tests {
         assert!(encode(&request, Transform::identity(), 64, 64).is_none());
     }
 }
+
+#[cfg(test)]
+mod benchmark;
