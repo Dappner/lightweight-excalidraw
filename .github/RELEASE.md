@@ -4,8 +4,8 @@ Open and edit local `.excalidraw` drawings and Obsidian `.excalidraw.md` notes o
 - **Intel Macs** — download the `x86_64` ZIP.
 
 Unzip the download and drag **Lightweight Excalidraw** to Applications.
-The app is ad-hoc signed and has not been notarized by Apple. If macOS blocks
-the first launch, review [Apple's guidance](https://support.apple.com/en-us/102445).
+Both downloads are signed with Developer ID and notarized by Apple.
+
 To check a download, save SHA256SUMS alongside the ZIP and run
 `shasum -a 256 --ignore-missing -c SHA256SUMS` in that folder.
 

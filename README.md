@@ -60,8 +60,7 @@ background, and when the GPU backend is unavailable.
 
 On the [releases page](https://github.com/Dappner/lightweight-excalidraw/releases/latest),
 choose the `aarch64` ZIP for Apple silicon or `x86_64` for Intel. Unzip it and drag
-**Lightweight Excalidraw** into Applications. The app is ad-hoc signed and has not been
-notarized by Apple. If macOS blocks the first launch, see [Apple’s guidance](https://support.apple.com/en-us/102445).
+**Lightweight Excalidraw** into Applications. Both downloads are signed with Developer ID and notarized by Apple.
 
 **Edits autosave in place.** Try a copy of important drawings first.
 
