@@ -1,44 +1,45 @@
 # Signed macOS releases
 
-Keep this rollout blocked until Apple Developer Program membership is active.
-The first signed release must have a higher version than 0.1.0. Never replace the old ZIPs.
+Releases are built, signed and notarized on a maintainer's Mac with `scripts/release-macos.sh`.
+Every release after 0.1.0 includes Sparkle, which checks daily and downloads updates in the
+background; the app offers the install from its tab bar and Settings. Never replace the 0.1.0 ZIPs.
 
 ## One-time setup
 
-Create a GitHub Actions environment named `macos-release`. Require maintainer approval,
-restrict deployments to protected release tags and main, and review the **target tag's**
-commit and build scripts before approving a manual retry. A retry checks out code from
-the tag. Only approve tags from reviewed main history that include the signing scripts.
+Prerequisites: Xcode Command Line Tools, `rustup target add aarch64-apple-darwin x86_64-apple-darwin`,
+`jq` (built in from macOS 15, otherwise `brew install jq`) and the GitHub CLI signed in with
+`gh auth login`.
 
-Set the following environment secrets. Keep credentials and backups outside Git.
+1. **Developer ID certificate.** In Xcode: Settings → Accounts → Manage Certificates → + →
+   *Developer ID Application*. Only the team's Account Holder can create one. The script expects
+   exactly one such identity in the login keychain.
+2. **Notarization credentials.** Create an App Store Connect API key (Users and Access →
+   Integrations → Team Keys, Developer role) and store it in the keychain:
 
-| Secret | Value |
-| --- | --- |
-| APPLE_CERTIFICATE_P12 | Base64 of one Developer ID Application certificate and its private key exported as a password-protected PKCS#12 file |
-| APPLE_CERTIFICATE_PASSWORD | Export password |
-| APPLE_API_PRIVATE_KEY | Raw contents of the App Store Connect team API key (.p8) for notarization |
-| APPLE_API_KEY_ID | Key ID for that team key |
-| APPLE_API_ISSUER | Team API issuer UUID |
-| SPARKLE_PRIVATE_KEY | Contents of Sparkle's exported EdDSA private key |
+   ```sh
+   xcrun notarytool store-credentials lightweight-excalidraw \
+       --key AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --issuer <issuer-uuid>
+   ```
 
-Use `scripts/prepare-sparkle.sh out/sparkle` and follow the
-[Sparkle key setup](https://sparkle-project.org/documentation/) with the bundled
-`bin/generate_keys`. Store the matching public key as the environment **variable**
-`SPARKLE_PUBLIC_KEY`. Back up this keypair before the first release. Future updates
-must verify against the public key in installed apps.
+   Then delete the `.p8` or keep it somewhere safe outside the repo. An app-specific password
+   (`--apple-id … --team-id …`) works too.
+3. **Sparkle key.** Run `scripts/prepare-sparkle.sh target/sparkle`, then
+   `target/sparkle/bin/generate_keys`. It stores the EdDSA private key in the login keychain.
+   Back it up with `generate_keys -x sparkle-private-key` and keep that file outside the repo.
+   Installed apps only accept updates signed with this key: losing it ends automatic updates.
 
-## Validate before enabling distribution
+## Releasing
 
-1. On a disposable Mac runner, build both targets as in the release workflow. Test
-   Developer ID signing, notarization, stapling, and Gatekeeper assessment for both.
-   Never run the keychain setup script on a personal machine.
-2. Follow the [update verification recipe](../.claude/skills/verify-lightweight-excalidraw/features/updates.md)
-   with two builds and a staging feed. Verify both architectures and reject tampered content.
-3. Publish only when both ZIPs, signed feeds, checksums and the cask are ready together.
-   The updater uses GitHub's latest release URL. Every future stable release must include
-   both appcasts. A missing credential fails the job. Local source installs stay ad-hoc.
-4. Review the generated `lightweight-excalidraw.rb` and copy it into the `Casks/` directory
-   of a separately maintained Homebrew tap. Audit and test the cask on both architectures
-   before advertising it. Repeat for each release. This workflow has no tap write access.
-   The cask declares automatic updates, so use `brew upgrade --cask --greedy lightweight-excalidraw`
-   to explicitly include it in a Homebrew upgrade.
+1. Bump `version` in `Cargo.toml`, run `cargo update -w`, merge to main and push.
+2. Run `scripts/release-macos.sh` on an up-to-date main (HEAD must equal `origin/main` to publish). It builds both architectures, signs them with the hardened
+   runtime, notarizes, staples and checks Gatekeeper, then writes ZIPs, `SHA256SUMS`, both signed
+   appcasts and the cask into `target/release-assets/<tag>/`.
+3. Run it again with `--publish` to create the GitHub release and its tag at HEAD. It uploads as
+   a draft and publishes once every file is there: the updater reads the feeds from GitHub's
+   latest release, so every release must carry both appcasts.
+4. Review `lightweight-excalidraw.rb` and copy it into `Casks/` in the
+   [tap](https://github.com/Dappner/homebrew-tap). The cask declares automatic updates, so
+   Homebrew users upgrade with `brew upgrade --cask --greedy lightweight-excalidraw`.
+
+Before the first signed release, follow the
+[update verification recipe](../.claude/skills/verify-lightweight-excalidraw/features/updates.md).

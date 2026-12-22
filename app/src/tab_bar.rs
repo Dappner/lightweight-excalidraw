@@ -5,6 +5,7 @@
 //! Dragging a tab reorders it. Right-clicking a tab shows its file in Finder, copies its path or
 //! closes tabs. A tab whose autosave is paused by a conflict shows a dot in place of its close
 //! button until hovered. The `+` after the tabs opens a menu: new drawing, open, open recent.
+//! Once a new version is downloaded, an update button sits at the right end of the strip.
 
 use std::path::PathBuf;
 
@@ -28,6 +29,8 @@ const MIN_TAB: f32 = 110.0;
 const MAX_TAB: f32 = 220.0;
 const PLUS_WIDTH: f32 = 36.0;
 const TRAILING: f32 = 12.0;
+/// The update button's slot at the right end of the strip.
+const UPDATE_WIDTH: f32 = 32.0;
 
 /// What a tab shows.
 pub struct Label {
@@ -53,8 +56,16 @@ pub enum Action {
     Run(Command),
 }
 
-/// `scroll` is the strip's horizontal scroll offset, kept by the caller between frames.
-pub fn show(ui: &mut Ui, tabs: &[Label], active: usize, scroll: &mut f32, palette: &Palette) -> Option<Action> {
+/// `scroll` is the strip's horizontal scroll offset, kept by the caller between frames. `update`:
+/// the version that is downloaded and ready to install, if any.
+pub fn show(
+    ui: &mut Ui,
+    tabs: &[Label],
+    active: usize,
+    scroll: &mut f32,
+    palette: &Palette,
+    update: Option<&str>,
+) -> Option<Action> {
     let bar = ui.max_rect();
     let mut action = None;
 
@@ -70,7 +81,7 @@ pub fn show(ui: &mut Ui, tabs: &[Label], active: usize, scroll: &mut f32, palett
     ui.painter().rect_filled(bar, 0.0, palette.chrome);
 
     let n = tabs.len();
-    let (area, tab_width) = strip(bar, n);
+    let (area, tab_width) = strip(bar, n, update.is_some());
     let total = tab_width * n as f32;
     let max_scroll = (total - area.width()).max(0.0);
 
@@ -200,14 +211,36 @@ pub fn show(ui: &mut Ui, tabs: &[Label], active: usize, scroll: &mut f32, palett
         }
     });
 
+    if let Some(version) = update {
+        let center = pos2(bar.right() - TRAILING - UPDATE_WIDTH / 2.0, area.center().y);
+        let rect = Rect::from_center_size(center, vec2(24.0, 24.0));
+        let accent = palette.accent;
+        let response = chrome::icon_button(ui, rect, ui.id().with("update"), false, |painter, rect, _| {
+            // tabler `download`: a tray and an arrow into it, in the accent so it reads as news.
+            let (c, stroke) = (rect.center(), Stroke::new(1.5_f32, accent));
+            painter.line_segment([c + vec2(0.0, -6.0), c + vec2(0.0, 2.0)], stroke);
+            painter.line_segment([c + vec2(-3.5, -1.5), c + vec2(0.0, 2.0)], stroke);
+            painter.line_segment([c + vec2(3.5, -1.5), c + vec2(0.0, 2.0)], stroke);
+            painter.line_segment([c + vec2(-6.0, 3.0), c + vec2(-6.0, 6.0)], stroke);
+            painter.line_segment([c + vec2(-6.0, 6.0), c + vec2(6.0, 6.0)], stroke);
+            painter.line_segment([c + vec2(6.0, 6.0), c + vec2(6.0, 3.0)], stroke);
+        })
+        .on_hover_text(format!("Restart to update to {version}"));
+        if response.clicked() {
+            action = Some(Action::Run(Command::InstallUpdate));
+        }
+    }
+
     action
 }
 
-/// The tab area of a strip in `bar` holding `n` tabs, and the width of each tab.
-fn strip(bar: Rect, n: usize) -> (Rect, f32) {
+/// The tab area of a strip in `bar` holding `n` tabs, and the width of each tab. `update` keeps
+/// room for the update button at the right end.
+fn strip(bar: Rect, n: usize, update: bool) -> (Rect, f32) {
+    let trailing = TRAILING + PLUS_WIDTH + if update { UPDATE_WIDTH } else { 0.0 };
     let area = Rect::from_min_max(
         pos2(bar.left() + LEADING, bar.top() + TAB_TOP),
-        pos2((bar.right() - TRAILING - PLUS_WIDTH).max(bar.left() + LEADING), bar.bottom()),
+        pos2((bar.right() - trailing).max(bar.left() + LEADING), bar.bottom()),
     );
     let tab_width = if n == 0 { 0.0 } else { (area.width() / n as f32).clamp(MIN_TAB, MAX_TAB) };
     (area, tab_width)
@@ -298,9 +331,9 @@ mod tests {
     #[test]
     fn tabs_shrink_to_fit_then_stop_at_the_minimum() {
         let bar = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, HEIGHT));
-        assert_eq!(strip(bar, 1).1, MAX_TAB);
-        let (area, width) = strip(bar, 6);
+        assert_eq!(strip(bar, 1, false).1, MAX_TAB);
+        let (area, width) = strip(bar, 6, false);
         assert!((width * 6.0 - area.width()).abs() < 0.01);
-        assert_eq!(strip(bar, 40).1, MIN_TAB);
+        assert_eq!(strip(bar, 40, false).1, MIN_TAB);
     }
 }

@@ -6,10 +6,10 @@ use std::sync::{Mutex, OnceLock};
 
 use eframe::egui;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Sel};
+use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
-use objc2_foundation::{NSBundle, NSObject, NSString};
+use objc2_foundation::{NSObject, NSString};
 
 use crate::app::{APP_NAME, Command};
 
@@ -51,6 +51,7 @@ enum Entry {
     Item(&'static str, Command, &'static str, NSEventModifierFlags),
     /// Sends a standard AppKit action up the responder chain.
     System(String, Sel, &'static str, NSEventModifierFlags),
+    /// Check for Updates…, in builds that embed Sparkle.
     Updates,
     Separator,
 }
@@ -142,12 +143,13 @@ pub fn install(ctx: &egui::Context) {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
         for entry in entries {
             let item = match entry {
+                Updates if !crate::updates::available() => continue,
                 Updates => {
-                    let Some(controller) = sparkle_controller(mtm) else { continue };
-                    let item = menu_item(mtm, "Check for Updates…", sel!(checkForUpdates:), "", none);
-                    // AppKit stores a weak target. Keep the updater alive for the application lifetime.
-                    unsafe { item.setTarget(Some(&controller)) };
-                    std::mem::forget(controller);
+                    let item = menu_item(mtm, "Check for Updates…", sel!(perform:), "", none);
+                    // SAFETY: `target` is kept alive for the rest of the process below.
+                    unsafe { item.setTarget(Some(&target)) };
+                    item.setTag(commands.len() as isize);
+                    commands.push(Command::CheckForUpdates);
                     item
                 }
                 Separator => NSMenuItem::separatorItem(mtm),
@@ -194,24 +196,4 @@ fn menu_item(
     };
     item.setKeyEquivalentModifierMask(modifiers);
     item
-}
-
-/// Only distribution bundles include Sparkle. Source builds have no feed and make no update requests.
-fn sparkle_controller(_mtm: MainThreadMarker) -> Option<Retained<AnyObject>> {
-    let app = NSBundle::mainBundle();
-    app.objectForInfoDictionaryKey(&NSString::from_str("SUFeedURL"))?;
-    let path = format!("{}/Sparkle.framework", app.privateFrameworksPath()?);
-    let framework = NSBundle::bundleWithPath(&NSString::from_str(&path))?;
-    // SAFETY: Load only the embedded framework from the app's own signed bundle on the main thread.
-    // Sparkle 2's designated initializer accepts a BOOL and two nullable delegate objects.
-    unsafe {
-        if !framework.load() {
-            eprintln!("Could not load the bundled Sparkle updater");
-            return None;
-        }
-        let class = AnyClass::get(c"SPUStandardUpdaterController")?;
-        let controller: objc2::rc::Allocated<AnyObject> = msg_send![class, alloc];
-        Some(msg_send![controller, initWithStartingUpdater: true,
-            updaterDelegate: None::<&AnyObject>, userDriverDelegate: None::<&AnyObject>])
-    }
 }

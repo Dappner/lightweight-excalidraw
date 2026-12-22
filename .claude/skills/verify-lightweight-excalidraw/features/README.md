@@ -10,4 +10,4 @@
 
 Remaining surfaces include tabs, gallery, native export dialog, other settings, Obsidian notes, grid, links, clipboard and style controls.
 
-[macOS updates](updates.md) require a packaged macOS build and a staging feed.
+[macOS updates](updates.md) require packaged macOS builds and a local feed.
