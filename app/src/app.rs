@@ -53,7 +53,8 @@ pub enum Command {
     Save,
     SaveAs,
     Settings,
-    /// Opens Settings and checks for a new version there.
+    /// Opens Settings and checks for a new version there (the macOS menu's Check for Updates…).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     CheckForUpdates,
     /// Installs the downloaded version and relaunches, once every tab is saved.
     InstallUpdate,

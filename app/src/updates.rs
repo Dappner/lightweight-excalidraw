@@ -7,8 +7,10 @@
 //! version installs on that click (after every tab is saved) or when the app quits. Settings shows
 //! the version and checks on request.
 
-/// Where the updater is, for Settings and the update button.
+/// Where the updater is, for Settings and the update button. Only Sparkle, on macOS, moves it past
+/// `Idle`.
 #[derive(Clone, PartialEq, Debug, Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum Status {
     #[default]
     Idle,
