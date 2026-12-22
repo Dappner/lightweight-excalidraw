@@ -66,7 +66,14 @@ brew install --cask dappner/tap/lightweight-excalidraw
 
 For a manual install, open the [releases page](https://github.com/Dappner/lightweight-excalidraw/releases/latest) and
 choose the `aarch64` ZIP for Apple silicon or `x86_64` for Intel. Unzip it and drag
-**Lightweight Excalidraw** into Applications. Both downloads are signed with Developer ID and notarized by Apple.
+**Lightweight Excalidraw** into Applications. Releases after 0.1.0 are signed with Developer ID and notarized by Apple.
+Version 0.1.0 is ad-hoc signed; if macOS blocks its first launch, see [Apple’s guidance](https://support.apple.com/en-us/102445).
+
+To upgrade from 0.1.0, quit the app and replace it in Applications. Later releases update
+themselves with [Sparkle](https://sparkle-project.org/): they check daily and download a new
+version in the background, then show an update button at the right of the tab bar. Click it to
+restart into the new version, or it installs when you quit. Settings (⌘,) shows the version and
+checks on request. Source builds do not include Sparkle and make no update requests.
 
 **Edits autosave in place.** Try a copy of important drawings first.
 

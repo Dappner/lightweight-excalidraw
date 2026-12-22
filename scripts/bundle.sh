@@ -21,7 +21,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 echo "bundle: building release $VERSION (cargo prints progress below)"
 cargo build --release --workspace --locked
 
-# Cross builds (CARGO_BUILD_TARGET, as the release workflow sets) land in a directory per target.
+# Cross builds (CARGO_BUILD_TARGET, as scripts/release-macos.sh sets) land in a directory per target.
 RELEASE="$CARGO_TARGET_DIR/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release"
 APP="$RELEASE/$NAME.app"
 rm -rf "$APP"
@@ -105,5 +105,8 @@ if [ "${1:-}" = "--install" ]; then
     APP="$HOME/Applications/$NAME.app"
 fi
 
-"$LSREGISTER" -f "$APP"
+# Release builds (LWX_REGISTER=0) are signed copies-to-be: keep them out of Launch Services.
+if [ "${LWX_REGISTER:-1}" = 1 ]; then
+    "$LSREGISTER" -f "$APP"
+fi
 echo "Built $APP"

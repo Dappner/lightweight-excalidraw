@@ -53,6 +53,11 @@ pub enum Command {
     Save,
     SaveAs,
     Settings,
+    /// Opens Settings and checks for a new version there (the macOS menu's Check for Updates…).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    CheckForUpdates,
+    /// Installs the downloaded version and relaunches, once every tab is saved.
+    InstallUpdate,
     Open,
     /// The recent files palette.
     QuickOpen,
@@ -883,6 +888,11 @@ impl App {
             },
             Command::SaveAs => self.ask_save_as(),
             Command::Settings => self.settings_open = true,
+            Command::CheckForUpdates => {
+                self.settings_open = true;
+                crate::updates::check();
+            }
+            Command::InstallUpdate => self.install_update(),
             Command::Open => {
                 let start = self.dialog_folder();
                 self.ask_for_file(
@@ -945,6 +955,19 @@ impl App {
                 ctx.request_repaint();
             }
         }
+    }
+
+    /// Installs the downloaded update and relaunches, once every tab is written. A tab that can't be
+    /// saved keeps the app open (its notice says why) and the update waits for the next quit.
+    fn install_update(&mut self) {
+        if !self.save_all() {
+            return;
+        }
+        for i in (0..self.tabs.len()).rev() {
+            self.discard_if_empty_draft(i);
+        }
+        self.config.save();
+        crate::updates::install_now();
     }
 
     /// Finishes text being typed and writes every tab's edits. Returns whether all were written.
@@ -1311,7 +1334,14 @@ impl App {
             return;
         }
         let drafts = self.config.drafts_dir();
-        let out = crate::settings::show(ctx, palette, &mut self.config.settings, drafts.as_deref());
+        let updates = crate::updates::available().then(crate::updates::status);
+        let out = crate::settings::show(ctx, palette, &mut self.config.settings, drafts.as_deref(), updates.as_ref());
+        if out.check_updates {
+            crate::updates::check();
+        }
+        if out.install_update {
+            self.install_update();
+        }
         if out.changed {
             self.apply_settings(ctx);
         }
@@ -1361,7 +1391,13 @@ impl App {
             .exact_height(tab_bar::HEIGHT)
             .frame(Frame::NONE)
             .show_separator_line(false)
-            .show(ctx, |ui| tab_bar::show(ui, &labels, self.active, &mut self.tab_scroll, palette))
+            .show(ctx, |ui| {
+                let update = match crate::updates::status() {
+                    crate::updates::Status::Ready(version) => Some(version),
+                    _ => None,
+                };
+                tab_bar::show(ui, &labels, self.active, &mut self.tab_scroll, palette, update.as_deref())
+            })
             .inner;
         match action {
             Some(tab_bar::Action::Select(i)) => self.activate(i),

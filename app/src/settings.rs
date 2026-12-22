@@ -8,7 +8,8 @@ use eframe::egui::{Align2, Context, Id, Margin, Modal, Rect, ScrollArea, Sense, 
 use crate::config::{Appearance, Settings};
 use crate::theme::Palette;
 use crate::ui::chrome::{self, Button, Checkbox, Segmented};
-use crate::ui::{CONTROL_HEIGHT, TEXT_TITLE, semibold};
+use crate::ui::{CONTROL_HEIGHT, TEXT_BODY, TEXT_SMALL, TEXT_TITLE, body, semibold};
+use crate::updates::Status;
 
 const WIDTH: f32 = 600.0;
 /// The gap kept between the dialog and the window's edges when the window is small.
@@ -23,6 +24,10 @@ pub struct Output {
     pub changed: bool,
     /// Show a folder picker for the drafts folder.
     pub choose_drafts: bool,
+    /// Check for a new version now.
+    pub check_updates: bool,
+    /// Install the downloaded version and relaunch.
+    pub install_update: bool,
     pub close: bool,
     /// Where the Appearance control was laid out (on screen or scrolled off it).
     #[cfg(test)]
@@ -35,8 +40,15 @@ pub struct Output {
     pub rect: Option<Rect>,
 }
 
-/// `drafts`: the folder drafts go to now (the default when none is set).
-pub fn show(ctx: &Context, palette: &Palette, settings: &mut Settings, drafts: Option<&Path>) -> Output {
+/// `drafts`: the folder drafts go to now (the default when none is set). `updates`: where the
+/// updater is, in builds that have one.
+pub fn show(
+    ctx: &Context,
+    palette: &Palette,
+    settings: &mut Settings,
+    drafts: Option<&Path>,
+    updates: Option<&Status>,
+) -> Output {
     let mut out = Output::default();
     let frame = chrome::dialog_frame(palette, Margin { left: 28, right: 28, top: 24, bottom: 28 });
     let modal = Modal::new(Id::new("settings")).frame(frame).backdrop_color(chrome::BACKDROP).show(ctx, |ui| {
@@ -102,6 +114,30 @@ pub fn show(ctx: &Context, palette: &Palette, settings: &mut Settings, drafts: O
                     out.appearance = Some(response.rect);
                 }
             });
+
+            if let Some(status) = updates {
+                section(ui, "Updates", None, |ui| {
+                    let (row, _) = ui.allocate_exact_size(vec2(WIDTH, CONTROL_HEIGHT), Sense::hover());
+                    let ready = matches!(status, Status::Ready(_));
+                    let button = if ready {
+                        Button::primary("Restart to Update")
+                    } else {
+                        Button::secondary("Check for Updates")
+                    };
+                    let width = 160.0;
+                    let rect = Rect::from_min_max(pos2(row.right() - width, row.top()), row.max);
+                    let clicked = ui.put(rect, button.min_width(width)).clicked();
+                    out.check_updates |= clicked && !ready;
+                    out.install_update |= clicked && ready;
+                    let painter = ui.painter();
+                    let version = format!("Version {}", crate::updates::VERSION);
+                    let top = pos2(row.left(), row.center().y - 9.0);
+                    painter.text(top, Align2::LEFT_CENTER, version, body(TEXT_BODY), palette.text);
+                    let line = pos2(row.left(), row.center().y + 10.0);
+                    let color = if matches!(status, Status::Failed(_)) { palette.error } else { palette.text_weak };
+                    painter.text(line, Align2::LEFT_CENTER, status.describe(), body(TEXT_SMALL), color);
+                });
+            }
         });
     });
     out.close |= modal.should_close();
@@ -152,7 +188,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(raw, |ctx| out = show(ctx, &palette, &mut settings, None));
+            let _ = ctx.run(raw, |ctx| out = show(ctx, &palette, &mut settings, None, None));
         }
         out
     }

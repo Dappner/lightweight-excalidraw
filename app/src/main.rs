@@ -31,6 +31,7 @@ mod titlebar;
 mod tool;
 mod toolbar;
 mod ui;
+mod updates;
 mod view;
 
 use std::path::PathBuf;
@@ -64,6 +65,7 @@ fn main() -> eframe::Result {
             #[cfg(target_os = "macos")]
             {
                 finder::set_context(&cc.egui_ctx);
+                updates::install(&cc.egui_ctx);
                 menu::install(&cc.egui_ctx);
                 titlebar::install();
             }

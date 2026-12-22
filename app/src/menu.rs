@@ -51,6 +51,8 @@ enum Entry {
     Item(&'static str, Command, &'static str, NSEventModifierFlags),
     /// Sends a standard AppKit action up the responder chain.
     System(String, Sel, &'static str, NSEventModifierFlags),
+    /// Check for Updates…, in builds that embed Sparkle.
+    Updates,
     Separator,
 }
 
@@ -75,6 +77,7 @@ pub fn install(ctx: &egui::Context) {
                 System(format!("About {APP_NAME}"), sel!(orderFrontStandardAboutPanel:), "", none),
                 Separator,
                 Item("Settings…", Command::Settings, ",", cmd),
+                Updates,
                 Separator,
                 System(format!("Hide {APP_NAME}"), sel!(hide:), "h", cmd),
                 System("Hide Others".into(), sel!(hideOtherApplications:), "h", cmd_option),
@@ -140,6 +143,15 @@ pub fn install(ctx: &egui::Context) {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
         for entry in entries {
             let item = match entry {
+                Updates if !crate::updates::available() => continue,
+                Updates => {
+                    let item = menu_item(mtm, "Check for Updates…", sel!(perform:), "", none);
+                    // SAFETY: `target` is kept alive for the rest of the process below.
+                    unsafe { item.setTarget(Some(&target)) };
+                    item.setTag(commands.len() as isize);
+                    commands.push(Command::CheckForUpdates);
+                    item
+                }
                 Separator => NSMenuItem::separatorItem(mtm),
                 Item(title, command, key, modifiers) => {
                     let item = menu_item(mtm, title, sel!(perform:), key, modifiers);
