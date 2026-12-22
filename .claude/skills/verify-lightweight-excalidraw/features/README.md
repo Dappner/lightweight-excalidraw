@@ -9,3 +9,5 @@
 | [CLI export](export.md) | exrender command | Unverified |
 
 Remaining surfaces include tabs, gallery, native export dialog, other settings, Obsidian notes, grid, links, clipboard and style controls.
+
+[macOS updates](updates.md) require packaged macOS builds and a local feed.
